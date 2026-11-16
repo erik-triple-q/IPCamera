@@ -1,0 +1,503 @@
+"""FastAPI application factory and HTTP/WebSocket routes."""
+
+import asyncio
+import contextlib
+import logging
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+import httpx
+import websockets
+from dotenv import load_dotenv
+from fastapi import FastAPI, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import ValidationError
+
+from ipcamera.application.monitor import AudioMonitorService
+from ipcamera.delivery.broadcaster import AudioStatusBroadcaster
+from ipcamera.delivery.schemas import (
+    CameraOut,
+    ClipOut,
+    SetupCameraCreateIn,
+    SetupCameraOut,
+    SetupCameraUpdateIn,
+    SetupTestIn,
+    SetupTestOut,
+    TriggerUpdateIn,
+    build_rtsp_url,
+    parse_rtsp_url,
+)
+from ipcamera.domain.models import Camera
+from ipcamera.infrastructure.camera_config import YamlCameraRepository
+from ipcamera.infrastructure.clock import SystemClock
+from ipcamera.infrastructure.ffmpeg_audio import FfmpegAudioSource
+from ipcamera.infrastructure.ffmpeg_recorder import FfmpegClipRecorder
+from ipcamera.infrastructure.go2rtc import Go2RtcClient
+from ipcamera.infrastructure.rtsp_probe import probe_rtsp_stream
+from ipcamera.infrastructure.settings import AppSettings
+from ipcamera.infrastructure.sqlite_repo import SqliteStorage
+
+_STATIC_DIR = Path(__file__).parent / "static"
+logger = logging.getLogger(__name__)
+
+
+def _browser_stream_name(cam: Camera) -> str:
+    return f"{cam.id}_h264" if cam.transcode_h264 else cam.id
+
+
+async def _auto_detect_hevc_cameras(
+    camera_repo: YamlCameraRepository,
+    go2rtc: Go2RtcClient,
+    rtsp_port: int,
+) -> None:
+    """Detect H.265/HEVC cameras once after startup and enable H.264 browser transcoding."""
+    await asyncio.sleep(2.0)
+    candidates = [c for c in camera_repo.list_all() if c.enabled and not c.transcode_h264]
+    if not candidates:
+        return
+
+    async def _check(cam: Camera) -> bool:
+        res = await probe_rtsp_stream(
+            f"rtsp://127.0.0.1:{rtsp_port}/{cam.id}",
+            timeout_seconds=5.0,
+        )
+        if res.ok and res.is_hevc:
+            logger.info("Auto-enabling H.264 browser transcode for HEVC camera %s", cam.id)
+            updated = cam.model_copy(update={"transcode_h264": True})
+            await asyncio.to_thread(camera_repo.upsert, updated)
+            return True
+        return False
+
+    results = await asyncio.gather(*(_check(c) for c in candidates), return_exceptions=True)
+    if any(r is True for r in results):
+        await go2rtc.sync_streams(camera_repo.list_all())
+
+
+async def _retention_loop(
+    storage: SqliteStorage,
+    clock: SystemClock,
+    retention_days: int,
+    max_recordings_gb: float,
+) -> None:
+    while True:
+        try:
+            deleted = await asyncio.to_thread(
+                storage.prune_old_clips,
+                clock.now(),
+                retention_days,
+                max_recordings_gb,
+            )
+            if deleted:
+                logger.info("Retention pruned %d old clip(s)", deleted)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("Retention cleanup failed")
+        await asyncio.sleep(3600.0)
+
+
+def create_app(
+    settings: AppSettings | None = None,
+    *,
+    start_monitor: bool = True,
+) -> FastAPI:
+    """Create and configure the FastAPI application."""
+    load_dotenv()
+    cfg = settings or AppSettings()
+    clock = SystemClock()
+    storage = SqliteStorage(cfg.data_dir / "ipcamera.db")
+    camera_repo = YamlCameraRepository(cfg.cameras_file, storage)
+    go2rtc = Go2RtcClient(
+        base_url=cfg.go2rtc_url,
+        config_path=cfg.go2rtc_config_file,
+        rtsp_port=cfg.go2rtc_rtsp_port,
+    )
+    broadcaster = AudioStatusBroadcaster()
+    audio_source = FfmpegAudioSource(rtsp_port=cfg.go2rtc_rtsp_port)
+    recorder = FfmpegClipRecorder(
+        recordings_dir=cfg.recordings_dir,
+        clock=clock,
+        preroll_dir=cfg.preroll_dir,
+        rtsp_port=cfg.go2rtc_rtsp_port,
+    )
+    monitor = AudioMonitorService(
+        clock=clock,
+        audio_source=audio_source,
+        recorder=recorder,
+        clip_repo=storage,
+        on_status=broadcaster.publish,
+    )
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        cameras = camera_repo.list_all()
+        retention_task: asyncio.Task[None] | None = None
+        hevc_task: asyncio.Task[None] | None = None
+        if start_monitor:
+            await go2rtc.sync_streams(cameras)
+            for cam in cameras:
+                monitor.start_camera(cam)
+            retention_task = asyncio.create_task(
+                _retention_loop(storage, clock, cfg.retention_days, cfg.max_recordings_gb),
+                name="clip-retention",
+            )
+            hevc_task = asyncio.create_task(
+                _auto_detect_hevc_cameras(camera_repo, go2rtc, cfg.go2rtc_rtsp_port),
+                name="hevc-autodetect",
+            )
+        try:
+            yield
+        finally:
+            for bg_task in (retention_task, hevc_task):
+                if bg_task is not None:
+                    bg_task.cancel()
+                    with contextlib.suppress(asyncio.CancelledError):
+                        await bg_task
+            await monitor.stop_all()
+
+    app = FastAPI(title="IPCamera Viewer & Audio Recorder", lifespan=lifespan)
+    if _STATIC_DIR.exists():
+        app.mount("/static", StaticFiles(directory=_STATIC_DIR), name="static")
+
+    @app.get("/health")
+    async def health() -> dict[str, object]:
+        enabled_count = sum(1 for cam in camera_repo.list_all() if cam.enabled)
+        return {"status": "ok", "cameras": enabled_count}
+
+    @app.get("/favicon.ico")
+    async def favicon() -> FileResponse:
+        return FileResponse(_STATIC_DIR / "favicon.svg", media_type="image/svg+xml")
+
+    @app.get("/apple-touch-icon.png")
+    @app.get("/apple-touch-icon-precomposed.png")
+    async def apple_touch_icon() -> Response:
+        return Response(status_code=204)
+
+    @app.get("/")
+    async def index() -> FileResponse:
+        return FileResponse(_STATIC_DIR / "index.html")
+
+    @app.get("/recordings")
+    async def recordings_page() -> FileResponse:
+        return FileResponse(_STATIC_DIR / "recordings.html")
+
+    @app.get("/settings")
+    async def settings_page() -> FileResponse:
+        return FileResponse(_STATIC_DIR / "settings.html")
+
+    @app.get("/api/setup/cameras")
+    async def list_setup_cameras() -> list[SetupCameraOut]:
+        return [SetupCameraOut.from_domain(cam) for cam in camera_repo.list_all()]
+
+    @app.put("/api/setup/cameras/{camera_id}")
+    async def update_setup_camera(
+        camera_id: str,
+        payload: SetupCameraUpdateIn,
+    ) -> SetupCameraOut:
+        cam = camera_repo.get(camera_id)
+        if cam is None:
+            raise HTTPException(status_code=404, detail="Camera not found")
+
+        normalized_name = payload.name.strip().lower()
+        if any(
+            c.id != camera_id and c.name.strip().lower() == normalized_name
+            for c in camera_repo.list_all()
+        ):
+            raise HTTPException(status_code=409, detail="Cameranaam moet uniek zijn")
+
+        _, _, _, _, existing_pass = parse_rtsp_url(cam.rtsp_url)
+        password = payload.password if payload.password not in (None, "") else existing_pass
+        rtsp_url = build_rtsp_url(
+            payload.host,
+            payload.port,
+            payload.path,
+            payload.username,
+            password,
+        )
+        sub_rtsp_url = (
+            build_rtsp_url(
+                payload.host,
+                payload.port,
+                payload.sub_path,
+                payload.username,
+                password,
+            )
+            if payload.sub_path
+            else None
+        )
+        updated = cam.model_copy(
+            update={
+                "name": payload.name,
+                "vendor": payload.vendor,
+                "model": payload.model,
+                "enabled": payload.enabled,
+                "transcode_h264": payload.transcode_h264,
+                "rtsp_url": rtsp_url,
+                "sub_rtsp_url": sub_rtsp_url,
+            }
+        )
+        await asyncio.to_thread(camera_repo.upsert, updated)
+        if start_monitor:
+            await go2rtc.sync_streams(camera_repo.list_all())
+            await monitor.restart_camera(updated)
+        return SetupCameraOut.from_domain(updated)
+
+    @app.post("/api/setup/cameras", status_code=201)
+    async def create_setup_camera(payload: SetupCameraCreateIn) -> SetupCameraOut:
+        if camera_repo.get(payload.id) is not None:
+            raise HTTPException(status_code=409, detail="Camera ID already exists")
+
+        normalized_name = payload.name.strip().lower()
+        if any(c.name.strip().lower() == normalized_name for c in camera_repo.list_all()):
+            raise HTTPException(status_code=409, detail="Cameranaam moet uniek zijn")
+
+        password = payload.password or ""
+        rtsp_url = build_rtsp_url(
+            payload.host,
+            payload.port,
+            payload.path,
+            payload.username,
+            password,
+        )
+        sub_rtsp_url = (
+            build_rtsp_url(
+                payload.host,
+                payload.port,
+                payload.sub_path,
+                payload.username,
+                password,
+            )
+            if payload.sub_path
+            else None
+        )
+        new_cam = Camera(
+            id=payload.id,
+            name=payload.name,
+            vendor=payload.vendor,
+            model=payload.model,
+            enabled=payload.enabled,
+            transcode_h264=payload.transcode_h264,
+            rtsp_url=rtsp_url,
+            sub_rtsp_url=sub_rtsp_url,
+        )
+        await asyncio.to_thread(camera_repo.upsert, new_cam)
+        if start_monitor:
+            await go2rtc.sync_streams(camera_repo.list_all())
+            monitor.start_camera(new_cam)
+        return SetupCameraOut.from_domain(new_cam)
+
+    @app.post("/api/setup/cameras/{camera_id}/test")
+    async def test_setup_camera(camera_id: str, payload: SetupTestIn) -> SetupTestOut:
+        cam = camera_repo.get(camera_id)
+        if cam is None:
+            raise HTTPException(status_code=404, detail="Camera not found")
+
+        _, _, _, _, existing_pass = parse_rtsp_url(cam.rtsp_url)
+        password = payload.password if payload.password not in (None, "") else existing_pass
+        rtsp_url = build_rtsp_url(
+            payload.host,
+            payload.port,
+            payload.path,
+            payload.username,
+            password,
+        )
+        result = await probe_rtsp_stream(rtsp_url)
+        return SetupTestOut(ok=result.ok, detail=result.detail, is_hevc=result.is_hevc)
+
+    @app.get("/api/cameras")
+    async def list_cameras() -> list[CameraOut]:
+        return [CameraOut.from_domain(cam) for cam in camera_repo.list_all() if cam.enabled]
+
+    @app.patch("/api/cameras/{camera_id}/trigger")
+    async def update_trigger(camera_id: str, payload: TriggerUpdateIn) -> CameraOut:
+        cam = camera_repo.get(camera_id)
+        if cam is None:
+            raise HTTPException(status_code=404, detail="Camera not found")
+
+        updates = payload.model_dump(exclude_none=True)
+        try:
+            merged = cam.audio_trigger.model_dump() | updates
+            new_trigger = type(cam.audio_trigger).model_validate(merged)
+        except ValidationError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        updated_cam = cam.model_copy(update={"audio_trigger": new_trigger})
+        await asyncio.to_thread(camera_repo.upsert, updated_cam)
+        monitor.update_trigger_config(camera_id, new_trigger)
+        return CameraOut.from_domain(updated_cam)
+
+    @app.post("/api/cameras/{camera_id}/record/start")
+    async def start_manual_record(camera_id: str) -> dict[str, bool]:
+        cam = camera_repo.get(camera_id)
+        if cam is None or not cam.enabled:
+            raise HTTPException(status_code=404, detail="Camera not found or disabled")
+        await monitor.start_manual_recording(cam)
+        return {"recording": True}
+
+    @app.post("/api/cameras/{camera_id}/record/stop")
+    async def stop_manual_record(camera_id: str) -> dict[str, object]:
+        cam = camera_repo.get(camera_id)
+        if cam is None:
+            raise HTTPException(status_code=404, detail="Camera not found")
+        clip = await monitor.stop_manual_recording(camera_id)
+        return {"recording": False, "clip_id": clip.id if clip is not None else None}
+
+    @app.post("/api/webrtc/{camera_id}")
+    async def webrtc_signaling(camera_id: str, request: Request) -> Response:
+        cam = camera_repo.get(camera_id)
+        if cam is None or not cam.enabled:
+            raise HTTPException(status_code=404, detail="Camera not found or disabled")
+
+        sdp_offer = (await request.body()).decode("utf-8")
+        try:
+            sdp_answer = await go2rtc.webrtc_offer(_browser_stream_name(cam), sdp_offer)
+        except httpx.HTTPError as exc:
+            raise HTTPException(status_code=502, detail=f"go2rtc error: {exc}") from exc
+        return Response(content=sdp_answer, media_type="application/sdp")
+
+    @app.get("/api/stream/{camera_id}")
+    async def mp4_stream(camera_id: str) -> StreamingResponse:
+        cam = camera_repo.get(camera_id)
+        if cam is None or not cam.enabled:
+            raise HTTPException(status_code=404, detail="Camera not found or disabled")
+
+        client = httpx.AsyncClient(timeout=None)
+        req = client.build_request("GET", go2rtc.mp4_stream_url(_browser_stream_name(cam)))
+        try:
+            upstream = await client.send(req, stream=True)
+            upstream.raise_for_status()
+        except httpx.HTTPError as exc:
+            await client.aclose()
+            raise HTTPException(status_code=502, detail=f"go2rtc stream error: {exc}") from exc
+
+        async def _iter_chunks() -> AsyncIterator[bytes]:
+            try:
+                async for chunk in upstream.aiter_bytes(chunk_size=65536):
+                    yield chunk
+            except asyncio.CancelledError:
+                raise
+            finally:
+                with contextlib.suppress(Exception):
+                    await upstream.aclose()
+                with contextlib.suppress(Exception):
+                    await client.aclose()
+
+        return StreamingResponse(
+            _iter_chunks(),
+            media_type=upstream.headers.get("content-type", "video/mp4"),
+        )
+
+    @app.get("/api/hls/stream.m3u8")
+    async def hls_master(src: str) -> Response:
+        cam = camera_repo.get(src)
+        if cam is None or not cam.enabled:
+            raise HTTPException(status_code=404, detail="Camera not found or disabled")
+        async with httpx.AsyncClient(base_url=cfg.go2rtc_url, timeout=35.0) as client:
+            try:
+                resp = await client.get(
+                    "/api/stream.m3u8",
+                    params={"src": _browser_stream_name(cam)},
+                )
+                resp.raise_for_status()
+            except httpx.HTTPError as exc:
+                raise HTTPException(status_code=502, detail=f"go2rtc HLS error: {exc}") from exc
+        return Response(
+            content=resp.content,
+            media_type=resp.headers.get("content-type", "application/vnd.apple.mpegurl"),
+        )
+
+    @app.get("/api/hls/hls/{subpath:path}")
+    async def hls_segment(subpath: str, request: Request) -> Response:
+        async with httpx.AsyncClient(base_url=cfg.go2rtc_url, timeout=35.0) as client:
+            try:
+                resp = await client.get(
+                    f"/api/hls/{subpath}",
+                    params=dict(request.query_params),
+                )
+                resp.raise_for_status()
+            except httpx.HTTPStatusError as exc:
+                raise HTTPException(
+                    status_code=exc.response.status_code,
+                    detail="HLS segment or session not found",
+                ) from exc
+            except httpx.HTTPError as exc:
+                raise HTTPException(status_code=502, detail=f"go2rtc HLS error: {exc}") from exc
+        return Response(
+            content=resp.content,
+            media_type=resp.headers.get("content-type", "application/octet-stream"),
+        )
+
+    @app.get("/api/clips")
+    async def list_clips(camera_id: str | None = None, limit: int = 50) -> list[ClipOut]:
+        clips = await asyncio.to_thread(storage.list_recent, camera_id=camera_id, limit=limit)
+        return [ClipOut.from_domain(c) for c in clips]
+
+    @app.get("/api/clips/{clip_id}/video")
+    async def get_clip_video(clip_id: str) -> FileResponse:
+        clip = await asyncio.to_thread(storage.get, clip_id)
+        if clip is None or not clip.file_path.exists():
+            raise HTTPException(status_code=404, detail="Clip not found")
+        return FileResponse(clip.file_path, media_type="video/mp4")
+
+    @app.delete("/api/clips/{clip_id}", status_code=204)
+    async def delete_clip(clip_id: str) -> Response:
+        deleted = await asyncio.to_thread(storage.delete, clip_id)
+        if deleted is None:
+            raise HTTPException(status_code=404, detail="Clip not found")
+        return Response(status_code=204)
+
+    @app.websocket("/ws/audio-levels")
+    async def audio_levels_ws(websocket: WebSocket) -> None:
+        await broadcaster.connect(websocket)
+        try:
+            while True:
+                await websocket.receive_text()
+        except WebSocketDisconnect:
+            broadcaster.disconnect(websocket)
+
+    @app.websocket("/ws/stream/{camera_id}")
+    async def mse_stream_ws(websocket: WebSocket, camera_id: str) -> None:
+        cam = camera_repo.get(camera_id)
+        if cam is None or not cam.enabled:
+            await websocket.close(code=1008)
+            return
+
+        await websocket.accept()
+        ws_base = cfg.go2rtc_url.replace("http://", "ws://").replace("https://", "wss://")
+        upstream_url = f"{ws_base.rstrip('/')}/api/ws?src={_browser_stream_name(cam)}"
+
+        try:
+            async with websockets.connect(upstream_url, open_timeout=5.0) as upstream:
+
+                async def _client_to_upstream() -> None:
+                    while True:
+                        msg = await websocket.receive()
+                        if msg.get("type") == "websocket.disconnect":
+                            break
+                        if "text" in msg and msg["text"] is not None:
+                            await upstream.send(msg["text"])
+                        elif "bytes" in msg and msg["bytes"] is not None:
+                            await upstream.send(msg["bytes"])
+
+                async def _upstream_to_client() -> None:
+                    async for data in upstream:
+                        if isinstance(data, bytes):
+                            await websocket.send_bytes(data)
+                        else:
+                            await websocket.send_text(data)
+
+                t1 = asyncio.create_task(_client_to_upstream())
+                t2 = asyncio.create_task(_upstream_to_client())
+                _done, pending = await asyncio.wait(
+                    {t1, t2},
+                    return_when=asyncio.FIRST_COMPLETED,
+                )
+                for task in pending:
+                    task.cancel()
+                await asyncio.gather(*pending, return_exceptions=True)
+        except Exception:
+            with contextlib.suppress(Exception):
+                await websocket.close()
+
+    return app

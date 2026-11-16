@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="nl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Instellingen | IPCamera Monitor</title>
+  <link rel="icon" type="image/svg+xml" href="/static/favicon.svg" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/static/styles.css?v=10" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-left">
+      <a href="/" class="brand">
+        <span class="brand-icon" aria-hidden="true">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z"/>
+            <circle cx="12" cy="13" r="3"/>
+          </svg>
+        </span>
+        <span class="brand-name">IPCamera</span>
+      </a>
+      <nav class="nav-pills" aria-label="Hoofdmenu">
+        <a href="/" class="nav-pill">Live</a>
+        <a href="/recordings" class="nav-pill">Opnames</a>
+        <a href="/settings" class="nav-pill active">Instellingen</a>
+      </nav>
+    </div>
+    <div class="topbar-right">
+      <button id="toggle-add-camera" class="btn-primary" type="button">+ Camera toevoegen</button>
+    </div>
+  </header>
+
+  <main class="settings-main">
+    <section id="add-camera-card" class="card setup-card hidden">
+      <div class="panel-header">
+        <div>
+          <h2>Nieuwe camera toevoegen</h2>
+          <p class="panel-sub">Voeg een RTSP-camera toe (wordt opgeslagen in SQLite en direct gesynchroniseerd met go2rtc).</p>
+        </div>
+      </div>
+      <form id="add-camera-form" class="setup-form">
+        <div class="field">
+          <label>Camera ID (slug, bijv. voordeur)</label>
+          <input type="text" name="id" required pattern="[a-zA-Z0-9_-]+" placeholder="voordeur" />
+        </div>
+        <div class="field">
+          <label>Naam</label>
+          <input type="text" name="name" required placeholder="Voordeur Camera" />
+        </div>
+        <div class="field">
+          <label>Merk (vendor)</label>
+          <input type="text" name="vendor" required placeholder="reolink / foscam" />
+        </div>
+        <div class="field">
+          <label>Model</label>
+          <input type="text" name="model" required placeholder="RLC-520A / X5" />
+        </div>
+        <div class="field">
+          <label>Host / IP-adres</label>
+          <input type="text" name="host" required placeholder="192.168.178.105" />
+        </div>
+        <div class="field">
+          <label>RTSP Poort</label>
+          <input type="number" name="port" required min="1" max="65535" value="554" />
+        </div>
+        <div class="field">
+          <label>Hoofdstream pad</label>
+          <input type="text" name="path" required placeholder="/h264Preview_01_main" />
+        </div>
+        <div class="field">
+          <label>Substream pad (optioneel)</label>
+          <input type="text" name="sub_path" placeholder="/h264Preview_01_sub" />
+        </div>
+        <div class="field">
+          <label>Gebruikersnaam</label>
+          <input type="text" name="username" placeholder="admin" />
+        </div>
+        <div class="field">
+          <label>Wachtwoord</label>
+          <input type="password" name="password" placeholder="Wachtwoord" />
+        </div>
+        <label class="checkbox-row">
+          <input type="checkbox" name="enabled" checked />
+          Camera direct actief
+        </label>
+        <div class="form-actions">
+          <span class="mono camera-sub" id="add-camera-msg"></span>
+          <button type="button" id="cancel-add-camera" class="btn-secondary">Annuleren</button>
+          <button type="submit" class="btn-primary">Toevoegen</button>
+        </div>
+      </form>
+    </section>
+
+    <div id="setup-grid" class="setup-grid"></div>
+  </main>
+
+  <script src="/static/settings.js?v=9" defer></script>
+</body>
+</html>

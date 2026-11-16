@@ -1,0 +1,76 @@
+<!DOCTYPE html>
+<html lang="nl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Opnames | IPCamera Monitor</title>
+  <link rel="icon" type="image/svg+xml" href="/static/favicon.svg" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/static/styles.css?v=7" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-left">
+      <a href="/" class="brand">
+        <span class="brand-icon" aria-hidden="true">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z"/>
+            <circle cx="12" cy="13" r="3"/>
+          </svg>
+        </span>
+        <span class="brand-name">IPCamera</span>
+      </a>
+      <nav class="nav-pills" aria-label="Hoofdmenu">
+        <a href="/" class="nav-pill">Live</a>
+        <a href="/recordings" class="nav-pill active">Opnames</a>
+        <a href="/settings" class="nav-pill">Instellingen</a>
+      </nav>
+    </div>
+    <div class="topbar-right">
+      <select id="camera-filter" class="select-input" aria-label="Filter op camera">
+        <option value="">Alle camera's</option>
+      </select>
+      <button id="refresh-clips" class="btn-secondary" type="button">Vernieuwen</button>
+    </div>
+  </header>
+
+  <main class="recordings-layout">
+    <section class="card clips-panel">
+      <div class="panel-header">
+        <div>
+          <h2>Geluidstrigger Opnames</h2>
+          <p class="panel-sub" id="clips-summary">Laden…</p>
+        </div>
+      </div>
+      <ul id="clips-list" class="clips-list">
+        <li class="skeleton-card"></li>
+        <li class="skeleton-card"></li>
+        <li class="skeleton-card"></li>
+      </ul>
+    </section>
+
+    <section class="card player-panel">
+      <div id="clip-empty" class="player-empty">
+        <div class="empty-icon" aria-hidden="true">
+          <svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+            <polygon points="5 3 19 12 5 21 5 3"/>
+          </svg>
+        </div>
+        <p class="empty-title">Geen opname geselecteerd</p>
+        <p class="empty-sub">Kies een geluidstrigger-clip uit de lijst links om af te spelen.</p>
+      </div>
+      <div id="clip-player-wrap" class="clip-player-wrap hidden">
+        <video id="clip-player" controls playsinline></video>
+        <div class="player-footer">
+          <div id="clip-player-meta" class="player-meta"></div>
+          <button id="delete-active-clip" class="btn-danger" type="button">Verwijder opname</button>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script src="/static/recordings.js?v=8" defer></script>
+</body>
+</html>

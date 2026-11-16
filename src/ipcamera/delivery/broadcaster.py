@@ -1,0 +1,59 @@
+"""WebSocket broadcaster for live audio telemetry."""
+
+import asyncio
+import contextlib
+import json
+
+from fastapi import WebSocket
+
+from ipcamera.application.monitor import AudioStatusEvent
+
+
+class AudioStatusBroadcaster:
+    """Fans out AudioStatusEvent messages to connected WebSocket clients."""
+
+    def __init__(self) -> None:
+        self._clients: set[WebSocket] = set()
+        self._loop: asyncio.AbstractEventLoop | None = None
+
+    async def connect(self, websocket: WebSocket) -> None:
+        """Accept and register a WebSocket client."""
+        await websocket.accept()
+        self._loop = asyncio.get_running_loop()
+        self._clients.add(websocket)
+
+    def disconnect(self, websocket: WebSocket) -> None:
+        """Unregister a WebSocket client."""
+        self._clients.discard(websocket)
+
+    def publish(self, event: AudioStatusEvent) -> None:
+        """Schedule non-blocking broadcast of an audio status event."""
+        if not self._clients or self._loop is None:
+            return
+        payload = json.dumps(
+            {
+                "camera_id": event.camera_id,
+                "timestamp": event.timestamp.isoformat(),
+                "rms_dbfs": event.rms_dbfs,
+                "peak_dbfs": event.peak_dbfs,
+                "state": event.state.value,
+                "threshold_dbfs": event.threshold_dbfs,
+                "trigger_enabled": event.trigger_enabled,
+                "manual_recording": event.manual_recording,
+                "manual_elapsed_seconds": event.manual_elapsed_seconds,
+                "remaining_seconds": event.remaining_seconds,
+                "max_remaining_seconds": event.max_remaining_seconds,
+            }
+        )
+        self._loop.create_task(self._broadcast(payload))
+
+    async def _broadcast(self, payload: str) -> None:
+        dead: list[WebSocket] = []
+        for ws in list(self._clients):
+            try:
+                await ws.send_text(payload)
+            except Exception:
+                dead.append(ws)
+        for ws in dead:
+            with contextlib.suppress(Exception):
+                self._clients.discard(ws)

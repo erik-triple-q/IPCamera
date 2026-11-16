@@ -1,0 +1,218 @@
+"""Integration tests for FastAPI delivery routes."""
+
+from datetime import UTC, datetime
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+from pytest import MonkeyPatch
+
+from ipcamera.delivery import app as app_module
+from ipcamera.delivery.app import create_app
+from ipcamera.domain.models import RecordingClip
+from ipcamera.infrastructure.rtsp_probe import ProbeResult
+from ipcamera.infrastructure.settings import AppSettings
+from ipcamera.infrastructure.sqlite_repo import SqliteStorage
+
+
+def _make_client(tmp_path: Path) -> TestClient:
+    cameras_file = tmp_path / "cameras.yaml"
+    cameras_file.write_text(
+        """
+cameras:
+  - id: rlc520a
+    name: "Reolink RLC-520A"
+    vendor: "reolink"
+    model: "RLC-520A"
+    rtsp_url: "rtsp://admin:supersecret@192.168.1.100:554/h264Preview_01_main"
+    enabled: true
+  - id: foscam_x5
+    name: "Foscam X5"
+    vendor: "foscam"
+    model: "X5"
+    rtsp_url: "rtsp://admin:supersecret@192.168.1.101:88/videoMain"
+    enabled: false
+""",
+        encoding="utf-8",
+    )
+    settings = AppSettings(
+        cameras_file=cameras_file,
+        recordings_dir=tmp_path / "recordings",
+        data_dir=tmp_path / "data",
+        go2rtc_config_file=tmp_path / "go2rtc.yaml",
+    )
+    app = create_app(settings=settings, start_monitor=False)
+    return TestClient(app)
+
+
+def test_index_and_recordings_serve_html(tmp_path: Path) -> None:
+    with _make_client(tmp_path) as client:
+        resp = client.get("/")
+        assert resp.status_code == 200
+        assert "IPCamera Monitor" in resp.text
+
+        rec_resp = client.get("/recordings")
+        assert rec_resp.status_code == 200
+        assert "Opnames" in rec_resp.text
+
+        health = client.get("/health")
+        assert health.status_code == 200
+        assert health.json() == {"status": "ok", "cameras": 1}
+
+
+def test_list_cameras_hides_rtsp_credentials(tmp_path: Path) -> None:
+    with _make_client(tmp_path) as client:
+        resp = client.get("/api/cameras")
+        assert resp.status_code == 200
+        data = resp.json()
+        assert len(data) == 1
+        assert data[0]["id"] == "rlc520a"
+        assert "rtsp_url" not in data[0]
+        assert "supersecret" not in resp.text
+
+
+def test_patch_trigger_updates_and_persists_config(tmp_path: Path) -> None:
+    with _make_client(tmp_path) as client:
+        resp = client.patch(
+            "/api/cameras/rlc520a/trigger",
+            json={"threshold_dbfs": -25.0, "record_duration_seconds": 45.0},
+        )
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["audio_trigger"]["threshold_dbfs"] == -25.0
+        assert body["audio_trigger"]["record_duration_seconds"] == 45.0
+
+        # Verify persisted on subsequent GET
+        cameras = client.get("/api/cameras").json()
+        assert cameras[0]["audio_trigger"]["threshold_dbfs"] == -25.0
+        assert cameras[0]["audio_trigger"]["record_duration_seconds"] == 45.0
+
+
+def test_setup_page_lists_disabled_cameras_without_leaking_passwords(tmp_path: Path) -> None:
+    with _make_client(tmp_path) as client:
+        page = client.get("/settings")
+        assert page.status_code == 200
+        assert "Instellingen" in page.text
+
+        setup_cams = client.get("/api/setup/cameras")
+        assert setup_cams.status_code == 200
+        assert "supersecret" not in setup_cams.text
+        cams = setup_cams.json()
+        assert len(cams) == 2
+        foscam = next(c for c in cams if c["id"] == "foscam_x5")
+        assert foscam["enabled"] is False
+        assert foscam["has_password"] is True
+        assert foscam["host"] == "192.168.1.101"
+
+
+def test_setup_can_enable_camera_and_add_new_camera(tmp_path: Path) -> None:
+    with _make_client(tmp_path) as client:
+        # Enable foscam_x5 without passing password (keeps existing)
+        upd = client.put(
+            "/api/setup/cameras/foscam_x5",
+            json={
+                "name": "Foscam X5 Woonkamer",
+                "vendor": "foscam",
+                "model": "X5",
+                "enabled": True,
+                "host": "192.168.178.105",
+                "port": 88,
+                "path": "/videoMain",
+                "username": "admin",
+                "password": None,
+            },
+        )
+        assert upd.status_code == 200
+        assert upd.json()["enabled"] is True
+        assert upd.json()["host"] == "192.168.178.105"
+
+        # Now /api/cameras returns both enabled cameras
+        live_ids = [c["id"] for c in client.get("/api/cameras").json()]
+        assert set(live_ids) == {"rlc520a", "foscam_x5"}
+
+        # Add a third camera
+        created = client.post(
+            "/api/setup/cameras",
+            json={
+                "id": "voordeur",
+                "name": "Voordeur",
+                "vendor": "reolink",
+                "model": "RLC-520A",
+                "enabled": True,
+                "host": "192.168.178.110",
+                "port": 554,
+                "path": "/h264Preview_01_main",
+                "username": "admin",
+                "password": "pw",
+            },
+        )
+        assert created.status_code == 201
+        assert created.json()["has_password"] is True
+
+        # Duplicate camera name is rejected with 409
+        dup = client.post(
+            "/api/setup/cameras",
+            json={
+                "id": "voordeur2",
+                "name": "Voordeur",
+                "vendor": "reolink",
+                "model": "RLC-520A",
+                "enabled": True,
+                "host": "192.168.178.111",
+                "port": 554,
+                "path": "/h264Preview_01_main",
+                "username": "admin",
+                "password": "pw",
+            },
+        )
+        assert dup.status_code == 409
+
+
+def test_setup_test_connection_endpoint(tmp_path: Path, monkeypatch: MonkeyPatch) -> None:
+    captured_urls: list[str] = []
+
+    async def fake_probe(rtsp_url: str, timeout_seconds: float = 5.0) -> ProbeResult:
+        captured_urls.append(rtsp_url)
+        return ProbeResult(ok=True, detail="Verbonden (video: h264 2560x1920, audio: aac)")
+
+    monkeypatch.setattr(app_module, "probe_rtsp_stream", fake_probe)
+
+    with _make_client(tmp_path) as client:
+        res = client.post(
+            "/api/setup/cameras/rlc520a/test",
+            json={
+                "host": "192.168.178.102",
+                "port": 554,
+                "path": "/h264Preview_01_main",
+                "username": "admin",
+                "password": None,
+            },
+        )
+        assert res.status_code == 200
+        assert res.json()["ok"] is True
+        assert "h264 2560x1920" in res.json()["detail"]
+        assert captured_urls == ["rtsp://admin:supersecret@192.168.178.102:554/h264Preview_01_main"]
+
+
+def test_delete_clip_removes_record_and_file(tmp_path: Path) -> None:
+    clip_file = tmp_path / "recordings" / "rlc520a" / "c1.mp4"
+    clip_file.parent.mkdir(parents=True, exist_ok=True)
+    clip_file.write_bytes(b"mp4")
+
+    with _make_client(tmp_path) as client:
+        store = SqliteStorage(tmp_path / "data" / "ipcamera.db")
+        store.save(
+            RecordingClip(
+                id="c1",
+                camera_id="rlc520a",
+                started_at=datetime(2026, 11, 16, 20, 0, 0, tzinfo=UTC),
+                duration_seconds=30.0,
+                peak_dbfs=-22.0,
+                file_path=clip_file,
+            )
+        )
+
+        assert len(client.get("/api/clips").json()) == 1
+        del_res = client.delete("/api/clips/c1")
+        assert del_res.status_code == 204
+        assert client.get("/api/clips").json() == []
+        assert not clip_file.exists()

@@ -1,0 +1,448 @@
+const cameraGrid = document.getElementById("camera-grid");
+const cameraCount = document.getElementById("camera-count");
+const wsDot = document.getElementById("ws-dot");
+const wsLabel = document.getElementById("ws-label");
+
+const expandBackdrop = document.createElement("div");
+expandBackdrop.className = "expand-backdrop hidden";
+document.body.appendChild(expandBackdrop);
+
+function collapseExpandedCard() {
+  document.querySelectorAll(".camera-card.expanded").forEach((el) => el.classList.remove("expanded"));
+  expandBackdrop.classList.add("hidden");
+}
+
+expandBackdrop.addEventListener("click", collapseExpandedCard);
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") collapseExpandedCard();
+});
+
+const dbfsToPercent = (dbfs) => Math.max(0, Math.min(100, ((dbfs + 90) / 90) * 100));
+
+function formatMmSs(totalSeconds) {
+  const s = Math.max(0, Math.floor(totalSeconds));
+  const mins = String(Math.floor(s / 60)).padStart(2, "0");
+  const secs = String(s % 60).padStart(2, "0");
+  return `${mins}:${secs}`;
+}
+
+const MSE_CODECS = [
+  "avc1.640029",
+  "avc1.64002A",
+  "avc1.4D001F",
+  "avc1.42E01E",
+  "hvc1.1.6.L153.B0",
+  "hev1.1.6.L153.B0",
+  "mp4a.40.2",
+  "mp4a.40.5",
+  "opus",
+];
+
+function muteVideoElement(videoEl) {
+  videoEl.defaultMuted = true;
+  videoEl.muted = true;
+}
+
+function supportedMseCodecs() {
+  if (typeof MediaSource === "undefined") return [];
+  return MSE_CODECS.filter(
+    (c) =>
+      MediaSource.isTypeSupported(`video/mp4; codecs="${c}"`) ||
+      MediaSource.isTypeSupported(`audio/mp4; codecs="${c}"`),
+  );
+}
+
+function startHlsStream(cameraId, videoEl, statusEl) {
+  statusEl.textContent = "Live (HLS)";
+  muteVideoElement(videoEl);
+  videoEl.srcObject = null;
+  videoEl.src = `/api/hls/stream.m3u8?src=${encodeURIComponent(cameraId)}`;
+  videoEl.play().catch(() => {});
+}
+
+function startMseStream(cameraId, videoEl, statusEl) {
+  const codecs = supportedMseCodecs();
+  if (codecs.length === 0) {
+    startHlsStream(cameraId, videoEl, statusEl);
+    return;
+  }
+
+  statusEl.textContent = "Verbinden (MSE)…";
+  muteVideoElement(videoEl);
+
+  const ms = new MediaSource();
+  const objectUrl = URL.createObjectURL(ms);
+  videoEl.srcObject = null;
+  videoEl.src = objectUrl;
+
+  let ws = null;
+  let sb = null;
+  let queue = [];
+  let closed = false;
+
+  const cleanup = () => {
+    closed = true;
+    if (ws && ws.readyState < WebSocket.CLOSING) {
+      ws.close();
+    }
+    URL.revokeObjectURL(objectUrl);
+  };
+
+  const flushQueue = () => {
+    if (!sb || sb.updating || queue.length === 0 || ms.readyState !== "open") return;
+    const chunk = queue.shift();
+    try {
+      sb.appendBuffer(chunk);
+    } catch {
+      queue = [];
+    }
+  };
+
+  ms.addEventListener("sourceopen", () => {
+    if (closed) return;
+    const proto = location.protocol === "https:" ? "wss" : "ws";
+    ws = new WebSocket(`${proto}://${location.host}/ws/stream/${encodeURIComponent(cameraId)}`);
+    ws.binaryType = "arraybuffer";
+
+    ws.onopen = () => {
+      ws.send(JSON.stringify({ type: "mse", value: codecs.join(",") }));
+    };
+
+    ws.onmessage = (event) => {
+      if (typeof event.data === "string") {
+        let msg;
+        try {
+          msg = JSON.parse(event.data);
+        } catch {
+          return;
+        }
+        if (msg.type === "mse" && !sb && ms.readyState === "open") {
+          try {
+            sb = ms.addSourceBuffer(msg.value);
+            sb.mode = "segments";
+            sb.addEventListener("updateend", () => {
+              if (!sb || sb.updating || ms.readyState !== "open") return;
+              if (sb.buffered.length > 0) {
+                const start = sb.buffered.start(0);
+                const end = sb.buffered.end(sb.buffered.length - 1);
+                if (end - videoEl.currentTime > 1.5) {
+                  videoEl.currentTime = end - 0.15;
+                }
+                if (end - start > 8) {
+                  try {
+                    sb.remove(start, end - 3);
+                    return;
+                  } catch {
+                    // Ignore if SourceBuffer is busy
+                  }
+                }
+              }
+              flushQueue();
+            });
+            statusEl.textContent = "Live (MSE)";
+            videoEl.play().catch(() => {});
+          } catch {
+            cleanup();
+            startHlsStream(cameraId, videoEl, statusEl);
+          }
+        }
+        return;
+      }
+
+      if (queue.length > 30) {
+        queue = queue.slice(-10);
+      }
+      queue.push(new Uint8Array(event.data));
+      flushQueue();
+    };
+
+    ws.onclose = () => {
+      if (closed) return;
+      cleanup();
+      statusEl.textContent = "Herverbinden…";
+      setTimeout(() => startMseStream(cameraId, videoEl, statusEl), 2000);
+    };
+  });
+}
+
+function renderCameraCard(cam) {
+  const card = document.createElement("article");
+  card.className = "camera-card";
+  card.dataset.cameraId = cam.id;
+
+  const trig = cam.audio_trigger;
+  const threshPct = dbfsToPercent(trig.threshold_dbfs);
+  const badgeText = trig.enabled ? "idle" : "trigger uit";
+  const badgeClass = trig.enabled ? "state-badge" : "state-badge disabled";
+
+  card.innerHTML = `
+    <div class="camera-header">
+      <div class="camera-header-left">
+        <span class="camera-sub mono">${cam.name}</span>
+      </div>
+      <div class="camera-header-right">
+        <button
+          class="btn-rec"
+          type="button"
+          id="rec-${cam.id}"
+          aria-pressed="false"
+          title="Handmatige opname starten/stoppen"
+        >
+          <span class="rec-dot" aria-hidden="true"></span>
+          <span class="rec-label">Rec</span>
+        </button>
+        <span class="${badgeClass}" id="state-${cam.id}">${badgeText}</span>
+        <button
+          class="btn-close-expand"
+          type="button"
+          id="close-expand-${cam.id}"
+          aria-label="Vergroting sluiten"
+          title="Sluiten (Esc)"
+        >✕</button>
+      </div>
+    </div>
+    <div class="video-wrap" id="wrap-${cam.id}">
+      <video id="video-${cam.id}" autoplay muted playsinline></video>
+      <div class="video-controls-bar">
+        <button class="vc-btn" type="button" id="mute-${cam.id}" title="Geluid aan/uit">Geluid uit</button>
+        <div class="vc-right">
+          <button class="vc-btn hidden" type="button" id="pip-${cam.id}" title="Picture-in-Picture">PiP</button>
+          <button class="vc-btn" type="button" id="fs-${cam.id}" title="Volledig scherm">Volledig scherm</button>
+        </div>
+      </div>
+      <div class="video-status mono" id="vstatus-${cam.id}">Verbinden…</div>
+    </div>
+    <div class="meter-bar">
+      <div class="meter-info mono">
+        <span>Audio: <strong id="rms-${cam.id}">-90.0</strong> dBFS</span>
+        <span>Drempel: <strong id="thresh-label-${cam.id}">${trig.threshold_dbfs.toFixed(1)}</strong> dBFS</span>
+      </div>
+      <div class="meter-track">
+        <div class="meter-fill" id="fill-${cam.id}"></div>
+        <div class="meter-threshold" id="thresh-line-${cam.id}" style="left: ${threshPct}%"></div>
+      </div>
+    </div>
+    <div class="threshold-bar${trig.enabled ? "" : " disabled"}" id="thresh-bar-${cam.id}">
+      <label class="threshold-label" for="thresh-range-${cam.id}">
+        Drempelwaarde (dBFS)
+      </label>
+      <input
+        id="thresh-range-${cam.id}"
+        class="threshold-range"
+        type="range"
+        min="-80"
+        max="-5"
+        step="1"
+        value="${trig.threshold_dbfs}"
+        ${trig.enabled ? "" : "disabled"}
+      />
+      <span class="mono threshold-status" id="thresh-save-${cam.id}">
+        ${trig.enabled ? `${trig.threshold_dbfs} dBFS` : "Trigger uit"}
+      </span>
+    </div>
+  `;
+
+  cameraGrid.appendChild(card);
+
+  const rangeInput = card.querySelector(`#thresh-range-${cam.id}`);
+  const recBtn = card.querySelector(`#rec-${cam.id}`);
+  recBtn.addEventListener("click", async () => {
+    const isActive = recBtn.classList.contains("active");
+    const action = isActive ? "stop" : "start";
+    recBtn.disabled = true;
+    try {
+      const res = await fetch(`/api/cameras/${cam.id}/record/${action}`, { method: "POST" });
+      if (res.ok) {
+        recBtn.classList.toggle("active", !isActive);
+        recBtn.setAttribute("aria-pressed", String(!isActive));
+        recBtn.querySelector(".rec-label").textContent = !isActive ? "Stop" : "Rec";
+      }
+    } finally {
+      recBtn.disabled = false;
+    }
+  });
+  const threshLine = card.querySelector(`#thresh-line-${cam.id}`);
+  const threshLabel = card.querySelector(`#thresh-label-${cam.id}`);
+  const threshSave = card.querySelector(`#thresh-save-${cam.id}`);
+
+  rangeInput.addEventListener("input", () => {
+    const val = Number(rangeInput.value);
+    threshLabel.textContent = val.toFixed(1);
+    threshLine.style.left = `${dbfsToPercent(val)}%`;
+    threshSave.textContent = `${val} dBFS`;
+    threshSave.style.color = "";
+  });
+
+  rangeInput.addEventListener("change", async () => {
+    const val = Number(rangeInput.value);
+    threshSave.textContent = "Opslaan…";
+    const res = await fetch(`/api/cameras/${cam.id}/trigger`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ threshold_dbfs: val }),
+    });
+    if (res.ok) {
+      threshSave.textContent = `${val} dBFS · Opgeslagen`;
+      threshSave.style.color = "var(--ok)";
+    } else {
+      threshSave.textContent = "Fout bij opslaan";
+      threshSave.style.color = "var(--danger)";
+    }
+    setTimeout(() => {
+      threshSave.textContent = `${val} dBFS`;
+      threshSave.style.color = "";
+    }, 2000);
+  });
+
+  const videoWrap = card.querySelector(`#wrap-${cam.id}`);
+  const videoEl = card.querySelector(`#video-${cam.id}`);
+  const muteBtn = card.querySelector(`#mute-${cam.id}`);
+  const pipBtn = card.querySelector(`#pip-${cam.id}`);
+  const fsBtn = card.querySelector(`#fs-${cam.id}`);
+
+  const syncMuteLabel = () => {
+    if (videoEl.dataset.recording === "true") {
+      muteBtn.textContent = "Geluid uit (opname)";
+      muteBtn.disabled = true;
+    } else {
+      muteBtn.disabled = false;
+      muteBtn.textContent = videoEl.muted ? "Geluid uit" : "Geluid aan";
+    }
+  };
+
+  muteVideoElement(videoEl);
+  syncMuteLabel();
+  muteBtn.addEventListener("click", () => {
+    if (videoEl.dataset.recording === "true") return;
+    videoEl.muted = !videoEl.muted;
+    syncMuteLabel();
+  });
+  videoEl.addEventListener("volumechange", () => {
+    if (videoEl.dataset.recording === "true" && !videoEl.muted) {
+      videoEl.muted = true;
+    }
+    syncMuteLabel();
+  });
+
+  const supportsStandardPip =
+    "pictureInPictureEnabled" in document && document.pictureInPictureEnabled;
+  const supportsWebkitPip = typeof videoEl.webkitSetPresentationMode === "function";
+  if (supportsStandardPip || supportsWebkitPip) {
+    pipBtn.classList.remove("hidden");
+    pipBtn.addEventListener("click", async () => {
+      try {
+        if (supportsStandardPip) {
+          if (document.pictureInPictureElement === videoEl) {
+            await document.exitPictureInPicture();
+          } else {
+            await videoEl.requestPictureInPicture();
+          }
+        } else {
+          const nextMode =
+            videoEl.webkitPresentationMode === "picture-in-picture"
+              ? "inline"
+              : "picture-in-picture";
+          videoEl.webkitSetPresentationMode(nextMode);
+        }
+      } catch {
+        // Ignore if stream has no video frames yet
+      }
+    });
+  }
+
+  fsBtn.addEventListener("click", () => {
+    if (document.fullscreenElement) {
+      document.exitFullscreen();
+    } else {
+      videoWrap.requestFullscreen();
+    }
+  });
+
+  card.querySelector(`#close-expand-${cam.id}`).addEventListener("click", collapseExpandedCard);
+
+  videoWrap.addEventListener("click", (e) => {
+    if (e.target.closest(".video-controls-bar")) return;
+    const willExpand = !card.classList.contains("expanded");
+    collapseExpandedCard();
+    if (willExpand) {
+      card.classList.add("expanded");
+      expandBackdrop.classList.remove("hidden");
+    }
+  });
+
+  const statusEl = card.querySelector(`#vstatus-${cam.id}`);
+  startMseStream(cam.id, videoEl, statusEl);
+}
+
+async function loadCameras() {
+  const res = await fetch("/api/cameras");
+  const cameras = await res.json();
+  cameraGrid.innerHTML = "";
+  cameraGrid.classList.toggle("single-camera", cameras.length === 1);
+  cameras.forEach(renderCameraCard);
+  cameraCount.textContent = `${cameras.length} ${cameras.length === 1 ? "camera" : "camera's"}`;
+}
+
+function connectAudioWs() {
+  const proto = location.protocol === "https:" ? "wss" : "ws";
+  const ws = new WebSocket(`${proto}://${location.host}/ws/audio-levels`);
+  ws.onopen = () => {
+    wsDot.classList.add("connected");
+    wsLabel.textContent = "Live audio";
+  };
+  ws.onclose = () => {
+    wsDot.classList.remove("connected");
+    wsLabel.textContent = "Herverbinden…";
+    setTimeout(connectAudioWs, 2000);
+  };
+  ws.onmessage = (event) => {
+    const msg = JSON.parse(event.data);
+    const rmsEl = document.getElementById(`rms-${msg.camera_id}`);
+    const fillEl = document.getElementById(`fill-${msg.camera_id}`);
+    const stateEl = document.getElementById(`state-${msg.camera_id}`);
+    const videoEl = document.getElementById(`video-${msg.camera_id}`);
+    const recBtn = document.getElementById(`rec-${msg.camera_id}`);
+    if (rmsEl) rmsEl.textContent = msg.rms_dbfs.toFixed(1);
+    if (fillEl) fillEl.style.width = `${dbfsToPercent(msg.rms_dbfs)}%`;
+    if (recBtn && typeof msg.manual_recording === "boolean") {
+      recBtn.classList.toggle("active", msg.manual_recording);
+      recBtn.setAttribute("aria-pressed", String(msg.manual_recording));
+      recBtn.querySelector(".rec-label").textContent = msg.manual_recording ? "Stop" : "Rec";
+    }
+    if (videoEl) {
+      const isRec = msg.state === "recording";
+      videoEl.dataset.recording = isRec ? "true" : "false";
+      if (isRec && !videoEl.muted) {
+        videoEl.muted = true;
+      }
+    }
+    if (stateEl) {
+      if (msg.manual_recording) {
+        const elapsed =
+          msg.manual_elapsed_seconds != null ? ` ${formatMmSs(msg.manual_elapsed_seconds)}` : "";
+        stateEl.textContent = `recording · handmatig${elapsed}`;
+        stateEl.className = "state-badge recording";
+      } else if (msg.trigger_enabled === false) {
+        stateEl.textContent = "trigger uit";
+        stateEl.className = "state-badge disabled";
+      } else if (msg.state === "recording" && msg.remaining_seconds !== null && msg.remaining_seconds !== undefined) {
+        const rem = Math.ceil(msg.remaining_seconds);
+        const maxRem = msg.max_remaining_seconds != null ? Math.ceil(msg.max_remaining_seconds) : rem;
+        stateEl.textContent = maxRem > rem ? `recording · ${rem}s (max ${maxRem}s)` : `recording · ${rem}s`;
+        stateEl.className = `state-badge ${msg.state}`;
+      } else if (msg.state === "cooldown" && msg.remaining_seconds != null) {
+        stateEl.textContent = `cooldown · ${Math.ceil(msg.remaining_seconds)}s`;
+        stateEl.className = "state-badge cooldown";
+      } else if (msg.state === "confirming" && msg.remaining_seconds != null) {
+        stateEl.textContent = `confirming · ${msg.remaining_seconds.toFixed(1)}s`;
+        stateEl.className = "state-badge confirming";
+      } else {
+        stateEl.textContent = msg.state;
+        stateEl.className = `state-badge ${msg.state}`;
+      }
+    }
+  };
+}
+
+loadCameras();
+connectAudioWs();

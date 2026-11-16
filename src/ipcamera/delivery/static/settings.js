@@ -1,0 +1,303 @@
+const setupGrid = document.getElementById("setup-grid");
+const toggleAddBtn = document.getElementById("toggle-add-camera");
+const cancelAddBtn = document.getElementById("cancel-add-camera");
+const addCard = document.getElementById("add-camera-card");
+const addForm = document.getElementById("add-camera-form");
+const addMsg = document.getElementById("add-camera-msg");
+
+function renderSetupCard(cam) {
+  const details = document.createElement("details");
+  details.className = "card setup-accordion";
+
+  const passPlaceholder = cam.has_password ? "••••••••" : "Wachtwoord";
+  const trig = cam.audio_trigger;
+
+  details.innerHTML = `
+    <summary class="setup-accordion-summary">
+      <div class="setup-summary-left">
+        <span class="accordion-chevron" aria-hidden="true">▸</span>
+        <div>
+          <h2>${cam.name}</h2>
+          <p class="panel-sub mono">${cam.id} · ${cam.vendor} ${cam.model}</p>
+        </div>
+      </div>
+      <div class="setup-summary-right">
+        <span class="meta-pill mono">${trig.threshold_dbfs} dBFS · ${trig.record_duration_seconds}s</span>
+        <span class="state-badge ${cam.enabled ? "active-cam" : ""}">
+          ${cam.enabled ? "Actief" : "Uitgeschakeld"}
+        </span>
+      </div>
+    </summary>
+
+    <div class="setup-accordion-body">
+      <details class="setup-sub-accordion">
+        <summary class="setup-sub-summary">
+          <span class="accordion-chevron" aria-hidden="true">▸</span>
+          <span class="setup-section-title">Verbinding (RTSP)</span>
+          <span class="panel-sub mono">${cam.host}:${cam.port}</span>
+        </summary>
+        <form class="setup-form setup-sub-body" id="setup-form-${cam.id}">
+          <div class="field">
+            <label>Naam</label>
+            <input type="text" name="name" required value="${cam.name}" />
+          </div>
+          <div class="field">
+            <label>Merk</label>
+            <input type="text" name="vendor" required value="${cam.vendor}" />
+          </div>
+          <div class="field">
+            <label>Model</label>
+            <input type="text" name="model" required value="${cam.model}" />
+          </div>
+          <div class="field">
+            <label>Host / IP-adres</label>
+            <input type="text" name="host" required value="${cam.host}" />
+          </div>
+          <div class="field">
+            <label>RTSP Poort</label>
+            <input type="number" name="port" required min="1" max="65535" value="${cam.port}" />
+          </div>
+          <div class="field">
+            <label>Hoofdstream pad</label>
+            <input type="text" name="path" required value="${cam.path}" />
+          </div>
+          <div class="field">
+            <label>Substream pad (optioneel)</label>
+            <input type="text" name="sub_path" value="${cam.sub_path ?? ""}" />
+          </div>
+          <div class="field">
+            <label>Gebruikersnaam</label>
+            <input type="text" name="username" value="${cam.username}" />
+          </div>
+          <div class="field">
+            <label>Wachtwoord</label>
+            <input type="password" name="password" placeholder="${passPlaceholder}" autocomplete="new-password" />
+          </div>
+          <label class="checkbox-row">
+            <input type="checkbox" name="enabled" ${cam.enabled ? "checked" : ""} />
+            Camera actief (tonen &amp; opnemen)
+          </label>
+          <label class="checkbox-row">
+            <input type="checkbox" name="transcode_h264" ${cam.transcode_h264 ? "checked" : ""} />
+            H.265 → H.264 browser-transcode
+          </label>
+          <div class="form-actions">
+            <button type="button" class="btn-secondary" id="test-conn-${cam.id}">Test connectie</button>
+            <button type="submit" class="btn-primary">Verbinding opslaan</button>
+          </div>
+          <div class="setup-status-banner mono hidden" id="setup-msg-${cam.id}"></div>
+        </form>
+      </details>
+
+      <details class="setup-sub-accordion">
+        <summary class="setup-sub-summary">
+          <span class="accordion-chevron" aria-hidden="true">▸</span>
+          <span class="setup-section-title">Geluidstrigger</span>
+          <span class="panel-sub mono">${trig.enabled ? `${trig.threshold_dbfs} dBFS · ${trig.record_duration_seconds}s` : "Uitgeschakeld"}</span>
+        </summary>
+        <form class="setup-form setup-sub-body" id="trigger-form-${cam.id}">
+          <label class="checkbox-row">
+            <input type="checkbox" name="enabled" ${trig.enabled ? "checked" : ""} />
+            Geluidstrigger actief
+          </label>
+          <label class="checkbox-row">
+            <input type="checkbox" name="extend_on_retrigger" ${trig.extend_on_retrigger ? "checked" : ""} />
+            Verleng bij nieuw geluid
+          </label>
+          <div class="field">
+            <label>Drempelwaarde (dBFS)</label>
+            <input type="number" name="threshold_dbfs" min="-90" max="0" step="1" value="${trig.threshold_dbfs}" />
+          </div>
+          <div class="field">
+            <label>Startduur (sec)</label>
+            <input type="number" name="record_duration_seconds" min="5" max="3600" step="1" value="${trig.record_duration_seconds}" />
+          </div>
+          <div class="field">
+            <label>Verleng-uitloop (sec)</label>
+            <input type="number" name="extend_tail_seconds" min="0" max="600" step="1" value="${trig.extend_tail_seconds}" />
+          </div>
+          <div class="field">
+            <label>Max opnameduur (sec)</label>
+            <input type="number" name="max_duration_seconds" min="10" max="7200" step="5" value="${trig.max_duration_seconds}" />
+          </div>
+          <div class="field">
+            <label>Min. geluidsduur (sec)</label>
+            <input type="number" name="min_duration_seconds" min="0" max="30" step="0.1" value="${trig.min_duration_seconds}" />
+          </div>
+          <div class="field">
+            <label>Cooldown (sec)</label>
+            <input type="number" name="cooldown_seconds" min="0" max="300" step="1" value="${trig.cooldown_seconds}" />
+          </div>
+          <div class="form-actions">
+            <button type="submit" class="btn-primary">Trigger opslaan</button>
+          </div>
+          <div class="setup-status-banner mono hidden" id="trigger-msg-${cam.id}"></div>
+        </form>
+      </details>
+    </div>
+  `;
+
+  setupGrid.appendChild(details);
+
+  const form = details.querySelector(`#setup-form-${cam.id}`);
+  const msgEl = details.querySelector(`#setup-msg-${cam.id}`);
+  const testBtn = details.querySelector(`#test-conn-${cam.id}`);
+  const enabledCheckbox = form.querySelector('input[name="enabled"]');
+
+  const setBanner = (el, text, statusClass = "") => {
+    if (!text) {
+      el.className = "setup-status-banner mono hidden";
+      el.textContent = "";
+      return;
+    }
+    el.className = `setup-status-banner mono ${statusClass}`.trim();
+    el.textContent = text;
+  };
+
+  testBtn.addEventListener("click", async () => {
+    setBanner(msgEl, "Connectie testen…");
+    const payload = {
+      host: form.querySelector('input[name="host"]').value.trim(),
+      port: Number(form.querySelector('input[name="port"]').value),
+      path: form.querySelector('input[name="path"]').value.trim(),
+      username: form.querySelector('input[name="username"]').value.trim(),
+      password: form.querySelector('input[name="password"]').value || null,
+    };
+    const res = await fetch(`/api/setup/cameras/${cam.id}/test`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok) {
+      enabledCheckbox.checked = false;
+      enabledCheckbox.disabled = true;
+      setBanner(msgEl, "Fout bij testen van de verbinding", "error");
+      return;
+    }
+    const result = await res.json();
+    if (result.ok) {
+      enabledCheckbox.disabled = false;
+      if (result.is_hevc) {
+        form.querySelector('input[name="transcode_h264"]').checked = true;
+      }
+      setBanner(msgEl, result.detail, "ok");
+    } else {
+      enabledCheckbox.checked = false;
+      enabledCheckbox.disabled = true;
+      setBanner(msgEl, result.detail, "error");
+    }
+  });
+
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    setBanner(msgEl, "Opslaan…");
+    const subPathRaw = form.querySelector('input[name="sub_path"]').value.trim();
+    const passRaw = form.querySelector('input[name="password"]').value;
+    const payload = {
+      name: form.querySelector('input[name="name"]').value.trim(),
+      vendor: form.querySelector('input[name="vendor"]').value.trim(),
+      model: form.querySelector('input[name="model"]').value.trim(),
+      enabled: enabledCheckbox.checked,
+      transcode_h264: form.querySelector('input[name="transcode_h264"]').checked,
+      host: form.querySelector('input[name="host"]').value.trim(),
+      port: Number(form.querySelector('input[name="port"]').value),
+      path: form.querySelector('input[name="path"]').value.trim(),
+      sub_path: subPathRaw || null,
+      username: form.querySelector('input[name="username"]').value.trim(),
+      password: passRaw || null,
+    };
+    const res = await fetch(`/api/setup/cameras/${cam.id}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    if (res.ok) {
+      await loadSetupCameras();
+      const updatedMsg = document.getElementById(`setup-msg-${cam.id}`);
+      if (updatedMsg) {
+        setBanner(updatedMsg, "Verbinding opgeslagen & gesynchroniseerd", "ok");
+      }
+    } else {
+      const err = await res.json().catch(() => ({}));
+      setBanner(msgEl, err.detail || "Fout bij opslaan", "error");
+    }
+  });
+
+  const trigForm = details.querySelector(`#trigger-form-${cam.id}`);
+  const trigMsg = details.querySelector(`#trigger-msg-${cam.id}`);
+  trigForm.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    setBanner(trigMsg, "Opslaan…");
+    const payload = {
+      enabled: trigForm.querySelector('input[name="enabled"]').checked,
+      extend_on_retrigger: trigForm.querySelector('input[name="extend_on_retrigger"]').checked,
+      threshold_dbfs: Number(trigForm.querySelector('input[name="threshold_dbfs"]').value),
+      record_duration_seconds: Number(trigForm.querySelector('input[name="record_duration_seconds"]').value),
+      extend_tail_seconds: Number(trigForm.querySelector('input[name="extend_tail_seconds"]').value),
+      max_duration_seconds: Number(trigForm.querySelector('input[name="max_duration_seconds"]').value),
+      min_duration_seconds: Number(trigForm.querySelector('input[name="min_duration_seconds"]').value),
+      cooldown_seconds: Number(trigForm.querySelector('input[name="cooldown_seconds"]').value),
+    };
+    const res = await fetch(`/api/cameras/${cam.id}/trigger`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    if (res.ok) {
+      setBanner(trigMsg, "Geluidstrigger opgeslagen", "ok");
+    } else {
+      setBanner(trigMsg, "Fout bij opslaan van trigger", "error");
+    }
+  });
+}
+
+async function loadSetupCameras() {
+  const res = await fetch("/api/setup/cameras");
+  const cameras = await res.json();
+  setupGrid.innerHTML = "";
+  cameras.forEach((cam) => renderSetupCard(cam));
+}
+
+toggleAddBtn.addEventListener("click", () => {
+  addCard.classList.toggle("hidden");
+});
+
+cancelAddBtn.addEventListener("click", () => {
+  addCard.classList.add("hidden");
+});
+
+addForm.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  addMsg.textContent = "Toevoegen…";
+  const fd = new FormData(addForm);
+  const subPathRaw = String(fd.get("sub_path") || "").trim();
+  const payload = {
+    id: String(fd.get("id") || "").trim(),
+    name: String(fd.get("name") || "").trim(),
+    vendor: String(fd.get("vendor") || "").trim(),
+    model: String(fd.get("model") || "").trim(),
+    enabled: addForm.querySelector('input[name="enabled"]').checked,
+    host: String(fd.get("host") || "").trim(),
+    port: Number(fd.get("port") || 554),
+    path: String(fd.get("path") || "").trim(),
+    sub_path: subPathRaw || null,
+    username: String(fd.get("username") || "").trim(),
+    password: String(fd.get("password") || "") || null,
+  };
+  const res = await fetch("/api/setup/cameras", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  if (res.ok) {
+    addForm.reset();
+    addCard.classList.add("hidden");
+    addMsg.textContent = "";
+    await loadSetupCameras();
+  } else {
+    const err = await res.json().catch(() => ({}));
+    addMsg.textContent = err.detail || "Fout bij toevoegen";
+  }
+});
+
+loadSetupCameras();

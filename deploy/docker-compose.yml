@@ -1,0 +1,17 @@
+services:
+  ipcamera:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    container_name: ipcamera
+    restart: unless-stopped
+    network_mode: host
+    shm_size: "256m"
+    env_file:
+      - ../.env
+    environment:
+      IPCAM_GO2RTC_CONFIG_FILE: /app/data/go2rtc.yaml
+    volumes:
+      - ../cameras.yaml:/app/cameras.yaml:ro
+      - ../recordings:/app/recordings
+      - ../data:/app/data

@@ -1,0 +1,222 @@
+"""Application service for monitoring camera audio and triggering recordings."""
+
+import asyncio
+import logging
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import datetime
+
+from ipcamera.application.audio_math import pcm16_to_dbfs
+from ipcamera.application.ports import AudioStreamSource, ClipRecorder, ClipRepository, Clock
+from ipcamera.domain.models import (
+    AudioLevelSample,
+    AudioTriggerConfig,
+    Camera,
+    RecordingClip,
+    safe_camera_folder_name,
+)
+from ipcamera.domain.trigger import AudioTriggerDetector, TriggerAction, TriggerState
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True, slots=True)
+class AudioStatusEvent:
+    """Real-time audio telemetry published to UI subscribers."""
+
+    camera_id: str
+    timestamp: datetime
+    rms_dbfs: float
+    peak_dbfs: float
+    state: TriggerState
+    threshold_dbfs: float
+    trigger_enabled: bool = True
+    manual_recording: bool = False
+    manual_elapsed_seconds: float | None = None
+    remaining_seconds: float | None = None
+    max_remaining_seconds: float | None = None
+
+
+class AudioMonitorService:
+    """Monitors PCM audio streams and orchestrates audio-triggered recordings."""
+
+    def __init__(
+        self,
+        clock: Clock,
+        audio_source: AudioStreamSource,
+        recorder: ClipRecorder,
+        clip_repo: ClipRepository,
+        on_status: Callable[[AudioStatusEvent], None] | None = None,
+    ) -> None:
+        self._clock = clock
+        self._audio_source = audio_source
+        self._recorder = recorder
+        self._clip_repo = clip_repo
+        self._on_status = on_status
+        self._detectors: dict[str, AudioTriggerDetector] = {}
+        self._folder_names: dict[str, str] = {}
+        self._record_streams: dict[str, str] = {}
+        self._preroll_enabled: dict[str, bool] = {}
+        self._manual_recording: set[str] = set()
+        self._manual_started_at: dict[str, datetime] = {}
+        self._tasks: dict[str, asyncio.Task[None]] = {}
+
+    def start_camera(self, camera: Camera) -> None:
+        """Start monitoring a camera if enabled and not already running."""
+        if not camera.enabled or camera.id in self._tasks:
+            return
+        detector = AudioTriggerDetector(camera.audio_trigger)
+        self._detectors[camera.id] = detector
+        self._folder_names[camera.id] = safe_camera_folder_name(camera.name, camera.id)
+        self._record_streams[camera.id] = (
+            f"{camera.id}_h264" if camera.transcode_h264 else camera.id
+        )
+        self._preroll_enabled[camera.id] = not camera.transcode_h264
+        self._tasks[camera.id] = asyncio.create_task(
+            self._run_camera_loop(camera.id, detector),
+            name=f"audio-monitor-{camera.id}",
+        )
+
+    def update_trigger_config(self, camera_id: str, config: AudioTriggerConfig) -> None:
+        """Update trigger parameters live for a monitored camera."""
+        if detector := self._detectors.get(camera_id):
+            detector.update_config(config)
+
+    async def stop_camera(self, camera_id: str) -> None:
+        """Stop monitoring a single camera cleanly."""
+        self._manual_recording.discard(camera_id)
+        self._manual_started_at.pop(camera_id, None)
+        task = self._tasks.pop(camera_id, None)
+        self._detectors.pop(camera_id, None)
+        if task is not None:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    async def start_manual_recording(self, camera: Camera) -> None:
+        """Start a manual recording for a camera regardless of audio trigger state."""
+        if camera.id in self._manual_recording:
+            return
+        now = self._clock.now()
+        self._manual_recording.add(camera.id)
+        self._manual_started_at[camera.id] = now
+        folder = self._folder_names.setdefault(
+            camera.id,
+            safe_camera_folder_name(camera.name, camera.id),
+        )
+        detector = self._detectors.get(camera.id)
+        if detector is None or detector.state != TriggerState.RECORDING:
+            stream_name = f"{camera.id}_h264" if camera.transcode_h264 else camera.id
+            await self._recorder.start(
+                camera.id,
+                now,
+                folder_name=folder,
+                trigger_reason="manual",
+                stream_name=stream_name,
+            )
+
+    async def stop_manual_recording(self, camera_id: str) -> RecordingClip | None:
+        """Stop an active manual recording and persist the clip."""
+        if camera_id not in self._manual_recording:
+            return None
+        self._manual_recording.discard(camera_id)
+        self._manual_started_at.pop(camera_id, None)
+        clip = await self._recorder.stop(camera_id, -90.0)
+        if clip is not None:
+            await asyncio.to_thread(self._clip_repo.save, clip)
+        return clip
+
+    async def restart_camera(self, camera: Camera) -> None:
+        """Restart monitoring for a camera (or stop it if disabled)."""
+        await self.stop_camera(camera.id)
+        self.start_camera(camera)
+
+    async def stop_all(self) -> None:
+        """Cancel all running monitor tasks cleanly."""
+        tasks = list(self._tasks.values())
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+        self._tasks.clear()
+        self._detectors.clear()
+
+    async def _run_camera_loop(self, camera_id: str, detector: AudioTriggerDetector) -> None:
+        try:
+            while True:
+                if self._preroll_enabled.get(camera_id, True):
+                    await self._recorder.start_buffer(camera_id, detector.config.pre_roll_seconds)
+                try:
+                    async for chunk in self._audio_source.stream_pcm(camera_id):
+                        await self.process_pcm_chunk(camera_id, chunk, detector)
+                except asyncio.CancelledError:
+                    if detector.state == TriggerState.RECORDING:
+                        await self._finalize_recording(camera_id, -90.0)
+                    raise
+                except Exception:
+                    logger.exception("Audio stream error for camera %s; retrying in 3s", camera_id)
+                    if detector.state == TriggerState.RECORDING:
+                        await self._finalize_recording(camera_id, -90.0)
+                    await asyncio.sleep(3.0)
+        finally:
+            await self._recorder.stop_buffer(camera_id)
+
+    async def process_pcm_chunk(
+        self,
+        camera_id: str,
+        pcm_chunk: bytes,
+        detector: AudioTriggerDetector,
+    ) -> None:
+        """Process a single PCM chunk through the trigger detector."""
+        now = self._clock.now()
+        rms_dbfs, peak_dbfs = pcm16_to_dbfs(pcm_chunk)
+        sample = AudioLevelSample(
+            camera_id=camera_id,
+            timestamp=now,
+            rms_dbfs=rms_dbfs,
+            peak_dbfs=peak_dbfs,
+        )
+        decision = detector.process(sample)
+        is_manual = camera_id in self._manual_recording
+
+        if not is_manual:
+            if decision.action == TriggerAction.START_RECORDING:
+                logger.info("Audio trigger START for %s (rms=%.1f dBFS)", camera_id, rms_dbfs)
+                await self._recorder.start(
+                    camera_id,
+                    now,
+                    folder_name=self._folder_names.get(camera_id),
+                    trigger_reason="audio",
+                    stream_name=self._record_streams.get(camera_id),
+                )
+            elif decision.action == TriggerAction.STOP_RECORDING:
+                logger.info(
+                    "Audio trigger STOP for %s (peak=%.1f dBFS)",
+                    camera_id,
+                    decision.peak_dbfs,
+                )
+                await self._finalize_recording(camera_id, decision.peak_dbfs)
+
+        if self._on_status is not None:
+            manual_elapsed: float | None = None
+            if is_manual and (started := self._manual_started_at.get(camera_id)) is not None:
+                manual_elapsed = max(0.0, round((now - started).total_seconds(), 1))
+            self._on_status(
+                AudioStatusEvent(
+                    camera_id=camera_id,
+                    timestamp=now,
+                    rms_dbfs=rms_dbfs,
+                    peak_dbfs=peak_dbfs,
+                    state=TriggerState.RECORDING if is_manual else decision.state,
+                    threshold_dbfs=detector.config.threshold_dbfs,
+                    trigger_enabled=detector.config.enabled,
+                    manual_recording=is_manual,
+                    manual_elapsed_seconds=manual_elapsed,
+                    remaining_seconds=None if is_manual else decision.remaining_seconds,
+                    max_remaining_seconds=None if is_manual else decision.max_remaining_seconds,
+                )
+            )
+
+    async def _finalize_recording(self, camera_id: str, peak_dbfs: float) -> None:
+        clip = await self._recorder.stop(camera_id, peak_dbfs)
+        if clip is not None:
+            self._clip_repo.save(clip)

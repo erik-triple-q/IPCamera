@@ -1,0 +1,33 @@
+cameras:
+  - id: rlc520a
+    name: "Reolink RLC-520A"
+    vendor: "reolink"
+    model: "RLC-520A"
+    rtsp_url: "rtsp://${REOLINK_USER}:${REOLINK_PASS}@${REOLINK_HOST}:554/h264Preview_01_main"
+    sub_rtsp_url: "rtsp://${REOLINK_USER}:${REOLINK_PASS}@${REOLINK_HOST}:554/h264Preview_01_sub"
+    enabled: true
+    audio_trigger:
+      enabled: true
+      threshold_dbfs: -35.0
+      min_duration_seconds: 0.5
+      record_duration_seconds: 30.0
+      pre_roll_seconds: 5.0
+      cooldown_seconds: 10.0
+      extend_on_retrigger: true
+
+  # Example for Foscam X5 (enable when ready):
+  - id: foscam_x5
+    name: "Foscam X5"
+    vendor: "foscam"
+    model: "X5"
+    rtsp_url: "rtsp://${FOSCAM_USER}:${FOSCAM_PASS}@${FOSCAM_HOST}:554/videoMain"
+    sub_rtsp_url: "rtsp://${FOSCAM_USER}:${FOSCAM_PASS}@${FOSCAM_HOST}:554/videoSub"
+    enabled: false
+    audio_trigger:
+      enabled: true
+      threshold_dbfs: -35.0
+      min_duration_seconds: 0.5
+      record_duration_seconds: 30.0
+      pre_roll_seconds: 5.0
+      cooldown_seconds: 10.0
+      extend_on_retrigger: true
