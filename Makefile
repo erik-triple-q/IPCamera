@@ -1,4 +1,4 @@
-.PHONY: help install install-yamnet test lint format check run deploy deploy-down deploy-logs sync-pi update-pi deploy-pi clean tailscale tailscale-off tailscale-status
+.PHONY: help install install-yamnet install-yolo test lint format check run deploy deploy-down deploy-logs sync-pi update-pi deploy-pi clean tailscale tailscale-off tailscale-status
 
 COMPOSE_FILE := deploy/docker-compose.yml
 PI_HOST ?= dcdekker@rpi52
@@ -17,6 +17,10 @@ install: ## Install dependencies with uv
 install-yamnet: ## Download YAMNet ONNX model (~15 MB) into models/
 	@chmod +x scripts/install_yamnet.sh
 	@./scripts/install_yamnet.sh
+
+install-yolo: ## Download YOLO11n ONNX vision model (~10 MB) into models/
+	@chmod +x scripts/install_yolo.sh
+	@./scripts/install_yolo.sh
 
 test: ## Run pytest suite
 	uv run pytest

@@ -6,6 +6,7 @@ from typing import Protocol
 
 from ipcamera.domain.audio_classes import AudioClassification
 from ipcamera.domain.models import Camera, RecordingClip
+from ipcamera.domain.vision_classes import VisionDetection
 
 
 class Clock(Protocol):
@@ -88,6 +89,30 @@ class AudioClassifier(Protocol):
 
     def classify_pcm16(self, pcm_bytes: bytes) -> AudioClassification | None:
         """Return the top classification for the PCM16 window, or None if unavailable."""
+        ...
+
+
+class SnapshotSource(Protocol):
+    """Fetches a single JPEG snapshot for a live camera stream."""
+
+    async def fetch_snapshot(self, stream_name: str) -> bytes | None:
+        """Return raw JPEG bytes for the stream, or None if unavailable."""
+        ...
+
+
+class VisionDetector(Protocol):
+    """Detects target objects (person, cat, dog) in a JPEG camera snapshot."""
+
+    def is_ready(self) -> bool:
+        """Return True if the vision ONNX model is loaded or available."""
+        ...
+
+    def detect_jpeg(
+        self,
+        jpeg_bytes: bytes,
+        min_confidence: float = 0.45,
+    ) -> list[VisionDetection]:
+        """Return filtered detections for the JPEG frame."""
         ...
 
 

@@ -126,7 +126,7 @@ function renderSetupCard(cam) {
                   : `Volume · ${trig.threshold_dbfs} dBFS · ${trig.record_duration_seconds}s`
           }</span>
         </summary>
-        <form class="setup-form setup-sub-body" id="trigger-form-${cam.id}">
+        <form class="setup-form setup-sub-body" id="trigger-form-${cam.id}" novalidate>
           <div class="field wide">
             <label>Trigger-modus</label>
             <select name="mode" class="select-input">
@@ -197,6 +197,62 @@ function renderSetupCard(cam) {
             <button type="submit" class="btn-primary">Trigger opslaan</button>
           </div>
           <div class="setup-status-banner mono hidden" id="trigger-msg-${cam.id}"></div>
+        </form>
+      </details>
+
+      <details class="setup-sub-accordion">
+        <summary class="setup-sub-summary">
+          <span class="accordion-chevron" aria-hidden="true">▸</span>
+          <span class="setup-section-title">Beeldherkenning (YOLO11n)</span>
+          <span class="panel-sub mono">${
+            (cam.vision && cam.vision.enabled)
+              ? `Actief · ${(cam.vision.classes && cam.vision.classes.length ? cam.vision.classes.join(", ") : "Alle")} · ${cam.vision.poll_interval_seconds ?? 1}s`
+              : "Uitgeschakeld"
+          }</span>
+        </summary>
+        <form class="setup-form setup-sub-body" id="vision-form-${cam.id}" novalidate>
+          <label class="checkbox-row">
+            <input type="checkbox" name="enabled" ${cam.vision && cam.vision.enabled ? "checked" : ""} />
+            Beeldherkenning actief (mens / kat / hond)
+          </label>
+          <div class="field wide">
+            <label>Objectklassen (leeg = alle 3)</label>
+            <div class="ai-class-pills">
+              ${[
+                ["person", "Persoon"],
+                ["cat", "Kat"],
+                ["dog", "Hond"],
+              ]
+                .map(
+                  ([val, label]) => `
+                <label class="ai-class-pill">
+                  <input type="checkbox" name="vision_class" value="${val}" ${((cam.vision && cam.vision.classes) || []).includes(val) ? "checked" : ""} />
+                  <span>${label}</span>
+                </label>`,
+                )
+                .join("")}
+            </div>
+          </div>
+          <div class="field">
+            <label>Min. zekerheid (0.10–1.0)</label>
+            <input type="number" name="min_confidence" min="0.1" max="1.0" step="0.05" value="${(cam.vision && cam.vision.min_confidence) ?? 0.45}" />
+          </div>
+          <div class="field">
+            <label>Interval (sec)</label>
+            <input type="number" name="poll_interval_seconds" min="0.5" max="10" step="0.5" value="${(cam.vision && cam.vision.poll_interval_seconds) ?? 1.0}" />
+          </div>
+          <div class="field">
+            <label>Opnameduur (sec)</label>
+            <input type="number" name="record_duration_seconds" min="5" max="3600" step="1" value="${(cam.vision && cam.vision.record_duration_seconds) ?? 30}" />
+          </div>
+          <label class="checkbox-row">
+            <input type="checkbox" name="record_on_detect" ${!cam.vision || cam.vision.record_on_detect !== false ? "checked" : ""} />
+            Opnemen bij detectie
+          </label>
+          <div class="form-actions">
+            <button type="submit" class="btn-primary">Beeldherkenning opslaan</button>
+          </div>
+          <div class="setup-status-banner mono hidden" id="vision-msg-${cam.id}"></div>
         </form>
       </details>
     </div>
@@ -376,7 +432,40 @@ function renderSetupCard(cam) {
     if (res.ok) {
       setBanner(trigMsg, "Geluidstrigger opgeslagen", "ok");
     } else {
-      setBanner(trigMsg, "Fout bij opslaan van trigger", "error");
+      const err = await res.json().catch(() => ({}));
+      setBanner(trigMsg, err.detail || "Fout bij opslaan van trigger", "error");
+    }
+  });
+
+  const visionForm = details.querySelector(`#vision-form-${cam.id}`);
+  const visionMsg = details.querySelector(`#vision-msg-${cam.id}`);
+  visionForm.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    setBanner(visionMsg, "Opslaan…");
+    const payload = {
+      enabled: visionForm.querySelector('input[name="enabled"]').checked,
+      classes: [...visionForm.querySelectorAll('input[name="vision_class"]:checked')].map(
+        (el) => el.value,
+      ),
+      min_confidence: Number(visionForm.querySelector('input[name="min_confidence"]').value || 0.45),
+      poll_interval_seconds: Number(
+        visionForm.querySelector('input[name="poll_interval_seconds"]').value || 1.0,
+      ),
+      record_duration_seconds: Number(
+        visionForm.querySelector('input[name="record_duration_seconds"]').value || 30,
+      ),
+      record_on_detect: visionForm.querySelector('input[name="record_on_detect"]').checked,
+    };
+    const res = await fetch(`/api/cameras/${cam.id}/vision`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    if (res.ok) {
+      setBanner(visionMsg, "Beeldherkenning opgeslagen", "ok");
+    } else {
+      const err = await res.json().catch(() => ({}));
+      setBanner(visionMsg, err.detail || "Fout bij opslaan van beeldherkenning", "error");
     }
   });
 }

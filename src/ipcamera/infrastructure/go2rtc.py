@@ -84,3 +84,13 @@ class Go2RtcClient:
     def mp4_stream_url(self, camera_id: str) -> str:
         """Return go2rtc fMP4 stream URL for browser fallback playback."""
         return f"{self._base_url}/api/stream.mp4?src={camera_id}"
+
+    async def fetch_snapshot(self, stream_name: str) -> bytes | None:
+        """Fetch a single JPEG frame from go2rtc for vision object detection."""
+        async with httpx.AsyncClient(base_url=self._base_url, timeout=3.0) as client:
+            try:
+                resp = await client.get("/api/frame.jpeg", params={"src": stream_name})
+                resp.raise_for_status()
+                return resp.content
+            except httpx.HTTPError:
+                return None

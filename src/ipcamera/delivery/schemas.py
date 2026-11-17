@@ -6,7 +6,14 @@ from urllib.parse import quote, unquote, urlsplit
 from pydantic import BaseModel, ConfigDict, Field
 
 from ipcamera.domain.audio_classes import AudioClassGroup
-from ipcamera.domain.models import AudioTriggerConfig, Camera, RecordingClip, TriggerMode
+from ipcamera.domain.models import (
+    AudioTriggerConfig,
+    Camera,
+    RecordingClip,
+    TriggerMode,
+    VisionConfig,
+)
+from ipcamera.domain.vision_classes import VisionClass
 
 
 def parse_rtsp_url(rtsp_url: str) -> tuple[str, int, str, str, str]:
@@ -40,6 +47,7 @@ class CameraOut(BaseModel):
     model: str
     enabled: bool
     audio_trigger: AudioTriggerConfig
+    vision: VisionConfig
 
     @classmethod
     def from_domain(cls, camera: Camera) -> CameraOut:
@@ -51,6 +59,7 @@ class CameraOut(BaseModel):
             model=camera.model,
             enabled=camera.enabled,
             audio_trigger=camera.audio_trigger,
+            vision=camera.vision,
         )
 
 
@@ -73,6 +82,7 @@ class SetupCameraOut(BaseModel):
     transcode_h264: bool
     sort_order: int
     audio_trigger: AudioTriggerConfig
+    vision: VisionConfig
 
     @classmethod
     def from_domain(cls, camera: Camera) -> SetupCameraOut:
@@ -96,6 +106,7 @@ class SetupCameraOut(BaseModel):
             transcode_h264=camera.transcode_h264,
             sort_order=camera.sort_order,
             audio_trigger=camera.audio_trigger,
+            vision=camera.vision,
         )
 
 
@@ -165,6 +176,18 @@ class TriggerUpdateIn(BaseModel):
     ai_noise_floor_dbfs: float | None = Field(default=None, ge=-90.0, le=-10.0)
     ai_classes: list[AudioClassGroup] | None = None
     ai_min_confidence: float | None = Field(default=None, ge=0.05, le=1.0)
+
+
+class VisionUpdateIn(BaseModel):
+    """Partial update payload for a camera's vision detection configuration."""
+
+    enabled: bool | None = None
+    classes: list[VisionClass] | None = None
+    min_confidence: float | None = Field(default=None, ge=0.1, le=1.0)
+    poll_interval_seconds: float | None = Field(default=None, ge=0.5, le=10.0)
+    motion_threshold: float | None = Field(default=None, ge=0.0, le=0.5)
+    record_on_detect: bool | None = None
+    record_duration_seconds: float | None = Field(default=None, gt=0.0, le=3600.0)
 
 
 class ClipOut(BaseModel):

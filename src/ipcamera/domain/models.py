@@ -10,6 +10,7 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from ipcamera.domain.audio_classes import AudioClassGroup
+from ipcamera.domain.vision_classes import VisionClass
 
 
 class TriggerMode(StrEnum):
@@ -48,7 +49,7 @@ class AudioTriggerConfig(BaseModel):
     ai_enabled: bool = False
     ai_noise_floor_dbfs: float = Field(default=-60.0, ge=-90.0, le=-10.0)
     ai_classes: list[AudioClassGroup] = Field(default_factory=list)
-    ai_min_confidence: float = Field(default=0.30, ge=0.05, le=1.0)
+    ai_min_confidence: float = Field(default=0.40, ge=0.05, le=1.0)
 
     @model_validator(mode="before")
     @classmethod
@@ -76,6 +77,20 @@ class AudioTriggerConfig(BaseModel):
         return self
 
 
+class VisionConfig(BaseModel):
+    """Configurable local YOLO vision detection parameters for a camera."""
+
+    model_config = ConfigDict(strict=True, frozen=True)
+
+    enabled: bool = False
+    classes: list[VisionClass] = Field(default_factory=list)
+    min_confidence: float = Field(default=0.45, ge=0.1, le=1.0)
+    poll_interval_seconds: float = Field(default=1.0, ge=0.5, le=10.0)
+    motion_threshold: float = Field(default=0.003, ge=0.0, le=0.5)
+    record_on_detect: bool = True
+    record_duration_seconds: float = Field(default=30.0, gt=0.0, le=3600.0)
+
+
 class Camera(BaseModel):
     """IP camera configuration and trigger rule."""
 
@@ -91,6 +106,7 @@ class Camera(BaseModel):
     transcode_h264: bool = False
     sort_order: int = 0
     audio_trigger: AudioTriggerConfig = Field(default_factory=AudioTriggerConfig)
+    vision: VisionConfig = Field(default_factory=VisionConfig)
 
 
 @dataclass(frozen=True, slots=True)

@@ -77,6 +77,21 @@ async function deleteClipById(targetId) {
   }
 }
 
+function formatTriggerReason(reason) {
+  const map = {
+    person: { label: "Persoon", kind: "vision" },
+    cat: { label: "Kat", kind: "ai" },
+    dog: { label: "Hond", kind: "ai" },
+    speech: { label: "Spraak", kind: "ai" },
+    doorbell: { label: "Deurbel", kind: "ai" },
+    alarm: { label: "Alarm", kind: "alarm" },
+    impact: { label: "Knal", kind: "alarm" },
+    manual: { label: "Handmatig", kind: "manual" },
+    audio: { label: "Volume (dBFS)", kind: "audio" },
+  };
+  return map[reason] || { label: reason || "Volume (dBFS)", kind: "audio" };
+}
+
 function renderClips(clips) {
   clipsList.innerHTML = "";
   clipsSummary.textContent = `${clips.length} ${clips.length === 1 ? "opname" : "opnames"}`;
@@ -117,24 +132,17 @@ function renderClips(clips) {
         second: "2-digit",
       });
 
-      const reasonMap = {
-        manual: "handmatig",
-        cat: "kat",
-        dog: "hond",
-        speech: "spraak",
-        doorbell: "deurbel",
-        alarm: "alarm",
-      };
-      const reasonText = reasonMap[clip.trigger_reason];
-      const reasonLabel = reasonText ? ` · ${reasonText}` : "";
+      const triggerInfo = formatTriggerReason(clip.trigger_reason);
+      const peakText = clip.peak_dbfs > -89.9 ? ` · piek ${clip.peak_dbfs.toFixed(1)} dBFS` : "";
       li.innerHTML = `
         <div class="clip-item-row">
           <div class="clip-item-main">
             <div class="clip-item-top">
               <span>${camLabel}</span>
+              <span class="clip-trigger-pill clip-trigger-${triggerInfo.kind} mono">${triggerInfo.label}</span>
               <span class="clip-duration-pill mono">${clip.duration_seconds.toFixed(1)}s</span>
             </div>
-            <div class="clip-item-sub mono">${localTime} · piek ${clip.peak_dbfs.toFixed(1)} dBFS${reasonLabel}</div>
+            <div class="clip-item-sub mono">${localTime}${peakText}</div>
           </div>
           <button
             type="button"
@@ -173,11 +181,17 @@ function selectClip(clip, li) {
 
   const camLabel = cameraNames.get(clip.camera_id) || clip.camera_id;
   const localTime = new Date(clip.started_at).toLocaleString("nl-NL");
+  const triggerInfo = formatTriggerReason(clip.trigger_reason);
+  const peakPill =
+    clip.peak_dbfs > -89.9
+      ? `<span class="meta-pill mono">piek ${clip.peak_dbfs.toFixed(1)} dBFS</span>`
+      : "";
   clipPlayerMeta.innerHTML = `
     <span class="meta-pill mono">${camLabel}</span>
+    <span class="clip-trigger-pill clip-trigger-${triggerInfo.kind} mono">${triggerInfo.label}</span>
     <span class="meta-pill mono">${localTime}</span>
     <span class="meta-pill mono">${clip.duration_seconds.toFixed(1)}s</span>
-    <span class="meta-pill mono">piek ${clip.peak_dbfs.toFixed(1)} dBFS</span>
+    ${peakPill}
   `;
 }
 

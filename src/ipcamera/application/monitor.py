@@ -199,16 +199,23 @@ class AudioMonitorService:
                 and rms_dbfs >= detector.config.threshold_dbfs
             )
             if rms_dbfs >= gate:
-                if classification is not None and classification.category is not None:
-                    trigger_reason = classification.category.value
-                if detector.config.ai_classes and not is_volume_fallback:
-                    matched = (
-                        classification is not None
-                        and classification.confidence >= detector.config.ai_min_confidence
-                        and classification.category in detector.config.ai_classes
+                confident_match = (
+                    classification is not None
+                    and classification.confidence >= detector.config.ai_min_confidence
+                    and classification.category is not None
+                    and (
+                        not detector.config.ai_classes
+                        or classification.category in detector.config.ai_classes
                     )
-                    if not matched:
-                        effective_rms = -90.0
+                )
+                if (
+                    confident_match
+                    and classification is not None
+                    and classification.category is not None
+                ):
+                    trigger_reason = classification.category.value
+                if detector.config.ai_classes and not is_volume_fallback and not confident_match:
+                    effective_rms = -90.0
 
         sample = AudioLevelSample(
             camera_id=camera_id,

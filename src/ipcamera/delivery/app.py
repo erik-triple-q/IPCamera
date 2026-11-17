@@ -17,6 +17,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import ValidationError
 
 from ipcamera.application.monitor import AudioMonitorService
+from ipcamera.application.vision_monitor import VisionMonitorService
 from ipcamera.delivery.auth import (
     SESSION_COOKIE_NAME,
     sign_session,
@@ -34,6 +35,7 @@ from ipcamera.delivery.schemas import (
     SetupTestIn,
     SetupTestOut,
     TriggerUpdateIn,
+    VisionUpdateIn,
     build_rtsp_url,
     parse_rtsp_url,
 )
@@ -47,6 +49,7 @@ from ipcamera.infrastructure.rtsp_probe import probe_rtsp_stream
 from ipcamera.infrastructure.settings import AppSettings
 from ipcamera.infrastructure.sqlite_repo import SqliteStorage
 from ipcamera.infrastructure.yamnet import YamnetOnnxClassifier
+from ipcamera.infrastructure.yolo_vision import YoloOnnxDetector
 
 _STATIC_DIR = Path(__file__).parent / "static"
 logger = logging.getLogger(__name__)
@@ -132,6 +135,7 @@ def create_app(
         rtsp_port=cfg.go2rtc_rtsp_port,
     )
     classifier = YamnetOnnxClassifier(cfg.models_dir)
+    vision_detector = YoloOnnxDetector(cfg.models_dir)
     monitor = AudioMonitorService(
         clock=clock,
         audio_source=audio_source,
@@ -139,6 +143,14 @@ def create_app(
         clip_repo=storage,
         on_status=broadcaster.publish,
         classifier=classifier,
+    )
+    vision_monitor = VisionMonitorService(
+        clock=clock,
+        snapshot_source=go2rtc,
+        detector=vision_detector,
+        recorder=recorder,
+        clip_repo=storage,
+        on_status=broadcaster.publish_vision,
     )
 
     @asynccontextmanager
@@ -150,6 +162,7 @@ def create_app(
             await go2rtc.sync_streams(cameras)
             for cam in cameras:
                 monitor.start_camera(cam)
+                vision_monitor.start_camera(cam)
             retention_task = asyncio.create_task(
                 _retention_loop(storage, clock, cfg.retention_days, cfg.max_recordings_gb),
                 name="clip-retention",
@@ -167,6 +180,7 @@ def create_app(
                     with contextlib.suppress(asyncio.CancelledError):
                         await bg_task
             await monitor.stop_all()
+            await vision_monitor.stop_all()
 
     app = FastAPI(title="IPCamera Viewer & Audio Recorder", lifespan=lifespan)
 
@@ -317,6 +331,7 @@ def create_app(
         if start_monitor:
             await go2rtc.sync_streams(camera_repo.list_all())
             await monitor.restart_camera(updated)
+            await vision_monitor.restart_camera(updated)
         return SetupCameraOut.from_domain(updated)
 
     @app.post("/api/setup/cameras", status_code=201)
@@ -362,6 +377,7 @@ def create_app(
         if start_monitor:
             await go2rtc.sync_streams(camera_repo.list_all())
             monitor.start_camera(new_cam)
+            vision_monitor.start_camera(new_cam)
         return SetupCameraOut.from_domain(new_cam)
 
     @app.post("/api/setup/cameras/{camera_id}/test")
@@ -407,6 +423,23 @@ def create_app(
         updated_cam = cam.model_copy(update={"audio_trigger": new_trigger})
         await asyncio.to_thread(camera_repo.upsert, updated_cam)
         monitor.update_trigger_config(camera_id, new_trigger)
+        return CameraOut.from_domain(updated_cam)
+
+    @app.patch("/api/cameras/{camera_id}/vision", response_model=CameraOut)
+    async def update_vision(camera_id: str, payload: VisionUpdateIn) -> CameraOut:
+        cam = camera_repo.get(camera_id)
+        if cam is None:
+            raise HTTPException(status_code=404, detail="Camera not found")
+        updates = payload.model_dump(exclude_none=True)
+        try:
+            merged = cam.vision.model_dump() | updates
+            new_vision = type(cam.vision).model_validate(merged)
+        except ValidationError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        updated_cam = cam.model_copy(update={"vision": new_vision})
+        await asyncio.to_thread(camera_repo.upsert, updated_cam)
+        if start_monitor:
+            await vision_monitor.restart_camera(updated_cam)
         return CameraOut.from_domain(updated_cam)
 
     @app.post("/api/cameras/{camera_id}/record/start")
@@ -573,21 +606,24 @@ def create_app(
                             await upstream.send(msg["bytes"])
 
                 async def _upstream_to_client() -> None:
-                    async for data in upstream:
-                        if isinstance(data, bytes):
-                            await websocket.send_bytes(data)
-                        else:
-                            await websocket.send_text(data)
+                    try:
+                        async for data in upstream:
+                            if isinstance(data, bytes):
+                                await websocket.send_bytes(data)
+                            else:
+                                await websocket.send_text(data)
+                    except WebSocketDisconnect:
+                        return
 
                 t1 = asyncio.create_task(_client_to_upstream())
                 t2 = asyncio.create_task(_upstream_to_client())
-                _done, pending = await asyncio.wait(
+                done, pending = await asyncio.wait(
                     {t1, t2},
                     return_when=asyncio.FIRST_COMPLETED,
                 )
                 for task in pending:
                     task.cancel()
-                await asyncio.gather(*pending, return_exceptions=True)
+                await asyncio.gather(*done, *pending, return_exceptions=True)
         except Exception:
             with contextlib.suppress(Exception):
                 await websocket.close()

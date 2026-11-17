@@ -1,0 +1,160 @@
+"""Tests for VisionMonitorService motion gate, class filtering, and recording."""
+
+import io
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+from PIL import Image
+
+from ipcamera.application.vision_monitor import VisionMonitorService, VisionStatusEvent
+from ipcamera.domain.models import Camera, RecordingClip, VisionConfig
+from ipcamera.domain.vision_classes import BoundingBox, VisionClass, VisionDetection
+
+
+class FakeClock:
+    def __init__(self, start: datetime) -> None:
+        self._now = start
+
+    def now(self) -> datetime:
+        return self._now
+
+    def advance(self, seconds: float) -> None:
+        self._now += timedelta(seconds=seconds)
+
+
+class FakeSnapshotSource:
+    async def fetch_snapshot(self, stream_name: str) -> bytes | None:
+        return None
+
+
+class FakeVisionDetector:
+    def __init__(self, detections: list[VisionDetection]) -> None:
+        self.detections = detections
+        self.calls = 0
+
+    def is_ready(self) -> bool:
+        return True
+
+    def detect_jpeg(
+        self,
+        jpeg_bytes: bytes,
+        min_confidence: float = 0.45,
+    ) -> list[VisionDetection]:
+        self.calls += 1
+        return [d for d in self.detections if d.confidence >= min_confidence]
+
+
+class FakeRecorder:
+    def __init__(self) -> None:
+        self.started: list[tuple[str, str]] = []
+        self.stopped: list[str] = []
+
+    async def start_buffer(self, camera_id: str, pre_roll_seconds: float) -> None:
+        pass
+
+    async def stop_buffer(self, camera_id: str) -> None:
+        pass
+
+    async def start(
+        self,
+        camera_id: str,
+        started_at: datetime,
+        folder_name: str | None = None,
+        trigger_reason: str = "audio",
+        stream_name: str | None = None,
+    ) -> None:
+        self.started.append((camera_id, trigger_reason))
+
+    async def stop(self, camera_id: str, peak_dbfs: float) -> RecordingClip | None:
+        self.stopped.append(camera_id)
+        return RecordingClip(
+            id="v1",
+            camera_id=camera_id,
+            started_at=datetime(2026, 11, 17, 3, 0, 0, tzinfo=UTC),
+            duration_seconds=30.0,
+            peak_dbfs=peak_dbfs,
+            file_path=Path("recordings/cam1/v1.mp4"),
+            trigger_reason="person",
+        )
+
+
+class FakeClipRepo:
+    def __init__(self) -> None:
+        self.saved: list[RecordingClip] = []
+
+    def save(self, clip: RecordingClip) -> None:
+        self.saved.append(clip)
+
+    def list_recent(self, camera_id: str | None = None, limit: int = 50) -> list[RecordingClip]:
+        return self.saved
+
+    def get(self, clip_id: str) -> RecordingClip | None:
+        return None
+
+
+def _make_jpeg(color: tuple[int, int, int]) -> bytes:
+    buf = io.BytesIO()
+    Image.new("RGB", (128, 128), color=color).save(buf, format="JPEG")
+    return buf.getvalue()
+
+
+async def test_vision_motion_gate_skips_yolo_on_still_frames_and_triggers_on_match() -> None:
+    clock = FakeClock(datetime(2026, 11, 17, 3, 0, 0, tzinfo=UTC))
+    detector = FakeVisionDetector(
+        [
+            VisionDetection(
+                label="person",
+                confidence=0.82,
+                category=VisionClass.PERSON,
+                bbox=BoundingBox(0.1, 0.1, 0.5, 0.9),
+            )
+        ]
+    )
+    recorder = FakeRecorder()
+    clip_repo = FakeClipRepo()
+    events: list[VisionStatusEvent] = []
+
+    service = VisionMonitorService(
+        clock=clock,
+        snapshot_source=FakeSnapshotSource(),
+        detector=detector,
+        recorder=recorder,
+        clip_repo=clip_repo,
+        on_status=events.append,
+    )
+    cam = Camera(
+        id="cam1",
+        name="Voordeur",
+        vendor="reolink",
+        model="RLC-520A",
+        rtsp_url="rtsp://example/main",
+        vision=VisionConfig(
+            enabled=True,
+            classes=[VisionClass.PERSON, VisionClass.CAT],
+            motion_threshold=0.05,
+            record_duration_seconds=30.0,
+        ),
+    )
+
+    frame_a = _make_jpeg((40, 40, 40))
+    frame_b = _make_jpeg((220, 220, 220))
+
+    # First frame runs YOLO and starts person recording
+    matched = await service.process_snapshot(cam, frame_a)
+    assert len(matched) == 1
+    assert detector.calls == 1
+    assert recorder.started == [("cam1", "person")]
+    assert events[-1].label == "person"
+
+    # Identical frame is skipped by motion gate (detector.calls stays 1)
+    clock.advance(1.0)
+    await service.process_snapshot(cam, frame_a)
+    assert detector.calls == 1
+
+    # Changed frame runs YOLO again; after 30s with no detections it stops recording
+    detector.detections = []
+    clock.advance(31.0)
+    await service.process_snapshot(cam, frame_b)
+    assert detector.calls == 2
+    assert recorder.stopped == ["cam1"]
+    assert len(clip_repo.saved) == 1

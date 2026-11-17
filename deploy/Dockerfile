@@ -26,8 +26,10 @@ RUN chmod +x /usr/local/bin/go2rtc
 WORKDIR /app
 COPY --from=builder /app/.venv /app/.venv
 COPY --from=builder /app/src /app/src
-COPY scripts/install_yamnet.sh /app/scripts/install_yamnet.sh
-RUN chmod +x /app/scripts/install_yamnet.sh && /app/scripts/install_yamnet.sh /app/models
+COPY scripts/install_yamnet.sh scripts/install_yolo.sh /app/scripts/
+RUN chmod +x /app/scripts/install_yamnet.sh /app/scripts/install_yolo.sh \
+    && /app/scripts/install_yamnet.sh /app/models \
+    && /app/scripts/install_yolo.sh /app/models
 COPY deploy/entrypoint.sh /entrypoint.sh
 RUN chmod +x /entrypoint.sh
 

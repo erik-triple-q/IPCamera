@@ -7,6 +7,7 @@ import json
 from fastapi import WebSocket
 
 from ipcamera.application.monitor import AudioStatusEvent
+from ipcamera.application.vision_monitor import VisionStatusEvent
 
 
 class AudioStatusBroadcaster:
@@ -32,6 +33,7 @@ class AudioStatusBroadcaster:
             return
         payload = json.dumps(
             {
+                "type": "audio",
                 "camera_id": event.camera_id,
                 "timestamp": event.timestamp.isoformat(),
                 "rms_dbfs": event.rms_dbfs,
@@ -46,6 +48,24 @@ class AudioStatusBroadcaster:
                 "max_remaining_seconds": event.max_remaining_seconds,
                 "ai_label": event.ai_label,
                 "ai_confidence": event.ai_confidence,
+            }
+        )
+        self._loop.create_task(self._broadcast(payload))
+
+    def publish_vision(self, event: VisionStatusEvent) -> None:
+        """Schedule non-blocking broadcast of a vision detection event."""
+        if not self._clients or self._loop is None:
+            return
+        payload = json.dumps(
+            {
+                "type": "vision",
+                "camera_id": event.camera_id,
+                "timestamp": event.timestamp.isoformat(),
+                "label": event.label,
+                "confidence": event.confidence,
+                "count": event.count,
+                "recording": event.recording,
+                "remaining_seconds": event.remaining_seconds,
             }
         )
         self._loop.create_task(self._broadcast(payload))

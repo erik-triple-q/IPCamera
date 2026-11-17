@@ -281,3 +281,25 @@ def test_update_trigger_ai_or_volume_persists_mode_and_noise_floor(tmp_path: Pat
         assert trig["threshold_dbfs"] == -18.0
         assert trig["ai_noise_floor_dbfs"] == -55.0
         assert trig["ai_classes"] == ["speech", "impact"]
+
+
+def test_update_vision_persists_settings(tmp_path: Path) -> None:
+    with _make_client(tmp_path) as client:
+        res = client.patch(
+            "/api/cameras/rlc520a/vision",
+            json={
+                "enabled": True,
+                "classes": ["person", "cat"],
+                "min_confidence": 0.5,
+                "poll_interval_seconds": 1.5,
+                "record_on_detect": True,
+                "record_duration_seconds": 45.0,
+            },
+        )
+        assert res.status_code == 200
+        vision = res.json()["vision"]
+        assert vision["enabled"] is True
+        assert vision["classes"] == ["person", "cat"]
+        assert vision["min_confidence"] == 0.5
+        assert vision["poll_interval_seconds"] == 1.5
+        assert vision["record_duration_seconds"] == 45.0

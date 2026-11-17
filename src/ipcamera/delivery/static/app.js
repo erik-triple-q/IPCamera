@@ -174,27 +174,39 @@ const AI_CLASS_LABELS = {
   impact: "Knal",
 };
 
-function renderThresholdBar(cam, trig) {
-  if (trig.mode === "ai" || trig.mode === "ai_or_volume") {
-    const classes = (trig.ai_classes || []).map((c) => AI_CLASS_LABELS[c] || c);
-    const pills = classes.length
-      ? classes.map((label) => `<span class="ai-tag mono">${label}</span>`).join(" ")
-      : `<span class="ai-tag mono">Alle geluiden</span>`;
-    if (trig.mode === "ai") {
-      return `
-        <div class="threshold-bar" id="thresh-bar-${cam.id}">
-          <span class="threshold-label">AI-modus:</span>
-          <div class="ai-class-pills">${pills}</div>
-          <span class="mono threshold-status">≥ ${trig.ai_noise_floor_dbfs ?? -60} dBFS</span>
-        </div>
-      `;
-    }
-    return `
-      <div class="threshold-bar" id="thresh-bar-${cam.id}">
-        <div class="ai-class-pills">${pills}</div>
-        <label class="threshold-label" for="thresh-range-${cam.id}">
-          Vangnet
-        </label>
+const VISION_CLASS_LABELS = {
+  person: "Persoon",
+  cat: "Kat",
+  dog: "Hond",
+};
+
+function formatAudioSummary(trig) {
+  if (trig.mode === "off" || !trig.enabled) return "Audio: Uit";
+  if (trig.mode === "volume") return `Volume: ${trig.threshold_dbfs} dBFS`;
+  const classes = (trig.ai_classes || []).map((c) => AI_CLASS_LABELS[c] || c);
+  const label = classes.length ? classes.join(", ") : "Alle";
+  if (trig.mode === "ai_or_volume") {
+    return `Audio: ${label} · Vangnet ${trig.threshold_dbfs} dBFS`;
+  }
+  return `Audio: ${label} (≥ ${trig.ai_noise_floor_dbfs ?? -60} dBFS)`;
+}
+
+function formatVisionSummary(vision) {
+  if (!vision || !vision.enabled) return "Beeld: Uit";
+  const classes = (vision.classes || []).map((c) => VISION_CLASS_LABELS[c] || c);
+  return `Beeld: ${classes.length ? classes.join(", ") : "Persoon, Kat, Hond"}`;
+}
+
+function renderTriggerSummary(cam, trig) {
+  const canAdjustThreshold = trig.mode === "volume" || trig.mode === "ai_or_volume";
+  const sliderLabel = trig.mode === "ai_or_volume" ? "Vangnet (dBFS)" : "Drempelwaarde (dBFS)";
+  const toggleBtn = canAdjustThreshold
+    ? `<button type="button" class="btn-thresh-toggle mono" id="thresh-toggle-${cam.id}" aria-expanded="false">Drempel ▾</button>`
+    : "";
+  const drawer = canAdjustThreshold
+    ? `
+      <div class="threshold-drawer hidden" id="thresh-drawer-${cam.id}">
+        <label class="threshold-label" for="thresh-range-${cam.id}">${sliderLabel}</label>
         <input
           id="thresh-range-${cam.id}"
           class="threshold-range"
@@ -206,32 +218,18 @@ function renderThresholdBar(cam, trig) {
         />
         <span class="mono threshold-status" id="thresh-save-${cam.id}">${trig.threshold_dbfs} dBFS</span>
       </div>
-    `;
-  }
-  if (trig.mode === "off" || !trig.enabled) {
-    return `
-      <div class="threshold-bar disabled" id="thresh-bar-${cam.id}">
-        <span class="threshold-label">Automatische trigger uit</span>
-        <span class="mono threshold-status">Alleen handmatige Rec</span>
-      </div>
-    `;
-  }
+    `
+    : "";
+
   return `
-    <div class="threshold-bar" id="thresh-bar-${cam.id}">
-      <label class="threshold-label" for="thresh-range-${cam.id}">
-        Drempelwaarde (dBFS)
-      </label>
-      <input
-        id="thresh-range-${cam.id}"
-        class="threshold-range"
-        type="range"
-        min="-80"
-        max="-5"
-        step="1"
-        value="${trig.threshold_dbfs}"
-      />
-      <span class="mono threshold-status" id="thresh-save-${cam.id}">${trig.threshold_dbfs} dBFS</span>
+    <div class="trigger-summary-bar" id="thresh-bar-${cam.id}">
+      <div class="trigger-summary-items mono">
+        <span class="summary-chip" id="audio-summary-${cam.id}">${formatAudioSummary(trig)}</span>
+        <span class="summary-chip">${formatVisionSummary(cam.vision)}</span>
+      </div>
+      ${toggleBtn}
     </div>
+    ${drawer}
   `;
 }
 
@@ -256,7 +254,6 @@ function renderCameraCard(cam) {
     <div class="camera-header">
       <div class="camera-header-left">
         <span class="camera-sub mono">${cam.name}</span>
-        <span class="ai-tag hidden" id="ai-${cam.id}"></span>
       </div>
       <div class="camera-header-right">
         <button
@@ -278,6 +275,11 @@ function renderCameraCard(cam) {
           title="Sluiten (Esc)"
         >✕</button>
       </div>
+    </div>
+    <div class="detection-strip mono" id="det-strip-${cam.id}">
+      <span class="det-idle" id="det-idle-${cam.id}">Geen actieve detectie</span>
+      <span class="ai-tag hidden" id="ai-${cam.id}"></span>
+      <span class="ai-tag vision-tag hidden" id="vision-${cam.id}"></span>
     </div>
     <div class="video-wrap" id="wrap-${cam.id}">
       <video id="video-${cam.id}" autoplay muted playsinline></video>
@@ -301,10 +303,20 @@ function renderCameraCard(cam) {
         <div class="meter-threshold" id="thresh-line-${cam.id}" style="left: ${threshPct}%"></div>
       </div>
     </div>
-    ${renderThresholdBar(cam, trig)}
+    ${renderTriggerSummary(cam, trig)}
   `;
 
   cameraGrid.appendChild(card);
+
+  const threshToggle = card.querySelector(`#thresh-toggle-${cam.id}`);
+  const threshDrawer = card.querySelector(`#thresh-drawer-${cam.id}`);
+  if (threshToggle && threshDrawer) {
+    threshToggle.addEventListener("click", () => {
+      const open = threshDrawer.classList.toggle("hidden") === false;
+      threshToggle.setAttribute("aria-expanded", String(open));
+      threshToggle.textContent = open ? "Drempel ▴" : "Drempel ▾";
+    });
+  }
 
   const rangeInput = card.querySelector(`#thresh-range-${cam.id}`);
   const recBtn = card.querySelector(`#rec-${cam.id}`);
@@ -447,6 +459,17 @@ async function loadCameras() {
   cameraCount.textContent = `${cameras.length} ${cameras.length === 1 ? "camera" : "camera's"}`;
 }
 
+function syncDetectionIdle(cameraId) {
+  const aiEl = document.getElementById(`ai-${cameraId}`);
+  const visEl = document.getElementById(`vision-${cameraId}`);
+  const idleEl = document.getElementById(`det-idle-${cameraId}`);
+  if (!idleEl) return;
+  const hasAny =
+    (aiEl && !aiEl.classList.contains("hidden")) ||
+    (visEl && !visEl.classList.contains("hidden"));
+  idleEl.classList.toggle("hidden", Boolean(hasAny));
+}
+
 function connectAudioWs() {
   const uiThrottle = new Map();
   const proto = location.protocol === "https:" ? "wss" : "ws";
@@ -465,8 +488,43 @@ function connectAudioWs() {
     const nowMs = performance.now();
     let camUi = uiThrottle.get(msg.camera_id);
     if (!camUi) {
-      camUi = { lastFillAt: 0, lastRmsAt: 0, lastAiAt: 0, aiHoldUntil: 0, smoothedRms: msg.rms_dbfs };
+      camUi = {
+        lastFillAt: 0,
+        lastRmsAt: 0,
+        lastAiAt: 0,
+        aiHoldUntil: 0,
+        visionHoldUntil: 0,
+        visionRecording: false,
+        visionRemaining: null,
+        smoothedRms: msg.rms_dbfs ?? -90.0,
+      };
       uiThrottle.set(msg.camera_id, camUi);
+    }
+    if (msg.type === "vision") {
+      camUi.visionRecording = Boolean(msg.recording);
+      camUi.visionRemaining = msg.remaining_seconds ?? null;
+      const visEl = document.getElementById(`vision-${msg.camera_id}`);
+      if (visEl) {
+        const labels = { person: "Persoon", cat: "Kat", dog: "Hond" };
+        if (msg.label) {
+          camUi.visionHoldUntil = nowMs + 2500;
+          const pct = Math.round((msg.confidence || 0) * 100);
+          const nextText = `Beeld: ${labels[msg.label] || msg.label} (${pct}%)`;
+          if (visEl.textContent !== nextText) visEl.textContent = nextText;
+          if (visEl.classList.contains("hidden")) visEl.classList.remove("hidden");
+        } else if (nowMs >= camUi.visionHoldUntil && !visEl.classList.contains("hidden")) {
+          visEl.classList.add("hidden");
+        }
+        syncDetectionIdle(msg.camera_id);
+      }
+      const stateEl = document.getElementById(`state-${msg.camera_id}`);
+      if (stateEl && camUi.visionRecording) {
+        const rem = camUi.visionRemaining != null ? ` · ${Math.ceil(camUi.visionRemaining)}s` : "";
+        const nextText = `recording · beeld${rem}`;
+        if (stateEl.textContent !== nextText) stateEl.textContent = nextText;
+        if (stateEl.className !== "state-badge recording") stateEl.className = "state-badge recording";
+      }
+      return;
     }
     camUi.smoothedRms = camUi.smoothedRms * 0.55 + msg.rms_dbfs * 0.45;
 
@@ -490,13 +548,14 @@ function connectAudioWs() {
         if (nowMs - camUi.lastAiAt >= 800 || aiEl.classList.contains("hidden")) {
           camUi.lastAiAt = nowMs;
           const pct = Math.round((msg.ai_confidence || 0) * 100);
-          const nextText = `${msg.ai_label} (${pct}%)`;
+          const nextText = `Geluid: ${msg.ai_label} (${pct}%)`;
           if (aiEl.textContent !== nextText) aiEl.textContent = nextText;
           if (aiEl.classList.contains("hidden")) aiEl.classList.remove("hidden");
         }
       } else if (nowMs >= camUi.aiHoldUntil && !aiEl.classList.contains("hidden")) {
         aiEl.classList.add("hidden");
       }
+      syncDetectionIdle(msg.camera_id);
     }
     if (recBtn && typeof msg.manual_recording === "boolean") {
       const wasActive = recBtn.classList.contains("active");
@@ -523,6 +582,10 @@ function connectAudioWs() {
         const elapsed =
           msg.manual_elapsed_seconds != null ? ` ${formatMmSs(msg.manual_elapsed_seconds)}` : "";
         nextText = `recording · handmatig${elapsed}`;
+        nextClass = "state-badge recording";
+      } else if (camUi.visionRecording && msg.state !== "recording") {
+        const rem = camUi.visionRemaining != null ? ` · ${Math.ceil(camUi.visionRemaining)}s` : "";
+        nextText = `recording · beeld${rem}`;
         nextClass = "state-badge recording";
       } else if (msg.trigger_enabled === false) {
         nextText = "trigger uit";

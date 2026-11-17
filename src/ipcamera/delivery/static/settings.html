@@ -1,5 +1,6 @@
 <!DOCTYPE html>
 <html lang="nl">
+
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
@@ -8,17 +9,21 @@
   <link rel="icon" type="image/svg+xml" href="/static/favicon.svg" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/styles.css?v=21" />
+  <link
+    href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap"
+    rel="stylesheet" />
+  <link rel="stylesheet" href="/static/styles.css?v=28" />
 </head>
+
 <body>
   <header class="topbar">
     <div class="topbar-left">
       <a href="/" class="brand">
         <span class="brand-icon" aria-hidden="true">
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z"/>
-            <circle cx="12" cy="13" r="3"/>
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+            stroke-linecap="round" stroke-linejoin="round">
+            <path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z" />
+            <circle cx="12" cy="13" r="3" />
           </svg>
         </span>
         <span class="brand-name">IPCamera</span>
@@ -42,7 +47,8 @@
       <div class="panel-header">
         <div>
           <h2>Nieuwe camera toevoegen</h2>
-          <p class="panel-sub">Voeg een RTSP-camera toe (wordt opgeslagen in SQLite en direct gesynchroniseerd met go2rtc).</p>
+          <p class="panel-sub">Voeg een RTSP-camera toe (wordt opgeslagen in SQLite en direct gesynchroniseerd met
+            go2rtc).</p>
         </div>
       </div>
       <form id="add-camera-form" class="setup-form">
@@ -101,6 +107,7 @@
     <div id="setup-grid" class="setup-grid"></div>
   </main>
 
-  <script src="/static/settings.js?v=14" defer></script>
+  <script src="/static/settings.js?v=16" defer></script>
 </body>
+
 </html>
