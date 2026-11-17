@@ -1,5 +1,6 @@
 """Application configuration loaded from environment variables and .env."""
 
+import secrets
 import tempfile
 from pathlib import Path
 
@@ -25,7 +26,7 @@ class AppSettings(BaseSettings):
     )
 
     host: str = "0.0.0.0"
-    port: int = 8000
+    port: int = 7000
     cameras_file: Path = Path("cameras.yaml")
     recordings_dir: Path = Path("recordings")
     data_dir: Path = Path("data")
@@ -35,3 +36,7 @@ class AppSettings(BaseSettings):
     go2rtc_config_file: Path = Path("go2rtc.yaml")
     retention_days: int = Field(default=14, ge=0)
     max_recordings_gb: float = Field(default=20.0, ge=0.0)
+    auth_enabled: bool = True
+    auth_username: str = "dcdekker"
+    auth_password: str = "ipcamera"
+    auth_secret: str = Field(default_factory=lambda: secrets.token_hex(32))

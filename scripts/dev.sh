@@ -4,6 +4,13 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
 
+if [[ -f "$ROOT_DIR/.env" ]]; then
+  set -a
+  # shellcheck disable=SC1091
+  source "$ROOT_DIR/.env"
+  set +a
+fi
+
 GO2RTC_BIN="$(command -v go2rtc || true)"
 if [[ -z "$GO2RTC_BIN" ]]; then
   GO2RTC_BIN="$ROOT_DIR/bin/go2rtc"
@@ -41,6 +48,6 @@ trap cleanup EXIT INT TERM
 
 exec uv run uvicorn ipcamera.delivery.app:create_app --factory \
   --host "${IPCAM_HOST:-0.0.0.0}" \
-  --port "${IPCAM_PORT:-8000}" \
+  --port "${IPCAM_PORT:-7000}" \
   --timeout-graceful-shutdown 2 \
   --reload

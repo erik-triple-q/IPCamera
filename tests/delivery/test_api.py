@@ -14,7 +14,7 @@ from ipcamera.infrastructure.settings import AppSettings
 from ipcamera.infrastructure.sqlite_repo import SqliteStorage
 
 
-def _make_client(tmp_path: Path) -> TestClient:
+def _make_client(tmp_path: Path, *, auth_enabled: bool = False) -> TestClient:
     cameras_file = tmp_path / "cameras.yaml"
     cameras_file.write_text(
         """
@@ -39,6 +39,9 @@ cameras:
         recordings_dir=tmp_path / "recordings",
         data_dir=tmp_path / "data",
         go2rtc_config_file=tmp_path / "go2rtc.yaml",
+        auth_enabled=auth_enabled,
+        auth_username="admin",
+        auth_password="ipcamera",
     )
     app = create_app(settings=settings, start_monitor=False)
     return TestClient(app)
@@ -216,3 +219,44 @@ def test_delete_clip_removes_record_and_file(tmp_path: Path) -> None:
         assert del_res.status_code == 204
         assert client.get("/api/clips").json() == []
         assert not clip_file.exists()
+
+
+def test_auth_requires_login_and_accepts_valid_credentials(tmp_path: Path) -> None:
+    with _make_client(tmp_path, auth_enabled=True) as client:
+        # Unauthenticated page redirects to /login; API returns 401
+        r_page = client.get("/", follow_redirects=False)
+        assert r_page.status_code == 303
+        assert r_page.headers["location"] == "/login"
+        assert client.get("/api/cameras").status_code == 401
+
+        # Wrong password redirects back with error=1
+        bad = client.post(
+            "/login",
+            data={"username": "admin", "password": "wrong"},
+            follow_redirects=False,
+        )
+        assert bad.status_code == 303
+        assert bad.headers["location"] == "/login?error=1"
+
+        # Valid login sets cookie and grants access
+        good = client.post(
+            "/login",
+            data={"username": "admin", "password": "ipcamera"},
+            follow_redirects=False,
+        )
+        assert good.status_code == 303
+        assert good.headers["location"] == "/"
+        assert client.get("/api/cameras").status_code == 200
+
+        # Logout clears session
+        out = client.post("/logout", follow_redirects=False)
+        assert out.status_code == 303
+        assert client.get("/api/cameras").status_code == 401
+
+
+def test_setup_reorder_updates_sort_order(tmp_path: Path) -> None:
+    with _make_client(tmp_path) as client:
+        res = client.put("/api/setup/order", json={"camera_ids": ["foscam_x5", "rlc520a"]})
+        assert res.status_code == 200
+        ids = [c["id"] for c in client.get("/api/setup/cameras").json()]
+        assert ids == ["foscam_x5", "rlc520a"]

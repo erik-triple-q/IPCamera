@@ -16,5 +16,5 @@ trap cleanup EXIT INT TERM
 
 exec uvicorn ipcamera.delivery.app:create_app --factory \
   --host "${IPCAM_HOST:-0.0.0.0}" \
-  --port "${IPCAM_PORT:-8000}" \
+  --port "${IPCAM_PORT:-7000}" \
   --timeout-graceful-shutdown 2

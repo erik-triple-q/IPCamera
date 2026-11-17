@@ -52,6 +52,7 @@ class Camera(BaseModel):
     sub_rtsp_url: str | None = None
     enabled: bool = True
     transcode_h264: bool = False
+    sort_order: int = 0
     audio_trigger: AudioTriggerConfig = Field(default_factory=AudioTriggerConfig)
 
 

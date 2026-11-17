@@ -52,8 +52,11 @@ class YamlCameraRepository:
         self._cameras = loaded
 
     def list_all(self) -> list[Camera]:
-        """Return all configured cameras."""
-        return list(self._cameras.values())
+        """Return all configured cameras sorted by sort_order then name."""
+        return sorted(
+            self._cameras.values(),
+            key=lambda c: (c.sort_order, c.name.lower()),
+        )
 
     def get(self, camera_id: str) -> Camera | None:
         """Return a camera by ID, or None if not found."""

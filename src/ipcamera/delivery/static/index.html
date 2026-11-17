@@ -2,13 +2,15 @@
 <html lang="nl">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
   <title>Live | IPCamera Monitor</title>
   <link rel="icon" type="image/svg+xml" href="/static/favicon.svg" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/styles.css?v=13" />
+  <link rel="stylesheet" href="/static/styles.css?v=17" />
 </head>
 <body>
   <header class="topbar">
@@ -34,6 +36,9 @@
         <span id="ws-label" class="mono">Verbinden…</span>
       </div>
       <span id="camera-count" class="count-chip mono">0 camera's</span>
+      <form method="post" action="/logout">
+        <button class="btn-secondary" type="submit">Uitloggen</button>
+      </form>
     </div>
   </header>
 

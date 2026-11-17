@@ -220,7 +220,7 @@ body {
 
 .camera-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(420px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr));
   gap: 1rem;
   align-items: stretch;
 }
@@ -899,6 +899,29 @@ body {
 
 .setup-accordion {
   overflow: hidden;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease, opacity 0.15s ease;
+}
+
+.setup-accordion.dragging {
+  opacity: 0.45;
+}
+
+.setup-accordion.drag-over {
+  border-color: var(--accent-teal);
+  box-shadow: 0 0 0 3px var(--bg-ice);
+}
+
+.drag-handle {
+  color: var(--text-muted);
+  font-size: 1rem;
+  line-height: 1;
+  cursor: grab;
+  padding: 0.15rem 0.25rem;
+  user-select: none;
+}
+
+.drag-handle:active {
+  cursor: grabbing;
 }
 
 .setup-accordion-summary {
@@ -1094,4 +1117,185 @@ body {
   background: #fef2f2;
   border-color: #fecaca;
   color: #991b1b;
+}
+
+/* Login Page */
+.login-body {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1.5rem;
+}
+
+.login-card {
+  width: min(420px, 100%);
+  padding: 1.75rem;
+  box-shadow: var(--shadow-md);
+}
+
+.login-brand {
+  display: flex;
+  align-items: center;
+  gap: 0.85rem;
+  margin-bottom: 1.35rem;
+}
+
+.login-brand h1 {
+  font-size: 1.15rem;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.login-form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.95rem;
+}
+
+.login-form input[type="text"],
+.login-form input[type="password"] {
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  padding: 0.5rem 0.7rem;
+  font-family: var(--font-mono);
+  font-size: 0.86rem;
+  width: 100%;
+}
+
+.login-submit {
+  width: 100%;
+  padding: 0.6rem 1rem;
+  margin-top: 0.25rem;
+}
+
+/* Touch & iOS Mobile Enhancements */
+@media (hover: none), (pointer: coarse) {
+  .video-controls-bar {
+    opacity: 1;
+  }
+}
+
+@media (max-width: 760px) {
+  .topbar {
+    position: relative;
+    z-index: 30;
+    height: auto;
+    flex-wrap: wrap;
+    gap: 0.55rem;
+    padding: calc(0.55rem + env(safe-area-inset-top)) 0.85rem 0.6rem;
+  }
+
+  .topbar-left {
+    width: 100%;
+    justify-content: space-between;
+    gap: 0.5rem;
+  }
+
+  .brand-name {
+    display: none;
+  }
+
+  .nav-pills {
+    flex: 1;
+    justify-content: space-between;
+  }
+
+  .nav-pill {
+    flex: 1;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 40px;
+    padding: 0.38rem 0.5rem;
+    font-size: 0.84rem;
+    touch-action: manipulation;
+  }
+
+  .topbar-right {
+    width: 100%;
+    justify-content: space-between;
+    gap: 0.5rem;
+  }
+
+  .count-chip {
+    display: none;
+  }
+
+  .live-main,
+  .recordings-layout,
+  .settings-main {
+    padding: 0.7rem;
+    gap: 0.75rem;
+  }
+
+  .single-camera .video-wrap {
+    aspect-ratio: 16 / 9;
+    height: auto;
+  }
+
+  .camera-header {
+    padding: 0.5rem 0.75rem;
+    min-height: 48px;
+  }
+
+  .meter-bar {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0.45rem;
+    padding: 0.6rem 0.75rem;
+  }
+
+  .meter-info {
+    justify-content: space-between;
+    font-size: 0.75rem;
+  }
+
+  .meter-track {
+    flex: none;
+    width: 100%;
+    height: 12px;
+  }
+
+  .threshold-bar {
+    flex-wrap: wrap;
+    gap: 0.4rem 0.65rem;
+    padding: 0.55rem 0.75rem 0.7rem;
+  }
+
+  .threshold-range {
+    min-width: 160px;
+    min-height: 32px;
+  }
+
+  .camera-card.expanded {
+    inset: 0.5rem;
+  }
+
+  .clips-list {
+    max-height: 42vh;
+  }
+
+  .setup-accordion-summary {
+    flex-wrap: wrap;
+    padding: 0.85rem 0.9rem;
+  }
+
+  .setup-summary-right {
+    width: 100%;
+    justify-content: space-between;
+  }
+
+  .setup-accordion-body {
+    padding: 0.65rem 0.85rem 0.9rem;
+  }
+
+  /* Prevent iOS Safari auto-zoom on inputs < 16px */
+  input[type="text"],
+  input[type="password"],
+  input[type="number"],
+  select {
+    font-size: 16px !important;
+  }
 }

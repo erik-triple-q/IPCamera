@@ -5,9 +5,27 @@ const addCard = document.getElementById("add-camera-card");
 const addForm = document.getElementById("add-camera-form");
 const addMsg = document.getElementById("add-camera-msg");
 
+let draggedCard = null;
+
+async function persistCameraOrder() {
+  const cards = [...setupGrid.querySelectorAll(".setup-accordion")];
+  const cameraIds = cards.map((el) => el.dataset.cameraId);
+  cards.forEach((el, idx) => {
+    const orderInput = el.querySelector('input[name="sort_order"]');
+    if (orderInput) orderInput.value = String(idx + 1);
+  });
+  await fetch("/api/setup/order", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ camera_ids: cameraIds }),
+  });
+}
+
 function renderSetupCard(cam) {
   const details = document.createElement("details");
   details.className = "card setup-accordion";
+  details.dataset.cameraId = cam.id;
+  details.draggable = true;
 
   const passPlaceholder = cam.has_password ? "••••••••" : "Wachtwoord";
   const trig = cam.audio_trigger;
@@ -15,6 +33,7 @@ function renderSetupCard(cam) {
   details.innerHTML = `
     <summary class="setup-accordion-summary">
       <div class="setup-summary-left">
+        <span class="drag-handle" title="Sleep om volgorde te wijzigen" aria-hidden="true">⋮⋮</span>
         <span class="accordion-chevron" aria-hidden="true">▸</span>
         <div>
           <h2>${cam.name}</h2>
@@ -72,6 +91,10 @@ function renderSetupCard(cam) {
           <div class="field">
             <label>Wachtwoord</label>
             <input type="password" name="password" placeholder="${passPlaceholder}" autocomplete="new-password" />
+          </div>
+          <div class="field">
+            <label>Volgorde</label>
+            <input type="number" name="sort_order" step="1" value="${cam.sort_order}" />
           </div>
           <label class="checkbox-row">
             <input type="checkbox" name="enabled" ${cam.enabled ? "checked" : ""} />
@@ -139,6 +162,50 @@ function renderSetupCard(cam) {
 
   setupGrid.appendChild(details);
 
+  details.addEventListener("dragstart", (e) => {
+    if (e.target.closest("input, textarea, select, button")) {
+      e.preventDefault();
+      return;
+    }
+    draggedCard = details;
+    details.classList.add("dragging");
+    e.dataTransfer.effectAllowed = "move";
+    e.dataTransfer.setData("text/plain", cam.id);
+  });
+
+  details.addEventListener("dragend", () => {
+    details.classList.remove("dragging");
+    setupGrid.querySelectorAll(".drag-over").forEach((el) => el.classList.remove("drag-over"));
+    draggedCard = null;
+  });
+
+  details.addEventListener("dragover", (e) => {
+    if (!draggedCard || draggedCard === details) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = "move";
+    details.classList.add("drag-over");
+  });
+
+  details.addEventListener("dragleave", () => {
+    details.classList.remove("drag-over");
+  });
+
+  details.addEventListener("drop", async (e) => {
+    e.preventDefault();
+    details.classList.remove("drag-over");
+    if (!draggedCard || draggedCard === details) return;
+
+    const cards = [...setupGrid.querySelectorAll(".setup-accordion")];
+    const fromIdx = cards.indexOf(draggedCard);
+    const toIdx = cards.indexOf(details);
+    if (fromIdx < toIdx) {
+      details.after(draggedCard);
+    } else {
+      details.before(draggedCard);
+    }
+    await persistCameraOrder();
+  });
+
   const form = details.querySelector(`#setup-form-${cam.id}`);
   const msgEl = details.querySelector(`#setup-msg-${cam.id}`);
   const testBtn = details.querySelector(`#test-conn-${cam.id}`);
@@ -199,6 +266,7 @@ function renderSetupCard(cam) {
       model: form.querySelector('input[name="model"]').value.trim(),
       enabled: enabledCheckbox.checked,
       transcode_h264: form.querySelector('input[name="transcode_h264"]').checked,
+      sort_order: Number(form.querySelector('input[name="sort_order"]').value || 0),
       host: form.querySelector('input[name="host"]').value.trim(),
       port: Number(form.querySelector('input[name="port"]').value),
       path: form.querySelector('input[name="path"]').value.trim(),

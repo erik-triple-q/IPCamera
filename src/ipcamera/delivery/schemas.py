@@ -70,6 +70,7 @@ class SetupCameraOut(BaseModel):
     username: str
     has_password: bool
     transcode_h264: bool
+    sort_order: int
     audio_trigger: AudioTriggerConfig
 
     @classmethod
@@ -92,6 +93,7 @@ class SetupCameraOut(BaseModel):
             username=username,
             has_password=bool(password),
             transcode_h264=camera.transcode_h264,
+            sort_order=camera.sort_order,
             audio_trigger=camera.audio_trigger,
         )
 
@@ -104,6 +106,7 @@ class SetupCameraUpdateIn(BaseModel):
     model: str = Field(min_length=1)
     enabled: bool
     transcode_h264: bool = False
+    sort_order: int = 0
     host: str = Field(min_length=1)
     port: int = Field(default=554, ge=1, le=65535)
     path: str = Field(min_length=1)
@@ -116,6 +119,12 @@ class SetupCameraCreateIn(SetupCameraUpdateIn):
     """Request payload to register a new IP camera."""
 
     id: str = Field(min_length=1, pattern=r"^[a-zA-Z0-9_-]+$")
+
+
+class SetupOrderIn(BaseModel):
+    """Ordered list of camera IDs from drag-and-drop reordering."""
+
+    camera_ids: list[str] = Field(min_length=1)
 
 
 class SetupTestIn(BaseModel):

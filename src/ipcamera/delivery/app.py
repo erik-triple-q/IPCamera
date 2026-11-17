@@ -3,19 +3,26 @@
 import asyncio
 import contextlib
 import logging
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
+from urllib.parse import parse_qs
 
 import httpx
 import websockets
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import ValidationError
 
 from ipcamera.application.monitor import AudioMonitorService
+from ipcamera.delivery.auth import (
+    SESSION_COOKIE_NAME,
+    sign_session,
+    verify_credentials,
+    verify_session,
+)
 from ipcamera.delivery.broadcaster import AudioStatusBroadcaster
 from ipcamera.delivery.schemas import (
     CameraOut,
@@ -23,6 +30,7 @@ from ipcamera.delivery.schemas import (
     SetupCameraCreateIn,
     SetupCameraOut,
     SetupCameraUpdateIn,
+    SetupOrderIn,
     SetupTestIn,
     SetupTestOut,
     TriggerUpdateIn,
@@ -158,8 +166,62 @@ def create_app(
             await monitor.stop_all()
 
     app = FastAPI(title="IPCamera Viewer & Audio Recorder", lifespan=lifespan)
+
+    @app.middleware("http")
+    async def auth_middleware(
+        request: Request,
+        call_next: Callable[[Request], Awaitable[Response]],
+    ) -> Response:
+        if not cfg.auth_enabled:
+            return await call_next(request)
+
+        path = request.url.path
+        if (
+            path in {"/login", "/health", "/favicon.ico"}
+            or path.startswith("/apple-touch-icon")
+            or path.startswith("/static/")
+        ):
+            return await call_next(request)
+
+        token = request.cookies.get(SESSION_COOKIE_NAME)
+        if verify_session(token, cfg.auth_secret) is not None:
+            return await call_next(request)
+
+        if path.startswith("/api/"):
+            return Response(status_code=401, content="Unauthorized")
+        return RedirectResponse(url="/login", status_code=303)
+
     if _STATIC_DIR.exists():
         app.mount("/static", StaticFiles(directory=_STATIC_DIR), name="static")
+
+    @app.get("/login")
+    async def login_page() -> FileResponse:
+        return FileResponse(_STATIC_DIR / "login.html")
+
+    @app.post("/login")
+    async def login_submit(request: Request) -> Response:
+        body = (await request.body()).decode("utf-8", errors="replace")
+        form = parse_qs(body)
+        username = form.get("username", [""])[0]
+        password = form.get("password", [""])[0]
+        if not verify_credentials(username, password, cfg.auth_username, cfg.auth_password):
+            return RedirectResponse(url="/login?error=1", status_code=303)
+
+        resp = RedirectResponse(url="/", status_code=303)
+        resp.set_cookie(
+            key=SESSION_COOKIE_NAME,
+            value=sign_session(username, cfg.auth_secret),
+            httponly=True,
+            samesite="lax",
+            max_age=7 * 24 * 3600,
+        )
+        return resp
+
+    @app.post("/logout")
+    async def logout() -> RedirectResponse:
+        resp = RedirectResponse(url="/login", status_code=303)
+        resp.delete_cookie(SESSION_COOKIE_NAME)
+        return resp
 
     @app.get("/health")
     async def health() -> dict[str, object]:
@@ -190,6 +252,15 @@ def create_app(
     @app.get("/api/setup/cameras")
     async def list_setup_cameras() -> list[SetupCameraOut]:
         return [SetupCameraOut.from_domain(cam) for cam in camera_repo.list_all()]
+
+    @app.put("/api/setup/order")
+    async def update_setup_order(payload: SetupOrderIn) -> dict[str, bool]:
+        for idx, cam_id in enumerate(payload.camera_ids, start=1):
+            cam = camera_repo.get(cam_id)
+            if cam is not None and cam.sort_order != idx:
+                updated = cam.model_copy(update={"sort_order": idx})
+                await asyncio.to_thread(camera_repo.upsert, updated)
+        return {"ok": True}
 
     @app.put("/api/setup/cameras/{camera_id}")
     async def update_setup_camera(
@@ -234,6 +305,7 @@ def create_app(
                 "model": payload.model,
                 "enabled": payload.enabled,
                 "transcode_h264": payload.transcode_h264,
+                "sort_order": payload.sort_order,
                 "rtsp_url": rtsp_url,
                 "sub_rtsp_url": sub_rtsp_url,
             }
@@ -279,6 +351,7 @@ def create_app(
             model=payload.model,
             enabled=payload.enabled,
             transcode_h264=payload.transcode_h264,
+            sort_order=payload.sort_order,
             rtsp_url=rtsp_url,
             sub_rtsp_url=sub_rtsp_url,
         )
@@ -449,6 +522,11 @@ def create_app(
 
     @app.websocket("/ws/audio-levels")
     async def audio_levels_ws(websocket: WebSocket) -> None:
+        if cfg.auth_enabled:
+            token = websocket.cookies.get(SESSION_COOKIE_NAME)
+            if verify_session(token, cfg.auth_secret) is None:
+                await websocket.close(code=1008)
+                return
         await broadcaster.connect(websocket)
         try:
             while True:
@@ -458,6 +536,11 @@ def create_app(
 
     @app.websocket("/ws/stream/{camera_id}")
     async def mse_stream_ws(websocket: WebSocket, camera_id: str) -> None:
+        if cfg.auth_enabled:
+            token = websocket.cookies.get(SESSION_COOKIE_NAME)
+            if verify_session(token, cfg.auth_secret) is None:
+                await websocket.close(code=1008)
+                return
         cam = camera_repo.get(camera_id)
         if cam is None or not cam.enabled:
             await websocket.close(code=1008)

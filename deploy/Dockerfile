@@ -7,7 +7,7 @@ WORKDIR /app
 COPY pyproject.toml README.md ./
 COPY src ./src
 
-RUN uv sync --no-dev --no-editable
+RUN uv sync --no-dev
 
 
 FROM python:3.14-slim-bookworm AS runtime
@@ -24,6 +24,7 @@ RUN chmod +x /usr/local/bin/go2rtc
 
 WORKDIR /app
 COPY --from=builder /app/.venv /app/.venv
+COPY --from=builder /app/src /app/src
 COPY deploy/entrypoint.sh /entrypoint.sh
 RUN chmod +x /entrypoint.sh
 

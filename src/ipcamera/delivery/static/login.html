@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html lang="nl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <title>Inloggen | IPCamera Monitor</title>
+  <link rel="icon" type="image/svg+xml" href="/static/favicon.svg" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/static/styles.css?v=17" />
+</head>
+<body class="login-body">
+  <main class="card login-card">
+    <div class="login-brand">
+      <span class="brand-icon" aria-hidden="true">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z"/>
+          <circle cx="12" cy="13" r="3"/>
+        </svg>
+      </span>
+      <div>
+        <h1>IPCamera Monitor</h1>
+        <p class="panel-sub">Log in om live beelden en opnames te bekijken</p>
+      </div>
+    </div>
+
+    <form id="login-form" class="login-form" method="post" action="/login">
+      <div class="field">
+        <label for="username">Gebruikersnaam</label>
+        <input id="username" name="username" type="text" required autocomplete="username" autofocus />
+      </div>
+      <div class="field">
+        <label for="password">Wachtwoord</label>
+        <input id="password" name="password" type="password" required autocomplete="current-password" />
+      </div>
+      <div id="login-error" class="setup-status-banner mono error hidden">
+        Ongeldige gebruikersnaam of wachtwoord
+      </div>
+      <button type="submit" class="btn-primary login-submit">Inloggen</button>
+    </form>
+  </main>
+
+  <script>
+    if (new URLSearchParams(location.search).get("error") === "1") {
+      document.getElementById("login-error").classList.remove("hidden");
+    }
+  </script>
+</body>
+</html>
