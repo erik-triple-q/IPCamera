@@ -24,6 +24,9 @@ from ipcamera.infrastructure.yolo_vision import compute_motion_score, decode_gra
 logger = logging.getLogger(__name__)
 
 
+_MAX_VISION_RECORDING_SECONDS = 120.0
+
+
 @dataclass(frozen=True, slots=True)
 class VisionStatusEvent:
     """Real-time vision detection update pushed to connected UI clients."""
@@ -61,6 +64,7 @@ class VisionMonitorService:
         self._cameras: dict[str, Camera] = {}
         self._tasks: dict[str, asyncio.Task[None]] = {}
         self._prev_thumbs: dict[str, npt.NDArray[np.uint8]] = {}
+        self._recording_started_at: dict[str, datetime] = {}
         self._recording_until: dict[str, datetime] = {}
         self._recording_reason: dict[str, str] = {}
 
@@ -119,6 +123,10 @@ class VisionMonitorService:
                 jpeg = await self._snapshot_source.fetch_snapshot(stream_name)
                 if jpeg:
                     await self.process_snapshot(camera, jpeg)
+                else:
+                    now = self._clock.now()
+                    await self._maybe_stop_recording(camera.id, now)
+                    self._emit_status(camera.id, now, [])
             except asyncio.CancelledError:
                 raise
             except Exception:
@@ -192,8 +200,16 @@ class VisionMonitorService:
     ) -> None:
         assert self._recorder is not None
         is_new = camera.id not in self._recording_until
-        self._recording_until[camera.id] = now + timedelta(
-            seconds=camera.vision.record_duration_seconds
+        if is_new:
+            self._recording_started_at[camera.id] = now
+        started_at = self._recording_started_at[camera.id]
+        hard_cap = started_at + timedelta(seconds=_MAX_VISION_RECORDING_SECONDS)
+        if not is_new and now >= hard_cap:
+            await self._finalize_recording(camera.id)
+            return
+        self._recording_until[camera.id] = min(
+            now + timedelta(seconds=camera.vision.record_duration_seconds),
+            hard_cap,
         )
         if is_new:
             self._recording_reason[camera.id] = reason
@@ -224,6 +240,7 @@ class VisionMonitorService:
             await self._finalize_recording(camera_id)
 
     async def _finalize_recording(self, camera_id: str) -> None:
+        self._recording_started_at.pop(camera_id, None)
         self._recording_until.pop(camera_id, None)
         self._recording_reason.pop(camera_id, None)
         if self._recorder is None:

@@ -25,10 +25,11 @@ def compute_motion_score(
     prev_gray: npt.NDArray[np.uint8],
     curr_gray: npt.NDArray[np.uint8],
 ) -> float:
-    """Return normalized [0.0, 1.0] mean absolute pixel difference between two gray frames."""
+    """Return normalized [0.0, 1.0] motion score ignoring minor JPEG/sensor noise."""
     if prev_gray.shape != curr_gray.shape or prev_gray.size == 0:
         return 1.0
     diff = np.abs(curr_gray.astype(np.int16) - prev_gray.astype(np.int16))
+    diff[diff < 10] = 0
     return float(np.mean(diff) / 255.0)
 
 
