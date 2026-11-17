@@ -1,6 +1,7 @@
 const clipsList = document.getElementById("clips-list");
 const clipsSummary = document.getElementById("clips-summary");
 const cameraFilter = document.getElementById("camera-filter");
+const groupBySelect = document.getElementById("group-by");
 const refreshClipsBtn = document.getElementById("refresh-clips");
 const clipEmpty = document.getElementById("clip-empty");
 const clipPlayerWrap = document.getElementById("clip-player-wrap");
@@ -44,6 +45,10 @@ async function loadCameraFilter() {
     opt.value = cam.id;
     opt.textContent = cam.name;
     cameraFilter.appendChild(opt);
+  }
+  const initialCam = new URLSearchParams(location.search).get("camera_id");
+  if (initialCam && cameraNames.has(initialCam)) {
+    cameraFilter.value = initialCam;
   }
 }
 
@@ -97,18 +102,42 @@ function renderClips(clips) {
   clipsSummary.textContent = `${clips.length} ${clips.length === 1 ? "opname" : "opnames"}`;
 
   if (clips.length === 0) {
-    clipsList.innerHTML = `<li class="camera-sub mono">Geen geluidstrigger-opnames gevonden.</li>`;
+    clipsList.innerHTML = `<li class="camera-sub mono">Geen opnames gevonden.</li>`;
     return;
   }
 
-  // Group clips by local calendar day (newest day first)
+  // Always sort newest first (date + time descending)
+  const sorted = [...clips].sort(
+    (a, b) => new Date(b.started_at).getTime() - new Date(a.started_at).getTime(),
+  );
+
+  const groupMode = groupBySelect ? groupBySelect.value : "camera";
   const groups = new Map();
-  for (const clip of clips) {
-    const key = dayKey(clip.started_at);
-    if (!groups.has(key)) {
-      groups.set(key, { label: formatDayHeading(clip.started_at), items: [] });
+  if (groupMode === "camera") {
+    for (const camId of cameraNames.keys()) {
+      const items = sorted.filter((c) => c.camera_id === camId);
+      if (items.length > 0) {
+        groups.set(camId, { label: cameraNames.get(camId) || camId, items });
+      }
     }
-    groups.get(key).items.push(clip);
+    for (const clip of sorted) {
+      if (!groups.has(clip.camera_id)) {
+        groups.set(clip.camera_id, {
+          label: cameraNames.get(clip.camera_id) || clip.camera_id,
+          items: [clip],
+        });
+      } else if (!cameraNames.has(clip.camera_id)) {
+        groups.get(clip.camera_id).items.push(clip);
+      }
+    }
+  } else {
+    for (const clip of sorted) {
+      const key = dayKey(clip.started_at);
+      if (!groups.has(key)) {
+        groups.set(key, { label: formatDayHeading(clip.started_at), items: [] });
+      }
+      groups.get(key).items.push(clip);
+    }
   }
 
   for (const group of groups.values()) {
@@ -126,7 +155,9 @@ function renderClips(clips) {
       li.dataset.clipId = clip.id;
 
       const camLabel = cameraNames.get(clip.camera_id) || clip.camera_id;
-      const localTime = new Date(clip.started_at).toLocaleTimeString("nl-NL", {
+      const localTime = new Date(clip.started_at).toLocaleString("nl-NL", {
+        day: "2-digit",
+        month: "2-digit",
         hour: "2-digit",
         minute: "2-digit",
         second: "2-digit",
@@ -209,6 +240,9 @@ deleteActiveBtn.addEventListener("click", async () => {
 });
 
 cameraFilter.addEventListener("change", loadClips);
+if (groupBySelect) {
+  groupBySelect.addEventListener("change", () => renderClips(loadedClips));
+}
 refreshClipsBtn.addEventListener("click", loadClips);
 
 loadCameraFilter().then(loadClips);

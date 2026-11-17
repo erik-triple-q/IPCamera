@@ -13,10 +13,11 @@ from ipcamera.application.ports import (
     ClipRecorder,
     ClipRepository,
     Clock,
+    Notifier,
     SnapshotSource,
     VisionDetector,
 )
-from ipcamera.domain.models import Camera, safe_camera_folder_name
+from ipcamera.domain.models import Camera, NotificationEvent, safe_camera_folder_name
 from ipcamera.domain.vision_classes import VisionDetection
 from ipcamera.infrastructure.yolo_vision import compute_motion_score, decode_gray_thumb
 
@@ -48,6 +49,7 @@ class VisionMonitorService:
         recorder: ClipRecorder | None = None,
         clip_repo: ClipRepository | None = None,
         on_status: Callable[[VisionStatusEvent], None] | None = None,
+        notifier: Notifier | None = None,
     ) -> None:
         self._clock = clock
         self._snapshot_source = snapshot_source
@@ -55,6 +57,7 @@ class VisionMonitorService:
         self._recorder = recorder
         self._clip_repo = clip_repo
         self._on_status = on_status
+        self._notifier = notifier
         self._cameras: dict[str, Camera] = {}
         self._tasks: dict[str, asyncio.Task[None]] = {}
         self._prev_thumbs: dict[str, npt.NDArray[np.uint8]] = {}
@@ -203,6 +206,17 @@ class VisionMonitorService:
                 trigger_reason=reason,
                 stream_name=stream_name,
             )
+            if self._notifier is not None and camera.notifications_enabled:
+                asyncio.create_task(
+                    self._notifier.notify(
+                        NotificationEvent(
+                            camera_id=camera.id,
+                            camera_name=camera.name,
+                            reason=reason,
+                            timestamp=now,
+                        )
+                    )
+                )
 
     async def _maybe_stop_recording(self, camera_id: str, now: datetime) -> None:
         until = self._recording_until.get(camera_id)

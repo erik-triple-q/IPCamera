@@ -14,7 +14,7 @@
   <link
     href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap"
     rel="stylesheet" />
-  <link rel="stylesheet" href="/static/styles.css?v=31" />
+  <link rel="stylesheet" href="/static/styles.css?v=32" />
 </head>
 
 <body>
@@ -41,6 +41,7 @@
         <span class="status-dot" id="ws-dot" title="WebSocket status"></span>
         <span id="ws-label" class="mono">Verbinden…</span>
       </div>
+      <span id="storage-chip" class="count-chip mono" title="Opnames & vrije schijfruimte">Opslag…</span>
       <span id="camera-count" class="count-chip mono">0 camera's</span>
       <form method="post" action="/logout">
         <button class="btn-secondary" type="submit">Uitloggen</button>
@@ -52,7 +53,7 @@
     <div id="camera-grid" class="camera-grid"></div>
   </main>
 
-  <script src="/static/app.js?v=36" defer></script>
+  <script src="/static/app.js?v=39" defer></script>
 </body>
 
 </html>

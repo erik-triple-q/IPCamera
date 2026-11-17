@@ -3,6 +3,7 @@
 import asyncio
 import contextlib
 import logging
+import shutil
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -28,23 +29,27 @@ from ipcamera.delivery.broadcaster import AudioStatusBroadcaster
 from ipcamera.delivery.schemas import (
     CameraOut,
     ClipOut,
+    NotificationSettingsOut,
+    NotificationSettingsUpdateIn,
     SetupCameraCreateIn,
     SetupCameraOut,
     SetupCameraUpdateIn,
     SetupOrderIn,
     SetupTestIn,
     SetupTestOut,
+    StorageSummaryOut,
     TriggerUpdateIn,
     VisionUpdateIn,
     build_rtsp_url,
     parse_rtsp_url,
 )
-from ipcamera.domain.models import Camera
+from ipcamera.domain.models import Camera, NotificationSettings
 from ipcamera.infrastructure.camera_config import YamlCameraRepository
 from ipcamera.infrastructure.clock import SystemClock
 from ipcamera.infrastructure.ffmpeg_audio import FfmpegAudioSource
 from ipcamera.infrastructure.ffmpeg_recorder import FfmpegClipRecorder
 from ipcamera.infrastructure.go2rtc import Go2RtcClient
+from ipcamera.infrastructure.notifier import NotificationDispatcher
 from ipcamera.infrastructure.rtsp_probe import probe_rtsp_stream
 from ipcamera.infrastructure.settings import AppSettings
 from ipcamera.infrastructure.sqlite_repo import SqliteStorage
@@ -136,6 +141,10 @@ def create_app(
     )
     classifier = YamnetOnnxClassifier(cfg.models_dir)
     vision_detector = YoloOnnxDetector(cfg.models_dir)
+    notifier = NotificationDispatcher(
+        load_settings=storage.load_notification_settings,
+        snapshot_source=go2rtc,
+    )
     monitor = AudioMonitorService(
         clock=clock,
         audio_source=audio_source,
@@ -143,6 +152,7 @@ def create_app(
         clip_repo=storage,
         on_status=broadcaster.publish,
         classifier=classifier,
+        notifier=notifier,
     )
     vision_monitor = VisionMonitorService(
         clock=clock,
@@ -151,6 +161,7 @@ def create_app(
         recorder=recorder,
         clip_repo=storage,
         on_status=broadcaster.publish_vision,
+        notifier=notifier,
     )
 
     @asynccontextmanager
@@ -323,6 +334,7 @@ def create_app(
                 "enabled": payload.enabled,
                 "transcode_h264": payload.transcode_h264,
                 "sort_order": payload.sort_order,
+                "notifications_enabled": payload.notifications_enabled,
                 "rtsp_url": rtsp_url,
                 "sub_rtsp_url": sub_rtsp_url,
             }
@@ -370,6 +382,7 @@ def create_app(
             enabled=payload.enabled,
             transcode_h264=payload.transcode_h264,
             sort_order=payload.sort_order,
+            notifications_enabled=payload.notifications_enabled,
             rtsp_url=rtsp_url,
             sub_rtsp_url=sub_rtsp_url,
         )
@@ -379,6 +392,67 @@ def create_app(
             monitor.start_camera(new_cam)
             vision_monitor.start_camera(new_cam)
         return SetupCameraOut.from_domain(new_cam)
+
+    @app.get("/api/setup/notifications", response_model=NotificationSettingsOut)
+    async def get_notification_settings() -> NotificationSettingsOut:
+        current = await asyncio.to_thread(storage.load_notification_settings)
+        return NotificationSettingsOut.from_domain(current)
+
+    @app.put("/api/setup/notifications", response_model=NotificationSettingsOut)
+    async def update_notification_settings(
+        payload: NotificationSettingsUpdateIn,
+    ) -> NotificationSettingsOut:
+        existing = await asyncio.to_thread(storage.load_notification_settings)
+        updated = NotificationSettings(
+            enabled=payload.enabled,
+            public_base_url=payload.public_base_url.strip(),
+            cooldown_seconds=payload.cooldown_seconds,
+            include_snapshot=payload.include_snapshot,
+            ntfy_enabled=payload.ntfy_enabled,
+            ntfy_url=payload.ntfy_url.strip() or "https://ntfy.sh",
+            ntfy_topic=payload.ntfy_topic.strip(),
+            ntfy_token=(
+                payload.ntfy_token
+                if payload.ntfy_token is not None and payload.ntfy_token != ""
+                else existing.ntfy_token
+            ),
+            telegram_enabled=payload.telegram_enabled,
+            telegram_bot_token=(
+                payload.telegram_bot_token
+                if payload.telegram_bot_token is not None and payload.telegram_bot_token != ""
+                else existing.telegram_bot_token
+            ),
+            telegram_chat_id=payload.telegram_chat_id.strip(),
+            email_enabled=payload.email_enabled,
+            smtp_host=payload.smtp_host.strip(),
+            smtp_port=payload.smtp_port,
+            smtp_username=payload.smtp_username.strip(),
+            smtp_password=(
+                payload.smtp_password
+                if payload.smtp_password is not None and payload.smtp_password != ""
+                else existing.smtp_password
+            ),
+            smtp_from=payload.smtp_from.strip(),
+            smtp_to=payload.smtp_to.strip(),
+            smtp_use_tls=payload.smtp_use_tls,
+            webhook_enabled=payload.webhook_enabled,
+            webhook_url=payload.webhook_url.strip(),
+            webhook_secret=(
+                payload.webhook_secret
+                if payload.webhook_secret is not None and payload.webhook_secret != ""
+                else existing.webhook_secret
+            ),
+        )
+        await asyncio.to_thread(storage.save_notification_settings, updated)
+        return NotificationSettingsOut.from_domain(updated)
+
+    @app.post("/api/setup/notifications/test")
+    async def test_notification_settings() -> dict[str, list[str]]:
+        current = await asyncio.to_thread(storage.load_notification_settings)
+        cams = camera_repo.list_all()
+        cam_id = cams[0].id if cams else "camera"
+        results = await notifier.send_test(current, cam_id)
+        return {"results": results}
 
     @app.post("/api/setup/cameras/{camera_id}/test")
     async def test_setup_camera(camera_id: str, payload: SetupTestIn) -> SetupTestOut:
@@ -457,6 +531,32 @@ def create_app(
             raise HTTPException(status_code=404, detail="Camera not found")
         clip = await monitor.stop_manual_recording(camera_id)
         return {"recording": False, "clip_id": clip.id if clip is not None else None}
+
+    @app.get("/api/storage", response_model=StorageSummaryOut)
+    async def get_storage_summary() -> StorageSummaryOut:
+        def _collect() -> StorageSummaryOut:
+            rec_dir = cfg.recordings_dir
+            target = rec_dir if rec_dir.exists() else Path(".")
+            usage = shutil.disk_usage(target)
+            rec_bytes = (
+                sum(p.stat().st_size for p in rec_dir.rglob("*.mp4") if p.is_file())
+                if rec_dir.exists()
+                else 0
+            )
+            counts = storage.get_clip_counts()
+            used_pct = round((usage.used / usage.total) * 100.0, 1) if usage.total > 0 else 0.0
+            gib = 1024**3
+            return StorageSummaryOut(
+                recordings_gb=round(rec_bytes / gib, 2),
+                max_recordings_gb=cfg.max_recordings_gb,
+                disk_free_gb=round(usage.free / gib, 1),
+                disk_total_gb=round(usage.total / gib, 1),
+                disk_used_pct=used_pct,
+                total_clips=sum(counts.values()),
+                clips_per_camera=counts,
+            )
+
+        return await asyncio.to_thread(_collect)
 
     @app.post("/api/webrtc/{camera_id}")
     async def webrtc_signaling(camera_id: str, request: Request) -> Response:

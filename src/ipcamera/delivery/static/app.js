@@ -1,5 +1,6 @@
 const cameraGrid = document.getElementById("camera-grid");
 const cameraCount = document.getElementById("camera-count");
+const storageChip = document.getElementById("storage-chip");
 const wsDot = document.getElementById("ws-dot");
 const wsLabel = document.getElementById("ws-label");
 
@@ -221,15 +222,26 @@ function renderTriggerSummary(cam, trig) {
     `
     : "";
 
+  const clipsBtn = `<button type="button" class="btn-clips-toggle mono" id="clips-toggle-${cam.id}" aria-expanded="false">0 opnames ▾</button>`;
+  const clipsDrawer = `
+    <div class="clips-drawer hidden" id="clips-drawer-${cam.id}">
+      <div class="clips-drawer-body mono" id="clips-body-${cam.id}">Laden…</div>
+    </div>
+  `;
+
   return `
     <div class="trigger-summary-bar" id="thresh-bar-${cam.id}">
       <div class="trigger-summary-items mono">
         <span class="summary-chip" id="audio-summary-${cam.id}">${formatAudioSummary(trig)}</span>
         <span class="summary-chip">${formatVisionSummary(cam.vision)}</span>
       </div>
-      ${toggleBtn}
+      <div class="summary-actions">
+        ${clipsBtn}
+        ${toggleBtn}
+      </div>
     </div>
     ${drawer}
+    ${clipsDrawer}
   `;
 }
 
@@ -315,6 +327,22 @@ function renderCameraCard(cam) {
       const open = threshDrawer.classList.toggle("hidden") === false;
       threshToggle.setAttribute("aria-expanded", String(open));
       threshToggle.textContent = open ? "Drempel ▴" : "Drempel ▾";
+    });
+  }
+
+  const clipsToggle = card.querySelector(`#clips-toggle-${cam.id}`);
+  const clipsDrawer = card.querySelector(`#clips-drawer-${cam.id}`);
+  const clipsBody = card.querySelector(`#clips-body-${cam.id}`);
+  if (clipsToggle && clipsDrawer && clipsBody) {
+    clipsToggle.addEventListener("click", async () => {
+      const open = clipsDrawer.classList.toggle("hidden") === false;
+      clipsToggle.setAttribute("aria-expanded", String(open));
+      const count = clipsToggle.dataset.count || "0";
+      const noun = count === "1" ? "opname" : "opnames";
+      clipsToggle.textContent = open ? `${count} ${noun} ▴` : `${count} ${noun} ▾`;
+      if (open) {
+        await loadCameraClipsTable(cam.id, clipsBody);
+      }
     });
   }
 
@@ -460,6 +488,16 @@ async function loadCameras() {
   cameraGrid.classList.toggle("single-camera", cameras.length === 1);
   cameras.forEach(renderCameraCard);
   cameraCount.textContent = `${cameras.length} ${cameras.length === 1 ? "camera" : "camera's"}`;
+
+  if (location.hash.startsWith("#camera=")) {
+    const targetId = decodeURIComponent(location.hash.slice("#camera=".length));
+    const targetCard = cameraGrid.querySelector(`.camera-card[data-camera-id="${CSS.escape(targetId)}"]`);
+    if (targetCard) {
+      collapseExpandedCard();
+      targetCard.classList.add("expanded");
+      expandBackdrop.classList.remove("hidden");
+    }
+  }
 }
 
 function syncDetectionIdle(cameraId) {
@@ -639,8 +677,99 @@ function connectAudioWs() {
   };
 }
 
-loadCameras();
+async function loadCameraClipsTable(cameraId, container) {
+  container.textContent = "Laden…";
+  const res = await fetch(`/api/clips?camera_id=${encodeURIComponent(cameraId)}&limit=5`);
+  if (!res.ok) {
+    container.textContent = "Fout bij laden van opnames.";
+    return;
+  }
+  const clips = await res.json();
+  if (!clips.length) {
+    container.innerHTML = `<div class="mini-clips-empty">Nog geen opnames voor deze camera.</div>`;
+    return;
+  }
+  const rows = clips
+    .map((c) => {
+      const dt = new Date(c.started_at);
+      const timeStr = dt.toLocaleString("nl-NL", {
+        day: "2-digit",
+        month: "2-digit",
+        hour: "2-digit",
+        minute: "2-digit",
+        second: "2-digit",
+      });
+      const reason = formatReasonTag(c.trigger_reason) || "volume";
+      const kind =
+        c.trigger_reason === "person"
+          ? "vision"
+          : c.trigger_reason === "alarm" || c.trigger_reason === "impact"
+            ? "alarm"
+            : c.trigger_reason === "manual"
+              ? "manual"
+              : c.trigger_reason === "audio"
+                ? "audio"
+                : "ai";
+      return `
+        <tr>
+          <td>${timeStr}</td>
+          <td>${c.duration_seconds.toFixed(1)}s</td>
+          <td><span class="clip-trigger-pill clip-trigger-${kind}">${reason}</span></td>
+        </tr>
+      `;
+    })
+    .join("");
+  container.innerHTML = `
+    <table class="mini-clips-table">
+      <thead>
+        <tr>
+          <th>Tijdstip</th>
+          <th>Duur</th>
+          <th>Classificatie</th>
+        </tr>
+      </thead>
+      <tbody>${rows}</tbody>
+    </table>
+    <div class="clips-drawer-footer">
+      <a href="/recordings?camera_id=${encodeURIComponent(cameraId)}" class="mini-clips-link">Alle opnames bekijken →</a>
+    </div>
+  `;
+}
+
+async function loadStorageSummary() {
+  try {
+    const res = await fetch("/api/storage");
+    if (!res.ok) return;
+    const data = await res.json();
+    if (storageChip) {
+      const cap = data.max_recordings_gb > 0 ? `/${data.max_recordings_gb} GB` : " GB";
+      storageChip.textContent = `${data.recordings_gb.toFixed(1)}${cap} · ${data.disk_free_gb.toFixed(0)} GB vrij`;
+      storageChip.classList.remove("warn", "danger");
+      const quotaRatio =
+        data.max_recordings_gb > 0 ? data.recordings_gb / data.max_recordings_gb : 0;
+      if (data.disk_used_pct >= 95 || quotaRatio >= 0.95) {
+        storageChip.classList.add("danger");
+      } else if (data.disk_used_pct >= 80 || quotaRatio >= 0.8) {
+        storageChip.classList.add("warn");
+      }
+    }
+    const counts = data.clips_per_camera || {};
+    document.querySelectorAll(".btn-clips-toggle").forEach((btn) => {
+      const camId = btn.id.replace("clips-toggle-", "");
+      const count = counts[camId] || 0;
+      btn.dataset.count = String(count);
+      const open = btn.getAttribute("aria-expanded") === "true";
+      const noun = count === 1 ? "opname" : "opnames";
+      btn.textContent = open ? `${count} ${noun} ▴` : `${count} ${noun} ▾`;
+    });
+  } catch {
+    // Ignore transient network errors during poll
+  }
+}
+
+loadCameras().then(loadStorageSummary);
 connectAudioWs();
+setInterval(loadStorageSummary, 30000);
 window.addEventListener("popstate", () => {
   collapseExpandedCard();
 });

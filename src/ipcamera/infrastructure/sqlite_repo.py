@@ -4,7 +4,12 @@ import sqlite3
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from ipcamera.domain.models import AudioTriggerConfig, Camera, RecordingClip
+from ipcamera.domain.models import (
+    AudioTriggerConfig,
+    Camera,
+    NotificationSettings,
+    RecordingClip,
+)
 
 
 class SqliteStorage:
@@ -44,6 +49,10 @@ class SqliteStorage:
                 CREATE TABLE IF NOT EXISTS camera_configs (
                     camera_id TEXT PRIMARY KEY,
                     config_json TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS app_settings (
+                    key TEXT PRIMARY KEY,
+                    value_json TEXT NOT NULL
                 );
                 """
             )
@@ -141,6 +150,32 @@ class SqliteStorage:
                     deleted += 1
 
         return deleted
+
+    def get_clip_counts(self) -> dict[str, int]:
+        """Return total persisted clip count grouped by camera_id."""
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT camera_id, COUNT(*) AS cnt FROM clips GROUP BY camera_id"
+            ).fetchall()
+        return {str(row["camera_id"]): int(row["cnt"]) for row in rows}
+
+    def load_notification_settings(self) -> NotificationSettings:
+        """Load persisted global notification settings, or defaults if unset."""
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT value_json FROM app_settings WHERE key = 'notifications'"
+            ).fetchone()
+        if row is None:
+            return NotificationSettings()
+        return NotificationSettings.model_validate_json(str(row["value_json"]))
+
+    def save_notification_settings(self, settings: NotificationSettings) -> None:
+        """Persist global notification settings."""
+        with self._connect() as conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO app_settings (key, value_json) VALUES ('notifications', ?)",
+                (settings.model_dump_json(),),
+            )
 
     def save_trigger_config(self, camera_id: str, config: AudioTriggerConfig) -> None:
         """Persist a camera's audio trigger configuration."""

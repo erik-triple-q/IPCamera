@@ -105,8 +105,49 @@ class Camera(BaseModel):
     enabled: bool = True
     transcode_h264: bool = False
     sort_order: int = 0
+    notifications_enabled: bool = True
     audio_trigger: AudioTriggerConfig = Field(default_factory=AudioTriggerConfig)
     vision: VisionConfig = Field(default_factory=VisionConfig)
+
+
+class NotificationSettings(BaseModel):
+    """Global notification delivery configuration across push, email, and webhooks."""
+
+    model_config = ConfigDict(frozen=True)
+
+    enabled: bool = False
+    public_base_url: str = ""
+    cooldown_seconds: float = Field(default=60.0, ge=0.0, le=3600.0)
+    include_snapshot: bool = True
+    ntfy_enabled: bool = False
+    ntfy_url: str = "https://ntfy.sh"
+    ntfy_topic: str = ""
+    ntfy_token: str = ""
+    telegram_enabled: bool = False
+    telegram_bot_token: str = ""
+    telegram_chat_id: str = ""
+    email_enabled: bool = False
+    smtp_host: str = ""
+    smtp_port: int = Field(default=587, ge=1, le=65535)
+    smtp_username: str = ""
+    smtp_password: str = ""
+    smtp_from: str = ""
+    smtp_to: str = ""
+    smtp_use_tls: bool = True
+    webhook_enabled: bool = False
+    webhook_url: str = ""
+    webhook_secret: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class NotificationEvent:
+    """Trigger notification payload emitted when a camera starts recording."""
+
+    camera_id: str
+    camera_name: str
+    reason: str
+    timestamp: datetime
+    snapshot_jpeg: bytes | None = None
 
 
 @dataclass(frozen=True, slots=True)

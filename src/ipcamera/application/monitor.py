@@ -13,12 +13,14 @@ from ipcamera.application.ports import (
     ClipRecorder,
     ClipRepository,
     Clock,
+    Notifier,
 )
 from ipcamera.domain.audio_classes import AudioClassification
 from ipcamera.domain.models import (
     AudioLevelSample,
     AudioTriggerConfig,
     Camera,
+    NotificationEvent,
     RecordingClip,
     TriggerMode,
     safe_camera_folder_name,
@@ -63,6 +65,7 @@ class AudioMonitorService:
         clip_repo: ClipRepository,
         on_status: Callable[[AudioStatusEvent], None] | None = None,
         classifier: AudioClassifier | None = None,
+        notifier: Notifier | None = None,
     ) -> None:
         self._clock = clock
         self._audio_source = audio_source
@@ -70,6 +73,8 @@ class AudioMonitorService:
         self._clip_repo = clip_repo
         self._on_status = on_status
         self._classifier = classifier
+        self._notifier = notifier
+        self._cameras: dict[str, Camera] = {}
         self._detectors: dict[str, AudioTriggerDetector] = {}
         self._folder_names: dict[str, str] = {}
         self._record_streams: dict[str, str] = {}
@@ -84,6 +89,7 @@ class AudioMonitorService:
 
     def start_camera(self, camera: Camera) -> None:
         """Start monitoring a camera if enabled and not already running."""
+        self._cameras[camera.id] = camera
         if not camera.enabled or camera.id in self._tasks:
             return
         detector = AudioTriggerDetector(camera.audio_trigger)
@@ -244,6 +250,18 @@ class AudioMonitorService:
                     trigger_reason=trigger_reason,
                     stream_name=self._record_streams.get(camera_id),
                 )
+                cam = self._cameras.get(camera_id)
+                if self._notifier is not None and (cam is None or cam.notifications_enabled):
+                    asyncio.create_task(
+                        self._notifier.notify(
+                            NotificationEvent(
+                                camera_id=camera_id,
+                                camera_name=cam.name if cam is not None else camera_id,
+                                reason=trigger_reason,
+                                timestamp=now,
+                            )
+                        )
+                    )
             elif decision.action == TriggerAction.STOP_RECORDING:
                 self._active_reason.pop(camera_id, None)
                 logger.info(

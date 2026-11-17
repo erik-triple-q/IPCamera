@@ -1,0 +1,90 @@
+"""Tests for NotificationDispatcher cooldowns, URL links, and channel payloads."""
+
+import json
+from datetime import UTC, datetime, timedelta
+
+import httpx
+
+from ipcamera.domain.models import NotificationEvent, NotificationSettings
+from ipcamera.infrastructure.notifier import NotificationDispatcher, build_camera_link
+
+
+def test_build_camera_link_handles_trailing_slash() -> None:
+    assert build_camera_link("https://cam.example.ts.net/", "rlc520a") == (
+        "https://cam.example.ts.net/#camera=rlc520a"
+    )
+    assert build_camera_link("", "rlc520a") == "/#camera=rlc520a"
+
+
+async def test_notifier_dispatches_channels_and_respects_cooldown() -> None:
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(200, json={"ok": True})
+
+    settings = NotificationSettings(
+        enabled=True,
+        public_base_url="https://rpi52.example.ts.net",
+        cooldown_seconds=60.0,
+        include_snapshot=False,
+        ntfy_enabled=True,
+        ntfy_url="https://ntfy.sh",
+        ntfy_topic="ipcam-alerts",
+        telegram_enabled=True,
+        telegram_bot_token="bot123",
+        telegram_chat_id="999",
+        webhook_enabled=True,
+        webhook_url="https://hooks.example.com/cam",
+        webhook_secret="sec",
+    )
+    dispatcher = NotificationDispatcher(
+        load_settings=lambda: settings,
+        http_transport=httpx.MockTransport(handler),
+    )
+
+    t0 = datetime(2026, 11, 17, 5, 0, 0, tzinfo=UTC)
+    ev1 = NotificationEvent(
+        camera_id="rlc520a",
+        camera_name="Voordeur",
+        reason="person",
+        timestamp=t0,
+    )
+    await dispatcher.notify(ev1)
+    assert len(requests) == 3
+
+    urls = [str(r.url) for r in requests]
+    assert "https://ntfy.sh/ipcam-alerts" in urls
+    assert "https://api.telegram.org/botbot123/sendMessage" in urls
+    assert "https://hooks.example.com/cam" in urls
+
+    ntfy_req = next(r for r in requests if "ntfy.sh" in str(r.url))
+    assert ntfy_req.headers["X-Click"] == "https://rpi52.example.ts.net/#camera=rlc520a"
+
+    hook_req = next(r for r in requests if "hooks.example.com" in str(r.url))
+    hook_body = json.loads(hook_req.content)
+    assert hook_body["camera_url"] == "https://rpi52.example.ts.net/#camera=rlc520a"
+    assert hook_body["reason"] == "person"
+    assert hook_req.headers["X-Webhook-Secret"] == "sec"
+
+    # Second event within 60s cooldown is suppressed
+    await dispatcher.notify(
+        NotificationEvent(
+            camera_id="rlc520a",
+            camera_name="Voordeur",
+            reason="person",
+            timestamp=t0 + timedelta(seconds=20),
+        )
+    )
+    assert len(requests) == 3
+
+    # After cooldown expires, it sends again
+    await dispatcher.notify(
+        NotificationEvent(
+            camera_id="rlc520a",
+            camera_name="Voordeur",
+            reason="speech",
+            timestamp=t0 + timedelta(seconds=61),
+        )
+    )
+    assert len(requests) == 6

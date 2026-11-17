@@ -7,6 +7,17 @@ const addMsg = document.getElementById("add-camera-msg");
 
 let draggedCard = null;
 
+function setBanner(el, text, statusClass = "") {
+  if (!el) return;
+  if (!text) {
+    el.className = "setup-status-banner mono hidden";
+    el.textContent = "";
+    return;
+  }
+  el.className = `setup-status-banner mono ${statusClass}`.trim();
+  el.textContent = text;
+}
+
 async function persistCameraOrder() {
   const cards = [...setupGrid.querySelectorAll(".setup-accordion")];
   const cameraIds = cards.map((el) => el.dataset.cameraId);
@@ -105,6 +116,10 @@ function renderSetupCard(cam) {
           <label class="checkbox-row">
             <input type="checkbox" name="transcode_h264" ${cam.transcode_h264 ? "checked" : ""} />
             H.265 → H.264 browser-transcode
+          </label>
+          <label class="checkbox-row">
+            <input type="checkbox" name="notifications_enabled" ${cam.notifications_enabled !== false ? "checked" : ""} />
+            Notificaties voor deze camera
           </label>
           <div class="form-actions">
             <button type="button" class="btn-secondary" id="test-conn-${cam.id}">Test connectie</button>
@@ -326,16 +341,6 @@ function renderSetupCard(cam) {
   const testBtn = details.querySelector(`#test-conn-${cam.id}`);
   const enabledCheckbox = form.querySelector('input[name="enabled"]');
 
-  const setBanner = (el, text, statusClass = "") => {
-    if (!text) {
-      el.className = "setup-status-banner mono hidden";
-      el.textContent = "";
-      return;
-    }
-    el.className = `setup-status-banner mono ${statusClass}`.trim();
-    el.textContent = text;
-  };
-
   testBtn.addEventListener("click", async () => {
     setBanner(msgEl, "Connectie testen…");
     const payload = {
@@ -381,6 +386,7 @@ function renderSetupCard(cam) {
       model: form.querySelector('input[name="model"]').value.trim(),
       enabled: enabledCheckbox.checked,
       transcode_h264: form.querySelector('input[name="transcode_h264"]').checked,
+      notifications_enabled: form.querySelector('input[name="notifications_enabled"]').checked,
       sort_order: Number(form.querySelector('input[name="sort_order"]').value || 0),
       host: form.querySelector('input[name="host"]').value.trim(),
       port: Number(form.querySelector('input[name="port"]').value),
@@ -536,4 +542,139 @@ addForm.addEventListener("submit", async (e) => {
   }
 });
 
+const notifForm = document.getElementById("notifications-form");
+const notifSummary = document.getElementById("notif-summary");
+const notifBadge = document.getElementById("notif-badge");
+const notifMsg = document.getElementById("notifications-msg");
+const testNotifBtn = document.getElementById("test-notifications-btn");
+
+function updateNotifSummary(s) {
+  const active = [];
+  if (s.ntfy_enabled) active.push("ntfy");
+  if (s.telegram_enabled) active.push("Telegram");
+  if (s.email_enabled) active.push("E-mail");
+  if (s.webhook_enabled) active.push("Webhook");
+  notifSummary.textContent = s.enabled
+    ? active.length
+      ? `Actief: ${active.join(", ")} · cooldown ${s.cooldown_seconds}s`
+      : "Geen kanalen geselecteerd"
+    : active.length
+      ? `Uitgeschakeld (zet 'Notificaties actief' aan voor ${active.join(", ")})`
+      : "Uitgeschakeld";
+  notifBadge.textContent = s.enabled ? "Actief" : "Uit";
+  notifBadge.className = s.enabled ? "state-badge active-cam" : "state-badge";
+}
+
+async function loadNotificationSettings() {
+  if (!notifForm) return;
+  const res = await fetch("/api/setup/notifications");
+  if (!res.ok) return;
+  const s = await res.json();
+  notifForm.querySelector('input[name="enabled"]').checked = s.enabled;
+  notifForm.querySelector('input[name="include_snapshot"]').checked = s.include_snapshot;
+  notifForm.querySelector('input[name="public_base_url"]').value = s.public_base_url || "";
+  notifForm.querySelector('input[name="cooldown_seconds"]').value = s.cooldown_seconds;
+  notifForm.querySelector('input[name="ntfy_enabled"]').checked = s.ntfy_enabled;
+  notifForm.querySelector('input[name="ntfy_url"]').value = s.ntfy_url || "https://ntfy.sh";
+  notifForm.querySelector('input[name="ntfy_topic"]').value = s.ntfy_topic || "";
+  notifForm.querySelector('input[name="ntfy_token"]').placeholder = s.has_ntfy_token ? "••••••••" : "Token";
+  notifForm.querySelector('input[name="telegram_enabled"]').checked = s.telegram_enabled;
+  const tgTokLbl = document.getElementById("lbl-telegram-token");
+  if (tgTokLbl) {
+    tgTokLbl.textContent = s.has_telegram_bot_token ? "Bot Token (opgeslagen)" : "Bot Token";
+  }
+  notifForm.querySelector('input[name="telegram_bot_token"]').placeholder = s.has_telegram_bot_token
+    ? "•••••••• (opgeslagen)"
+    : "123456:ABC...";
+  notifForm.querySelector('input[name="telegram_chat_id"]').value = s.telegram_chat_id || "";
+  notifForm.querySelector('input[name="email_enabled"]').checked = s.email_enabled;
+  notifForm.querySelector('input[name="smtp_host"]').value = s.smtp_host || "";
+  notifForm.querySelector('input[name="smtp_port"]').value = s.smtp_port;
+  notifForm.querySelector('input[name="smtp_username"]').value = s.smtp_username || "";
+  notifForm.querySelector('input[name="smtp_password"]').placeholder = s.has_smtp_password
+    ? "••••••••"
+    : "Wachtwoord";
+  notifForm.querySelector('input[name="smtp_from"]').value = s.smtp_from || "";
+  notifForm.querySelector('input[name="smtp_to"]').value = s.smtp_to || "";
+  notifForm.querySelector('input[name="smtp_use_tls"]').checked = s.smtp_use_tls;
+  notifForm.querySelector('input[name="webhook_enabled"]').checked = s.webhook_enabled;
+  notifForm.querySelector('input[name="webhook_url"]').value = s.webhook_url || "";
+  notifForm.querySelector('input[name="webhook_secret"]').placeholder = s.has_webhook_secret
+    ? "••••••••"
+    : "Secret";
+  updateNotifSummary(s);
+}
+
+async function saveNotificationSettings() {
+  const payload = {
+    enabled: notifForm.querySelector('input[name="enabled"]').checked,
+    include_snapshot: notifForm.querySelector('input[name="include_snapshot"]').checked,
+    public_base_url: notifForm.querySelector('input[name="public_base_url"]').value.trim(),
+    cooldown_seconds: Number(notifForm.querySelector('input[name="cooldown_seconds"]').value || 60),
+    ntfy_enabled: notifForm.querySelector('input[name="ntfy_enabled"]').checked,
+    ntfy_url: notifForm.querySelector('input[name="ntfy_url"]').value.trim(),
+    ntfy_topic: notifForm.querySelector('input[name="ntfy_topic"]').value.trim(),
+    ntfy_token: notifForm.querySelector('input[name="ntfy_token"]').value || null,
+    telegram_enabled: notifForm.querySelector('input[name="telegram_enabled"]').checked,
+    telegram_bot_token: notifForm.querySelector('input[name="telegram_bot_token"]').value || null,
+    telegram_chat_id: notifForm.querySelector('input[name="telegram_chat_id"]').value.trim(),
+    email_enabled: notifForm.querySelector('input[name="email_enabled"]').checked,
+    smtp_host: notifForm.querySelector('input[name="smtp_host"]').value.trim(),
+    smtp_port: Number(notifForm.querySelector('input[name="smtp_port"]').value || 587),
+    smtp_username: notifForm.querySelector('input[name="smtp_username"]').value.trim(),
+    smtp_password: notifForm.querySelector('input[name="smtp_password"]').value || null,
+    smtp_from: notifForm.querySelector('input[name="smtp_from"]').value.trim(),
+    smtp_to: notifForm.querySelector('input[name="smtp_to"]').value.trim(),
+    smtp_use_tls: notifForm.querySelector('input[name="smtp_use_tls"]').checked,
+    webhook_enabled: notifForm.querySelector('input[name="webhook_enabled"]').checked,
+    webhook_url: notifForm.querySelector('input[name="webhook_url"]').value.trim(),
+    webhook_secret: notifForm.querySelector('input[name="webhook_secret"]').value || null,
+  };
+  const res = await fetch("/api/setup/notifications", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.detail || "Fout bij opslaan van notificaties");
+  }
+  const saved = await res.json();
+  updateNotifSummary(saved);
+  return saved;
+}
+
+if (notifForm) {
+  notifForm.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    setBanner(notifMsg, "Opslaan…");
+    try {
+      await saveNotificationSettings();
+      setBanner(notifMsg, "Notificaties opgeslagen", "ok");
+    } catch (err) {
+      setBanner(notifMsg, err.message, "error");
+    }
+  });
+
+  testNotifBtn.addEventListener("click", async () => {
+    setBanner(notifMsg, "Opslaan & testmelding versturen…");
+    try {
+      await saveNotificationSettings();
+      const res = await fetch("/api/setup/notifications/test", { method: "POST" });
+      if (res.ok) {
+        const data = await res.json();
+        const summary = (data.results || []).join(" · ");
+        const hasErr = summary.includes("fout") || summary.includes("Geen actief");
+        setBanner(notifMsg, summary || "Klaar", hasErr ? "error" : "ok");
+      } else {
+        const err = await res.json().catch(() => ({}));
+        setBanner(notifMsg, err.detail || "Testmelding mislukt", "error");
+      }
+    } catch (err) {
+      setBanner(notifMsg, err.message || "Testmelding mislukt", "error");
+    }
+  });
+}
+
 loadSetupCameras();
+loadNotificationSettings();

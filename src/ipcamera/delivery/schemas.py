@@ -9,6 +9,7 @@ from ipcamera.domain.audio_classes import AudioClassGroup
 from ipcamera.domain.models import (
     AudioTriggerConfig,
     Camera,
+    NotificationSettings,
     RecordingClip,
     TriggerMode,
     VisionConfig,
@@ -81,6 +82,7 @@ class SetupCameraOut(BaseModel):
     has_password: bool
     transcode_h264: bool
     sort_order: int
+    notifications_enabled: bool
     audio_trigger: AudioTriggerConfig
     vision: VisionConfig
 
@@ -105,6 +107,7 @@ class SetupCameraOut(BaseModel):
             has_password=bool(password),
             transcode_h264=camera.transcode_h264,
             sort_order=camera.sort_order,
+            notifications_enabled=camera.notifications_enabled,
             audio_trigger=camera.audio_trigger,
             vision=camera.vision,
         )
@@ -119,6 +122,7 @@ class SetupCameraUpdateIn(BaseModel):
     enabled: bool
     transcode_h264: bool = False
     sort_order: int = 0
+    notifications_enabled: bool = True
     host: str = Field(min_length=1)
     port: int = Field(default=554, ge=1, le=65535)
     path: str = Field(min_length=1)
@@ -215,3 +219,101 @@ class ClipOut(BaseModel):
             trigger_reason=clip.trigger_reason,
             video_url=f"/api/clips/{clip.id}/video",
         )
+
+
+class StorageSummaryOut(BaseModel):
+    """Disk capacity and per-camera recording counts for the dashboard."""
+
+    model_config = ConfigDict(frozen=True)
+
+    recordings_gb: float
+    max_recordings_gb: float
+    disk_free_gb: float
+    disk_total_gb: float
+    disk_used_pct: float
+    total_clips: int
+    clips_per_camera: dict[str, int]
+
+
+class NotificationSettingsOut(BaseModel):
+    """Safe notification settings view without exposing stored secrets."""
+
+    model_config = ConfigDict(frozen=True)
+
+    enabled: bool
+    public_base_url: str
+    cooldown_seconds: float
+    include_snapshot: bool
+    ntfy_enabled: bool
+    ntfy_url: str
+    ntfy_topic: str
+    has_ntfy_token: bool
+    telegram_enabled: bool
+    has_telegram_bot_token: bool
+    telegram_chat_id: str
+    email_enabled: bool
+    smtp_host: str
+    smtp_port: int
+    smtp_username: str
+    has_smtp_password: bool
+    smtp_from: str
+    smtp_to: str
+    smtp_use_tls: bool
+    webhook_enabled: bool
+    webhook_url: str
+    has_webhook_secret: bool
+
+    @classmethod
+    def from_domain(cls, s: NotificationSettings) -> NotificationSettingsOut:
+        """Convert domain NotificationSettings to a masked DTO."""
+        return cls(
+            enabled=s.enabled,
+            public_base_url=s.public_base_url,
+            cooldown_seconds=s.cooldown_seconds,
+            include_snapshot=s.include_snapshot,
+            ntfy_enabled=s.ntfy_enabled,
+            ntfy_url=s.ntfy_url,
+            ntfy_topic=s.ntfy_topic,
+            has_ntfy_token=bool(s.ntfy_token),
+            telegram_enabled=s.telegram_enabled,
+            has_telegram_bot_token=bool(s.telegram_bot_token),
+            telegram_chat_id=s.telegram_chat_id,
+            email_enabled=s.email_enabled,
+            smtp_host=s.smtp_host,
+            smtp_port=s.smtp_port,
+            smtp_username=s.smtp_username,
+            has_smtp_password=bool(s.smtp_password),
+            smtp_from=s.smtp_from,
+            smtp_to=s.smtp_to,
+            smtp_use_tls=s.smtp_use_tls,
+            webhook_enabled=s.webhook_enabled,
+            webhook_url=s.webhook_url,
+            has_webhook_secret=bool(s.webhook_secret),
+        )
+
+
+class NotificationSettingsUpdateIn(BaseModel):
+    """Update payload for global notification settings (empty secret = keep existing)."""
+
+    enabled: bool = False
+    public_base_url: str = ""
+    cooldown_seconds: float = Field(default=60.0, ge=0.0, le=3600.0)
+    include_snapshot: bool = True
+    ntfy_enabled: bool = False
+    ntfy_url: str = "https://ntfy.sh"
+    ntfy_topic: str = ""
+    ntfy_token: str | None = None
+    telegram_enabled: bool = False
+    telegram_bot_token: str | None = None
+    telegram_chat_id: str = ""
+    email_enabled: bool = False
+    smtp_host: str = ""
+    smtp_port: int = Field(default=587, ge=1, le=65535)
+    smtp_username: str = ""
+    smtp_password: str | None = None
+    smtp_from: str = ""
+    smtp_to: str = ""
+    smtp_use_tls: bool = True
+    webhook_enabled: bool = False
+    webhook_url: str = ""
+    webhook_secret: str | None = None

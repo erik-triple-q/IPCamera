@@ -13,7 +13,7 @@
   <link
     href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap"
     rel="stylesheet" />
-  <link rel="stylesheet" href="/static/styles.css?v=31" />
+  <link rel="stylesheet" href="/static/styles.css?v=33" />
 </head>
 
 <body>
@@ -106,9 +106,156 @@
     </section>
 
     <div id="setup-grid" class="setup-grid"></div>
+
+    <details class="card setup-accordion" id="notifications-card" style="margin-top: 1rem;">
+      <summary class="setup-accordion-summary">
+        <div class="setup-summary-left">
+          <span class="accordion-chevron" aria-hidden="true">▸</span>
+          <div>
+            <h2>Notificaties (Push, E-mail, Telegram &amp; Webhook)</h2>
+            <p class="panel-sub mono" id="notif-summary">Laden…</p>
+          </div>
+        </div>
+        <div class="setup-summary-right">
+          <span class="state-badge" id="notif-badge">Uit</span>
+        </div>
+      </summary>
+      <div class="setup-accordion-body">
+        <form class="notif-form" id="notifications-form" novalidate>
+          <div class="notif-global-grid">
+            <label class="checkbox-row">
+              <input type="checkbox" name="enabled" />
+              Notificaties actief bij opnamestart
+            </label>
+            <label class="checkbox-row">
+              <input type="checkbox" name="include_snapshot" checked />
+              Live JPEG-snapshot meesturen
+            </label>
+            <div class="field">
+              <label>Publieke Basis-URL (voor directe camera-link)</label>
+              <input type="text" name="public_base_url" placeholder="https://rpi52.tailnet.ts.net" />
+            </div>
+            <div class="field">
+              <label>Cooldown per camera (sec)</label>
+              <input type="number" name="cooldown_seconds" min="0" max="3600" step="5" value="60" />
+            </div>
+          </div>
+
+          <div class="notif-channels-grid">
+            <section class="notif-channel-card">
+              <div class="notif-channel-head">
+                <label class="checkbox-row">
+                  <input type="checkbox" name="ntfy_enabled" />
+                  <strong>ntfy (iOS &amp; Android)</strong>
+                </label>
+              </div>
+              <div class="notif-channel-fields">
+                <div class="field">
+                  <label>Server URL</label>
+                  <input type="text" name="ntfy_url" value="https://ntfy.sh" />
+                </div>
+                <div class="field">
+                  <label>Topic</label>
+                  <input type="text" name="ntfy_topic" placeholder="mijn-ipcamera-alerts" />
+                </div>
+                <div class="field wide">
+                  <label>Token (optioneel)</label>
+                  <input type="password" name="ntfy_token" placeholder="Ongewijzigd" autocomplete="new-password" />
+                </div>
+              </div>
+            </section>
+
+            <section class="notif-channel-card">
+              <div class="notif-channel-head">
+                <label class="checkbox-row">
+                  <input type="checkbox" name="telegram_enabled" />
+                  <strong>Telegram Bot</strong>
+                </label>
+                <span class="notif-hint mono">Stuur /start naar je bot · Chat ID via @userinfobot</span>
+              </div>
+              <div class="notif-channel-fields">
+                <div class="field">
+                  <label id="lbl-telegram-token">Bot Token</label>
+                  <input type="password" name="telegram_bot_token" placeholder="123456:ABC..." autocomplete="new-password" />
+                </div>
+                <div class="field">
+                  <label>Chat ID (cijfers)</label>
+                  <input type="text" name="telegram_chat_id" placeholder="123456789" />
+                </div>
+              </div>
+            </section>
+
+            <section class="notif-channel-card">
+              <div class="notif-channel-head">
+                <label class="checkbox-row">
+                  <input type="checkbox" name="email_enabled" />
+                  <strong>E-mail (SMTP)</strong>
+                </label>
+              </div>
+              <div class="notif-channel-fields">
+                <div class="field">
+                  <label>SMTP Host</label>
+                  <input type="text" name="smtp_host" placeholder="smtp.gmail.com" />
+                </div>
+                <div class="field">
+                  <label>SMTP Poort</label>
+                  <input type="number" name="smtp_port" min="1" max="65535" value="587" />
+                </div>
+                <div class="field">
+                  <label>Gebruikersnaam</label>
+                  <input type="text" name="smtp_username" />
+                </div>
+                <div class="field">
+                  <label>Wachtwoord</label>
+                  <input type="password" name="smtp_password" placeholder="Ongewijzigd" autocomplete="new-password" />
+                </div>
+                <div class="field">
+                  <label>Afzender (From)</label>
+                  <input type="text" name="smtp_from" placeholder="ipcamera@example.com" />
+                </div>
+                <div class="field">
+                  <label>Ontvanger (To)</label>
+                  <input type="text" name="smtp_to" placeholder="erik@example.com" />
+                </div>
+                <label class="checkbox-row wide">
+                  <input type="checkbox" name="smtp_use_tls" checked />
+                  SMTP STARTTLS gebruiken
+                </label>
+              </div>
+            </section>
+
+            <section class="notif-channel-card">
+              <div class="notif-channel-head">
+                <label class="checkbox-row">
+                  <input type="checkbox" name="webhook_enabled" />
+                  <strong>Generieke Webhook</strong>
+                </label>
+                <span class="notif-hint mono">HA / Signal / WhatsApp-bridge</span>
+              </div>
+              <div class="notif-channel-fields">
+                <div class="field wide">
+                  <label>Webhook URL</label>
+                  <input type="text" name="webhook_url" placeholder="https://..." />
+                </div>
+                <div class="field wide">
+                  <label>Webhook Secret (X-Webhook-Secret)</label>
+                  <input type="password" name="webhook_secret" placeholder="Ongewijzigd" autocomplete="new-password" />
+                </div>
+              </div>
+            </section>
+          </div>
+
+          <div class="form-actions">
+            <button type="button" id="test-notifications-btn" class="btn-secondary">Testmelding versturen</button>
+            <button type="submit" class="btn-primary">Notificaties opslaan</button>
+          </div>
+          <div class="setup-status-banner mono hidden" id="notifications-msg"></div>
+        </form>
+      </div>
+    </details>
   </main>
 
-  <script src="/static/settings.js?v=17" defer></script>
+  <script src="/static/settings.js?v=21" defer></script>
 </body>
 
 </html>

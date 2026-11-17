@@ -303,3 +303,70 @@ def test_update_vision_persists_settings(tmp_path: Path) -> None:
         assert vision["min_confidence"] == 0.5
         assert vision["poll_interval_seconds"] == 1.5
         assert vision["record_duration_seconds"] == 45.0
+
+
+def test_storage_summary_returns_disk_and_clip_counts(tmp_path: Path) -> None:
+    clip_file = tmp_path / "recordings" / "rlc520a" / "s1.mp4"
+    clip_file.parent.mkdir(parents=True, exist_ok=True)
+    clip_file.write_bytes(b"0" * 1024)
+
+    with _make_client(tmp_path) as client:
+        store = SqliteStorage(tmp_path / "data" / "ipcamera.db")
+        store.save(
+            RecordingClip(
+                id="s1",
+                camera_id="rlc520a",
+                started_at=datetime(2026, 11, 17, 4, 0, 0, tzinfo=UTC),
+                duration_seconds=30.0,
+                peak_dbfs=-22.0,
+                file_path=clip_file,
+                trigger_reason="person",
+            )
+        )
+        res = client.get("/api/storage")
+        assert res.status_code == 200
+        body = res.json()
+        assert body["total_clips"] == 1
+        assert body["clips_per_camera"] == {"rlc520a": 1}
+        assert body["disk_free_gb"] > 0.0
+        assert body["disk_total_gb"] > 0.0
+
+
+def test_notification_settings_roundtrip_masks_secrets(tmp_path: Path) -> None:
+    with _make_client(tmp_path) as client:
+        put_res = client.put(
+            "/api/setup/notifications",
+            json={
+                "enabled": True,
+                "public_base_url": "https://rpi52.example.ts.net",
+                "cooldown_seconds": 45.0,
+                "ntfy_enabled": True,
+                "ntfy_topic": "my-cam",
+                "ntfy_token": "secret-token",
+                "telegram_enabled": True,
+                "telegram_bot_token": "bot-secret",
+                "telegram_chat_id": "12345",
+            },
+        )
+        assert put_res.status_code == 200
+        saved = put_res.json()
+        assert saved["enabled"] is True
+        assert saved["has_ntfy_token"] is True
+        assert saved["has_telegram_bot_token"] is True
+        assert "secret-token" not in str(saved)
+        assert "bot-secret" not in str(saved)
+
+        # Updating without re-sending secrets keeps existing secrets intact
+        put_res2 = client.put(
+            "/api/setup/notifications",
+            json={
+                "enabled": True,
+                "public_base_url": "https://rpi52.example.ts.net",
+                "cooldown_seconds": 30.0,
+                "ntfy_enabled": True,
+                "ntfy_topic": "my-cam",
+            },
+        )
+        assert put_res2.status_code == 200
+        assert put_res2.json()["has_ntfy_token"] is True
+        assert put_res2.json()["cooldown_seconds"] == 30.0

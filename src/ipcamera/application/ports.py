@@ -5,7 +5,7 @@ from datetime import datetime
 from typing import Protocol
 
 from ipcamera.domain.audio_classes import AudioClassification
-from ipcamera.domain.models import Camera, RecordingClip
+from ipcamera.domain.models import Camera, NotificationEvent, RecordingClip
 from ipcamera.domain.vision_classes import VisionDetection
 
 
@@ -113,6 +113,14 @@ class VisionDetector(Protocol):
         min_confidence: float = 0.45,
     ) -> list[VisionDetection]:
         """Return filtered detections for the JPEG frame."""
+        ...
+
+
+class Notifier(Protocol):
+    """Dispatches trigger alerts to configured notification channels."""
+
+    async def notify(self, event: NotificationEvent) -> None:
+        """Send a trigger notification for a camera event."""
         ...
 
 
