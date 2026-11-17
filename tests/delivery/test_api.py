@@ -260,3 +260,24 @@ def test_setup_reorder_updates_sort_order(tmp_path: Path) -> None:
         assert res.status_code == 200
         ids = [c["id"] for c in client.get("/api/setup/cameras").json()]
         assert ids == ["foscam_x5", "rlc520a"]
+
+
+def test_update_trigger_ai_or_volume_persists_mode_and_noise_floor(tmp_path: Path) -> None:
+    with _make_client(tmp_path) as client:
+        res = client.patch(
+            "/api/cameras/rlc520a/trigger",
+            json={
+                "mode": "ai_or_volume",
+                "threshold_dbfs": -18.0,
+                "ai_noise_floor_dbfs": -55.0,
+                "ai_classes": ["speech", "impact"],
+            },
+        )
+        assert res.status_code == 200
+        trig = res.json()["audio_trigger"]
+        assert trig["mode"] == "ai_or_volume"
+        assert trig["enabled"] is True
+        assert trig["ai_enabled"] is True
+        assert trig["threshold_dbfs"] == -18.0
+        assert trig["ai_noise_floor_dbfs"] == -55.0
+        assert trig["ai_classes"] == ["speech", "impact"]

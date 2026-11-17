@@ -14,6 +14,7 @@ FROM python:3.14-slim-bookworm AS runtime
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ffmpeg \
+    curl \
     ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 
@@ -25,6 +26,8 @@ RUN chmod +x /usr/local/bin/go2rtc
 WORKDIR /app
 COPY --from=builder /app/.venv /app/.venv
 COPY --from=builder /app/src /app/src
+COPY scripts/install_yamnet.sh /app/scripts/install_yamnet.sh
+RUN chmod +x /app/scripts/install_yamnet.sh && /app/scripts/install_yamnet.sh /app/models
 COPY deploy/entrypoint.sh /entrypoint.sh
 RUN chmod +x /entrypoint.sh
 

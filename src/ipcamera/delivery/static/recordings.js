@@ -117,7 +117,16 @@ function renderClips(clips) {
         second: "2-digit",
       });
 
-      const reasonLabel = clip.trigger_reason === "manual" ? " · handmatig" : "";
+      const reasonMap = {
+        manual: "handmatig",
+        cat: "kat",
+        dog: "hond",
+        speech: "spraak",
+        doorbell: "deurbel",
+        alarm: "alarm",
+      };
+      const reasonText = reasonMap[clip.trigger_reason];
+      const reasonLabel = reasonText ? ` · ${reasonText}` : "";
       li.innerHTML = `
         <div class="clip-item-row">
           <div class="clip-item-main">

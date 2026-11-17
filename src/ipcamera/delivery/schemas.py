@@ -5,7 +5,8 @@ from urllib.parse import quote, unquote, urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from ipcamera.domain.models import AudioTriggerConfig, Camera, RecordingClip
+from ipcamera.domain.audio_classes import AudioClassGroup
+from ipcamera.domain.models import AudioTriggerConfig, Camera, RecordingClip, TriggerMode
 
 
 def parse_rtsp_url(rtsp_url: str) -> tuple[str, int, str, str, str]:
@@ -150,6 +151,7 @@ class SetupTestOut(BaseModel):
 class TriggerUpdateIn(BaseModel):
     """Request payload to update a camera's audio trigger configuration."""
 
+    mode: TriggerMode | None = None
     enabled: bool | None = None
     threshold_dbfs: float | None = Field(default=None, ge=-90.0, le=0.0)
     min_duration_seconds: float | None = Field(default=None, ge=0.0, le=30.0)
@@ -159,6 +161,10 @@ class TriggerUpdateIn(BaseModel):
     pre_roll_seconds: float | None = Field(default=None, ge=0.0, le=60.0)
     cooldown_seconds: float | None = Field(default=None, ge=0.0, le=300.0)
     extend_on_retrigger: bool | None = None
+    ai_enabled: bool | None = None
+    ai_noise_floor_dbfs: float | None = Field(default=None, ge=-90.0, le=-10.0)
+    ai_classes: list[AudioClassGroup] | None = None
+    ai_min_confidence: float | None = Field(default=None, ge=0.05, le=1.0)
 
 
 class ClipOut(BaseModel):

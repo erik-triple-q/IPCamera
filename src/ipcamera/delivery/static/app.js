@@ -165,20 +165,98 @@ function startMseStream(cameraId, videoEl, statusEl) {
   });
 }
 
+const AI_CLASS_LABELS = {
+  speech: "Spraak",
+  cat: "Kat",
+  dog: "Hond",
+  doorbell: "Deurbel",
+  alarm: "Alarm",
+  impact: "Knal",
+};
+
+function renderThresholdBar(cam, trig) {
+  if (trig.mode === "ai" || trig.mode === "ai_or_volume") {
+    const classes = (trig.ai_classes || []).map((c) => AI_CLASS_LABELS[c] || c);
+    const pills = classes.length
+      ? classes.map((label) => `<span class="ai-tag mono">${label}</span>`).join(" ")
+      : `<span class="ai-tag mono">Alle geluiden</span>`;
+    if (trig.mode === "ai") {
+      return `
+        <div class="threshold-bar" id="thresh-bar-${cam.id}">
+          <span class="threshold-label">AI-modus:</span>
+          <div class="ai-class-pills">${pills}</div>
+          <span class="mono threshold-status">≥ ${trig.ai_noise_floor_dbfs ?? -60} dBFS</span>
+        </div>
+      `;
+    }
+    return `
+      <div class="threshold-bar" id="thresh-bar-${cam.id}">
+        <div class="ai-class-pills">${pills}</div>
+        <label class="threshold-label" for="thresh-range-${cam.id}">
+          Vangnet
+        </label>
+        <input
+          id="thresh-range-${cam.id}"
+          class="threshold-range"
+          type="range"
+          min="-80"
+          max="-5"
+          step="1"
+          value="${trig.threshold_dbfs}"
+        />
+        <span class="mono threshold-status" id="thresh-save-${cam.id}">${trig.threshold_dbfs} dBFS</span>
+      </div>
+    `;
+  }
+  if (trig.mode === "off" || !trig.enabled) {
+    return `
+      <div class="threshold-bar disabled" id="thresh-bar-${cam.id}">
+        <span class="threshold-label">Automatische trigger uit</span>
+        <span class="mono threshold-status">Alleen handmatige Rec</span>
+      </div>
+    `;
+  }
+  return `
+    <div class="threshold-bar" id="thresh-bar-${cam.id}">
+      <label class="threshold-label" for="thresh-range-${cam.id}">
+        Drempelwaarde (dBFS)
+      </label>
+      <input
+        id="thresh-range-${cam.id}"
+        class="threshold-range"
+        type="range"
+        min="-80"
+        max="-5"
+        step="1"
+        value="${trig.threshold_dbfs}"
+      />
+      <span class="mono threshold-status" id="thresh-save-${cam.id}">${trig.threshold_dbfs} dBFS</span>
+    </div>
+  `;
+}
+
 function renderCameraCard(cam) {
   const card = document.createElement("article");
   card.className = "camera-card";
   card.dataset.cameraId = cam.id;
 
   const trig = cam.audio_trigger;
-  const threshPct = dbfsToPercent(trig.threshold_dbfs);
-  const badgeText = trig.enabled ? "idle" : "trigger uit";
-  const badgeClass = trig.enabled ? "state-badge" : "state-badge disabled";
+  const activeThresh = trig.mode === "ai" ? (trig.ai_noise_floor_dbfs ?? -60) : trig.threshold_dbfs;
+  const threshTitle =
+    trig.mode === "ai" ? "Ruisvloer" : trig.mode === "ai_or_volume" ? "Vangnet" : "Drempel";
+  const threshPct = dbfsToPercent(activeThresh);
+  const noiseFloorMarker =
+    trig.mode === "ai_or_volume"
+      ? `<div class="meter-noise-floor" style="left: ${dbfsToPercent(trig.ai_noise_floor_dbfs ?? -60)}%" title="AI-ruisvloer: ${trig.ai_noise_floor_dbfs ?? -60} dBFS"></div>`
+      : "";
+  const badgeText = trig.mode === "off" || !trig.enabled ? "trigger uit" : "idle";
+  const badgeClass = trig.mode === "off" || !trig.enabled ? "state-badge disabled" : "state-badge";
 
   card.innerHTML = `
     <div class="camera-header">
       <div class="camera-header-left">
         <span class="camera-sub mono">${cam.name}</span>
+        <span class="ai-tag hidden" id="ai-${cam.id}"></span>
       </div>
       <div class="camera-header-right">
         <button
@@ -215,31 +293,15 @@ function renderCameraCard(cam) {
     <div class="meter-bar">
       <div class="meter-info mono">
         <span>Audio: <strong id="rms-${cam.id}">-90.0</strong> dBFS</span>
-        <span>Drempel: <strong id="thresh-label-${cam.id}">${trig.threshold_dbfs.toFixed(1)}</strong> dBFS</span>
+        <span>${threshTitle}: <strong id="thresh-label-${cam.id}">${activeThresh.toFixed(1)}</strong> dBFS</span>
       </div>
       <div class="meter-track">
         <div class="meter-fill" id="fill-${cam.id}"></div>
+        ${noiseFloorMarker}
         <div class="meter-threshold" id="thresh-line-${cam.id}" style="left: ${threshPct}%"></div>
       </div>
     </div>
-    <div class="threshold-bar${trig.enabled ? "" : " disabled"}" id="thresh-bar-${cam.id}">
-      <label class="threshold-label" for="thresh-range-${cam.id}">
-        Drempelwaarde (dBFS)
-      </label>
-      <input
-        id="thresh-range-${cam.id}"
-        class="threshold-range"
-        type="range"
-        min="-80"
-        max="-5"
-        step="1"
-        value="${trig.threshold_dbfs}"
-        ${trig.enabled ? "" : "disabled"}
-      />
-      <span class="mono threshold-status" id="thresh-save-${cam.id}">
-        ${trig.enabled ? `${trig.threshold_dbfs} dBFS` : "Trigger uit"}
-      </span>
-    </div>
+    ${renderThresholdBar(cam, trig)}
   `;
 
   cameraGrid.appendChild(card);
@@ -265,34 +327,36 @@ function renderCameraCard(cam) {
   const threshLabel = card.querySelector(`#thresh-label-${cam.id}`);
   const threshSave = card.querySelector(`#thresh-save-${cam.id}`);
 
-  rangeInput.addEventListener("input", () => {
-    const val = Number(rangeInput.value);
-    threshLabel.textContent = val.toFixed(1);
-    threshLine.style.left = `${dbfsToPercent(val)}%`;
-    threshSave.textContent = `${val} dBFS`;
-    threshSave.style.color = "";
-  });
-
-  rangeInput.addEventListener("change", async () => {
-    const val = Number(rangeInput.value);
-    threshSave.textContent = "Opslaan…";
-    const res = await fetch(`/api/cameras/${cam.id}/trigger`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ threshold_dbfs: val }),
-    });
-    if (res.ok) {
-      threshSave.textContent = `${val} dBFS · Opgeslagen`;
-      threshSave.style.color = "var(--ok)";
-    } else {
-      threshSave.textContent = "Fout bij opslaan";
-      threshSave.style.color = "var(--danger)";
-    }
-    setTimeout(() => {
+  if (rangeInput) {
+    rangeInput.addEventListener("input", () => {
+      const val = Number(rangeInput.value);
+      threshLabel.textContent = val.toFixed(1);
+      threshLine.style.left = `${dbfsToPercent(val)}%`;
       threshSave.textContent = `${val} dBFS`;
       threshSave.style.color = "";
-    }, 2000);
-  });
+    });
+
+    rangeInput.addEventListener("change", async () => {
+      const val = Number(rangeInput.value);
+      threshSave.textContent = "Opslaan…";
+      const res = await fetch(`/api/cameras/${cam.id}/trigger`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ threshold_dbfs: val }),
+      });
+      if (res.ok) {
+        threshSave.textContent = `${val} dBFS · Opgeslagen`;
+        threshSave.style.color = "var(--ok)";
+      } else {
+        threshSave.textContent = "Fout bij opslaan";
+        threshSave.style.color = "var(--danger)";
+      }
+      setTimeout(() => {
+        threshSave.textContent = `${val} dBFS`;
+        threshSave.style.color = "";
+      }, 2000);
+    });
+  }
 
   const videoWrap = card.querySelector(`#wrap-${cam.id}`);
   const videoEl = card.querySelector(`#video-${cam.id}`);
@@ -384,6 +448,7 @@ async function loadCameras() {
 }
 
 function connectAudioWs() {
+  const uiThrottle = new Map();
   const proto = location.protocol === "https:" ? "wss" : "ws";
   const ws = new WebSocket(`${proto}://${location.host}/ws/audio-levels`);
   ws.onopen = () => {
@@ -397,49 +462,88 @@ function connectAudioWs() {
   };
   ws.onmessage = (event) => {
     const msg = JSON.parse(event.data);
+    const nowMs = performance.now();
+    let camUi = uiThrottle.get(msg.camera_id);
+    if (!camUi) {
+      camUi = { lastFillAt: 0, lastRmsAt: 0, lastAiAt: 0, aiHoldUntil: 0, smoothedRms: msg.rms_dbfs };
+      uiThrottle.set(msg.camera_id, camUi);
+    }
+    camUi.smoothedRms = camUi.smoothedRms * 0.55 + msg.rms_dbfs * 0.45;
+
     const rmsEl = document.getElementById(`rms-${msg.camera_id}`);
     const fillEl = document.getElementById(`fill-${msg.camera_id}`);
     const stateEl = document.getElementById(`state-${msg.camera_id}`);
     const videoEl = document.getElementById(`video-${msg.camera_id}`);
     const recBtn = document.getElementById(`rec-${msg.camera_id}`);
-    if (rmsEl) rmsEl.textContent = msg.rms_dbfs.toFixed(1);
-    if (fillEl) fillEl.style.width = `${dbfsToPercent(msg.rms_dbfs)}%`;
+    const aiEl = document.getElementById(`ai-${msg.camera_id}`);
+    if (rmsEl && nowMs - camUi.lastRmsAt >= 300) {
+      camUi.lastRmsAt = nowMs;
+      rmsEl.textContent = camUi.smoothedRms.toFixed(1);
+    }
+    if (fillEl && nowMs - camUi.lastFillAt >= 120) {
+      camUi.lastFillAt = nowMs;
+      fillEl.style.width = `${dbfsToPercent(camUi.smoothedRms)}%`;
+    }
+    if (aiEl) {
+      if (msg.ai_label) {
+        camUi.aiHoldUntil = nowMs + 2000;
+        if (nowMs - camUi.lastAiAt >= 800 || aiEl.classList.contains("hidden")) {
+          camUi.lastAiAt = nowMs;
+          const pct = Math.round((msg.ai_confidence || 0) * 100);
+          const nextText = `${msg.ai_label} (${pct}%)`;
+          if (aiEl.textContent !== nextText) aiEl.textContent = nextText;
+          if (aiEl.classList.contains("hidden")) aiEl.classList.remove("hidden");
+        }
+      } else if (nowMs >= camUi.aiHoldUntil && !aiEl.classList.contains("hidden")) {
+        aiEl.classList.add("hidden");
+      }
+    }
     if (recBtn && typeof msg.manual_recording === "boolean") {
-      recBtn.classList.toggle("active", msg.manual_recording);
-      recBtn.setAttribute("aria-pressed", String(msg.manual_recording));
-      recBtn.querySelector(".rec-label").textContent = msg.manual_recording ? "Stop" : "Rec";
+      const wasActive = recBtn.classList.contains("active");
+      if (wasActive !== msg.manual_recording) {
+        recBtn.classList.toggle("active", msg.manual_recording);
+        recBtn.setAttribute("aria-pressed", String(msg.manual_recording));
+        recBtn.querySelector(".rec-label").textContent = msg.manual_recording ? "Stop" : "Rec";
+      }
     }
     if (videoEl) {
       const isRec = msg.state === "recording";
-      videoEl.dataset.recording = isRec ? "true" : "false";
+      const nextRec = isRec ? "true" : "false";
+      if (videoEl.dataset.recording !== nextRec) {
+        videoEl.dataset.recording = nextRec;
+      }
       if (isRec && !videoEl.muted) {
         videoEl.muted = true;
       }
     }
     if (stateEl) {
+      let nextText;
+      let nextClass;
       if (msg.manual_recording) {
         const elapsed =
           msg.manual_elapsed_seconds != null ? ` ${formatMmSs(msg.manual_elapsed_seconds)}` : "";
-        stateEl.textContent = `recording · handmatig${elapsed}`;
-        stateEl.className = "state-badge recording";
+        nextText = `recording · handmatig${elapsed}`;
+        nextClass = "state-badge recording";
       } else if (msg.trigger_enabled === false) {
-        stateEl.textContent = "trigger uit";
-        stateEl.className = "state-badge disabled";
+        nextText = "trigger uit";
+        nextClass = "state-badge disabled";
       } else if (msg.state === "recording" && msg.remaining_seconds !== null && msg.remaining_seconds !== undefined) {
         const rem = Math.ceil(msg.remaining_seconds);
         const maxRem = msg.max_remaining_seconds != null ? Math.ceil(msg.max_remaining_seconds) : rem;
-        stateEl.textContent = maxRem > rem ? `recording · ${rem}s (max ${maxRem}s)` : `recording · ${rem}s`;
-        stateEl.className = `state-badge ${msg.state}`;
+        nextText = maxRem > rem ? `recording · ${rem}s (max ${maxRem}s)` : `recording · ${rem}s`;
+        nextClass = `state-badge ${msg.state}`;
       } else if (msg.state === "cooldown" && msg.remaining_seconds != null) {
-        stateEl.textContent = `cooldown · ${Math.ceil(msg.remaining_seconds)}s`;
-        stateEl.className = "state-badge cooldown";
+        nextText = `cooldown · ${Math.ceil(msg.remaining_seconds)}s`;
+        nextClass = "state-badge cooldown";
       } else if (msg.state === "confirming" && msg.remaining_seconds != null) {
-        stateEl.textContent = `confirming · ${msg.remaining_seconds.toFixed(1)}s`;
-        stateEl.className = "state-badge confirming";
+        nextText = `confirming · ${msg.remaining_seconds.toFixed(1)}s`;
+        nextClass = "state-badge confirming";
       } else {
-        stateEl.textContent = msg.state;
-        stateEl.className = `state-badge ${msg.state}`;
+        nextText = msg.state;
+        nextClass = `state-badge ${msg.state}`;
       }
+      if (stateEl.textContent !== nextText) stateEl.textContent = nextText;
+      if (stateEl.className !== nextClass) stateEl.className = nextClass;
     }
   };
 }

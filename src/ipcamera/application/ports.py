@@ -4,6 +4,7 @@ from collections.abc import AsyncIterator
 from datetime import datetime
 from typing import Protocol
 
+from ipcamera.domain.audio_classes import AudioClassification
 from ipcamera.domain.models import Camera, RecordingClip
 
 
@@ -79,6 +80,14 @@ class ClipRecorder(Protocol):
 
     async def stop(self, camera_id: str, peak_dbfs: float) -> RecordingClip | None:
         """Stop an active recording, finalize the file, and return its metadata."""
+        ...
+
+
+class AudioClassifier(Protocol):
+    """Classifies a window of 16 kHz mono PCM16 audio into sound categories."""
+
+    def classify_pcm16(self, pcm_bytes: bytes) -> AudioClassification | None:
+        """Return the top classification for the PCM16 window, or None if unavailable."""
         ...
 
 

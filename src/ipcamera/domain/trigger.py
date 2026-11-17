@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from enum import StrEnum
 
-from ipcamera.domain.models import AudioLevelSample, AudioTriggerConfig
+from ipcamera.domain.models import AudioLevelSample, AudioTriggerConfig, TriggerMode
 
 
 class TriggerState(StrEnum):
@@ -84,8 +84,13 @@ class AudioTriggerDetector:
         self._reset_to_idle()
         return TriggerDecision(TriggerAction.NONE, TriggerState.IDLE, -90.0)
 
+    def _active_threshold(self) -> float:
+        if self._config.mode in (TriggerMode.AI, TriggerMode.AI_OR_VOLUME):
+            return self._config.ai_noise_floor_dbfs
+        return self._config.threshold_dbfs
+
     def _handle_idle(self, sample: AudioLevelSample, ts: datetime) -> TriggerDecision:
-        if sample.rms_dbfs < self._config.threshold_dbfs:
+        if sample.rms_dbfs < self._active_threshold():
             return TriggerDecision(TriggerAction.NONE, TriggerState.IDLE, sample.peak_dbfs)
 
         if self._config.min_duration_seconds <= 0.0:
@@ -102,7 +107,7 @@ class AudioTriggerDetector:
         )
 
     def _handle_confirming(self, sample: AudioLevelSample, ts: datetime) -> TriggerDecision:
-        if sample.rms_dbfs < self._config.threshold_dbfs:
+        if sample.rms_dbfs < self._active_threshold():
             self._reset_to_idle()
             return TriggerDecision(TriggerAction.NONE, TriggerState.IDLE, sample.peak_dbfs)
 
@@ -136,7 +141,7 @@ class AudioTriggerDetector:
                 cooldown_rem,
             )
 
-        if self._config.extend_on_retrigger and sample.rms_dbfs >= self._config.threshold_dbfs:
+        if self._config.extend_on_retrigger and sample.rms_dbfs >= self._active_threshold():
             desired_until = min(
                 hard_cap,
                 ts + timedelta(seconds=self._config.extend_tail_seconds),

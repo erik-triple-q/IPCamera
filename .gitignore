@@ -10,5 +10,6 @@ cameras.yaml
 go2rtc.yaml
 recordings/
 data/
+models/
 *.db
 .DS_Store

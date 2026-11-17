@@ -1,4 +1,4 @@
-.PHONY: help install test lint format check run deploy deploy-down deploy-logs sync-pi update-pi deploy-pi clean tailscale tailscale-off tailscale-status
+.PHONY: help install install-yamnet test lint format check run deploy deploy-down deploy-logs sync-pi update-pi deploy-pi clean tailscale tailscale-off tailscale-status
 
 COMPOSE_FILE := deploy/docker-compose.yml
 PI_HOST ?= dcdekker@rpi52
@@ -13,6 +13,10 @@ help: ## Show available make targets
 
 install: ## Install dependencies with uv
 	uv sync
+
+install-yamnet: ## Download YAMNet ONNX model (~15 MB) into models/
+	@chmod +x scripts/install_yamnet.sh
+	@./scripts/install_yamnet.sh
 
 test: ## Run pytest suite
 	uv run pytest

@@ -116,41 +116,83 @@ function renderSetupCard(cam) {
         <summary class="setup-sub-summary">
           <span class="accordion-chevron" aria-hidden="true">▸</span>
           <span class="setup-section-title">Geluidstrigger</span>
-          <span class="panel-sub mono">${trig.enabled ? `${trig.threshold_dbfs} dBFS · ${trig.record_duration_seconds}s` : "Uitgeschakeld"}</span>
+          <span class="panel-sub mono">${
+            trig.mode === "off"
+              ? "Uitgeschakeld"
+              : trig.mode === "ai"
+                ? `AI · ${(trig.ai_classes && trig.ai_classes.length ? trig.ai_classes.join(", ") : "Alle")} · ${trig.record_duration_seconds}s`
+                : trig.mode === "ai_or_volume"
+                  ? `AI + Vangnet ${trig.threshold_dbfs} dBFS · ${(trig.ai_classes && trig.ai_classes.length ? trig.ai_classes.join(", ") : "Alle")}`
+                  : `Volume · ${trig.threshold_dbfs} dBFS · ${trig.record_duration_seconds}s`
+          }</span>
         </summary>
         <form class="setup-form setup-sub-body" id="trigger-form-${cam.id}">
-          <label class="checkbox-row">
-            <input type="checkbox" name="enabled" ${trig.enabled ? "checked" : ""} />
-            Geluidstrigger actief
-          </label>
-          <label class="checkbox-row">
-            <input type="checkbox" name="extend_on_retrigger" ${trig.extend_on_retrigger ? "checked" : ""} />
-            Verleng bij nieuw geluid
-          </label>
-          <div class="field">
+          <div class="field wide">
+            <label>Trigger-modus</label>
+            <select name="mode" class="select-input">
+              <option value="off" ${trig.mode === "off" ? "selected" : ""}>Uit (alleen handmatige Rec)</option>
+              <option value="volume" ${trig.mode === "volume" ? "selected" : ""}>Volume (dBFS drempel)</option>
+              <option value="ai" ${trig.mode === "ai" ? "selected" : ""}>AI Geluidsherkenning (YAMNet)</option>
+              <option value="ai_or_volume" ${trig.mode === "ai_or_volume" ? "selected" : ""}>AI + Hard geluid (dBFS vangnet)</option>
+            </select>
+          </div>
+          <div class="field mode-field mode-volume">
             <label>Drempelwaarde (dBFS)</label>
             <input type="number" name="threshold_dbfs" min="-90" max="0" step="1" value="${trig.threshold_dbfs}" />
           </div>
-          <div class="field">
+          <div class="field mode-field mode-ai">
+            <label>Minimale ruisdrempel (dBFS)</label>
+            <input type="number" name="ai_noise_floor_dbfs" min="-90" max="-10" step="1" value="${trig.ai_noise_floor_dbfs ?? -60}" />
+          </div>
+          <div class="field mode-field mode-ai">
+            <label>Min. AI-zekerheid (0.05–1.0)</label>
+            <input type="number" name="ai_min_confidence" min="0.05" max="1.0" step="0.05" value="${trig.ai_min_confidence ?? 0.30}" />
+          </div>
+          <div class="field wide mode-field mode-ai">
+            <label>AI-klassen (leeg = alle geluiden)</label>
+            <div class="ai-class-pills">
+              ${[
+                ["speech", "Spraak"],
+                ["cat", "Kat"],
+                ["dog", "Hond"],
+                ["doorbell", "Deurbel"],
+                ["alarm", "Alarm / Glas"],
+                ["impact", "Knal / Impact"],
+              ]
+                .map(
+                  ([val, label]) => `
+                <label class="ai-class-pill">
+                  <input type="checkbox" name="ai_class" value="${val}" ${(trig.ai_classes || []).includes(val) ? "checked" : ""} />
+                  <span>${label}</span>
+                </label>`,
+                )
+                .join("")}
+            </div>
+          </div>
+          <div class="field mode-field mode-active">
             <label>Startduur (sec)</label>
             <input type="number" name="record_duration_seconds" min="5" max="3600" step="1" value="${trig.record_duration_seconds}" />
           </div>
-          <div class="field">
+          <div class="field mode-field mode-active">
             <label>Verleng-uitloop (sec)</label>
             <input type="number" name="extend_tail_seconds" min="0" max="600" step="1" value="${trig.extend_tail_seconds}" />
           </div>
-          <div class="field">
+          <div class="field mode-field mode-active">
             <label>Max opnameduur (sec)</label>
             <input type="number" name="max_duration_seconds" min="10" max="7200" step="5" value="${trig.max_duration_seconds}" />
           </div>
-          <div class="field">
+          <div class="field mode-field mode-active">
             <label>Min. geluidsduur (sec)</label>
             <input type="number" name="min_duration_seconds" min="0" max="30" step="0.1" value="${trig.min_duration_seconds}" />
           </div>
-          <div class="field">
+          <div class="field mode-field mode-active">
             <label>Cooldown (sec)</label>
             <input type="number" name="cooldown_seconds" min="0" max="300" step="1" value="${trig.cooldown_seconds}" />
           </div>
+          <label class="checkbox-row mode-field mode-active">
+            <input type="checkbox" name="extend_on_retrigger" ${trig.extend_on_retrigger ? "checked" : ""} />
+            Verleng bij nieuw geluid
+          </label>
           <div class="form-actions">
             <button type="submit" class="btn-primary">Trigger opslaan</button>
           </div>
@@ -293,18 +335,38 @@ function renderSetupCard(cam) {
 
   const trigForm = details.querySelector(`#trigger-form-${cam.id}`);
   const trigMsg = details.querySelector(`#trigger-msg-${cam.id}`);
+  const modeSelect = trigForm.querySelector('select[name="mode"]');
+
+  const syncTriggerModeVisibility = () => {
+    const mode = modeSelect.value;
+    trigForm.querySelectorAll(".mode-volume").forEach((el) => {
+      el.classList.toggle("hidden", mode !== "volume" && mode !== "ai_or_volume");
+    });
+    trigForm.querySelectorAll(".mode-ai").forEach((el) => {
+      el.classList.toggle("hidden", mode !== "ai" && mode !== "ai_or_volume");
+    });
+    trigForm.querySelectorAll(".mode-active").forEach((el) => {
+      el.classList.toggle("hidden", mode === "off");
+    });
+  };
+  syncTriggerModeVisibility();
+  modeSelect.addEventListener("change", syncTriggerModeVisibility);
+
   trigForm.addEventListener("submit", async (e) => {
     e.preventDefault();
     setBanner(trigMsg, "Opslaan…");
     const payload = {
-      enabled: trigForm.querySelector('input[name="enabled"]').checked,
+      mode: modeSelect.value,
       extend_on_retrigger: trigForm.querySelector('input[name="extend_on_retrigger"]').checked,
       threshold_dbfs: Number(trigForm.querySelector('input[name="threshold_dbfs"]').value),
+      ai_noise_floor_dbfs: Number(trigForm.querySelector('input[name="ai_noise_floor_dbfs"]').value),
       record_duration_seconds: Number(trigForm.querySelector('input[name="record_duration_seconds"]').value),
       extend_tail_seconds: Number(trigForm.querySelector('input[name="extend_tail_seconds"]').value),
       max_duration_seconds: Number(trigForm.querySelector('input[name="max_duration_seconds"]').value),
       min_duration_seconds: Number(trigForm.querySelector('input[name="min_duration_seconds"]').value),
       cooldown_seconds: Number(trigForm.querySelector('input[name="cooldown_seconds"]').value),
+      ai_min_confidence: Number(trigForm.querySelector('input[name="ai_min_confidence"]').value || 0.3),
+      ai_classes: [...trigForm.querySelectorAll('input[name="ai_class"]:checked')].map((el) => el.value),
     };
     const res = await fetch(`/api/cameras/${cam.id}/trigger`, {
       method: "PATCH",

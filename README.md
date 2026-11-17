@@ -41,3 +41,7 @@ Web viewer and audio-triggered recorder for IP cameras (**Reolink RLC-520A**, **
    ```bash
    docker compose -f deploy/docker-compose.yml up -d --build
    ```
+
+## Roadmap
+
+See [docs/ROADMAP.md](docs/ROADMAP.md) for the sprint-based action list and priorities.

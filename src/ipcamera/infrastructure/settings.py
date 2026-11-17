@@ -4,7 +4,7 @@ import secrets
 import tempfile
 from pathlib import Path
 
-from pydantic import Field
+from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -30,6 +30,7 @@ class AppSettings(BaseSettings):
     cameras_file: Path = Path("cameras.yaml")
     recordings_dir: Path = Path("recordings")
     data_dir: Path = Path("data")
+    models_dir: Path = Path("models")
     preroll_dir: Path = Field(default_factory=_default_preroll_dir)
     go2rtc_url: str = "http://127.0.0.1:1984"
     go2rtc_rtsp_port: int = 8554
@@ -39,4 +40,21 @@ class AppSettings(BaseSettings):
     auth_enabled: bool = True
     auth_username: str = "dcdekker"
     auth_password: str = "ipcamera"
-    auth_secret: str = Field(default_factory=lambda: secrets.token_hex(32))
+    auth_secret: str = ""
+
+    @model_validator(mode="after")
+    def _ensure_persisted_auth_secret(self) -> AppSettings:
+        if self.auth_secret:
+            return self
+        secret_file = self.data_dir / ".auth_secret"
+        if secret_file.is_file():
+            stored = secret_file.read_text(encoding="utf-8").strip()
+            if stored:
+                self.auth_secret = stored
+                return self
+        generated = secrets.token_hex(32)
+        self.data_dir.mkdir(parents=True, exist_ok=True)
+        secret_file.write_text(generated, encoding="utf-8")
+        secret_file.chmod(0o600)
+        self.auth_secret = generated
+        return self

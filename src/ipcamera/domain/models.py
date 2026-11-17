@@ -3,9 +3,23 @@
 import re
 from dataclasses import dataclass
 from datetime import datetime
+from enum import StrEnum
 from pathlib import Path
+from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+from ipcamera.domain.audio_classes import AudioClassGroup
+
+
+class TriggerMode(StrEnum):
+    """Mutually exclusive automatic recording trigger mode."""
+
+    OFF = "off"
+    VOLUME = "volume"
+    AI = "ai"
+    AI_OR_VOLUME = "ai_or_volume"
+
 
 _FOLDER_UNSAFE_RE = re.compile(r"[^a-zA-Z0-9._-]+")
 
@@ -21,6 +35,7 @@ class AudioTriggerConfig(BaseModel):
 
     model_config = ConfigDict(strict=True, frozen=True)
 
+    mode: TriggerMode = TriggerMode.VOLUME
     enabled: bool = True
     threshold_dbfs: float = Field(default=-35.0, ge=-90.0, le=0.0)
     min_duration_seconds: float = Field(default=0.5, ge=0.0, le=30.0)
@@ -30,6 +45,28 @@ class AudioTriggerConfig(BaseModel):
     pre_roll_seconds: float = Field(default=5.0, ge=0.0, le=60.0)
     cooldown_seconds: float = Field(default=10.0, ge=0.0, le=300.0)
     extend_on_retrigger: bool = True
+    ai_enabled: bool = False
+    ai_noise_floor_dbfs: float = Field(default=-60.0, ge=-90.0, le=-10.0)
+    ai_classes: list[AudioClassGroup] = Field(default_factory=list)
+    ai_min_confidence: float = Field(default=0.30, ge=0.05, le=1.0)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _migrate_legacy_flags(cls, data: Any) -> Any:
+        if not isinstance(data, dict):
+            return data
+        raw = dict(data)
+        if "mode" not in raw:
+            if raw.get("enabled") is False:
+                raw["mode"] = TriggerMode.OFF
+            elif raw.get("ai_enabled") is True:
+                raw["mode"] = TriggerMode.AI
+            else:
+                raw["mode"] = TriggerMode.VOLUME
+        mode_val = TriggerMode(raw["mode"])
+        raw["enabled"] = mode_val != TriggerMode.OFF
+        raw["ai_enabled"] = mode_val in (TriggerMode.AI, TriggerMode.AI_OR_VOLUME)
+        return raw
 
     @model_validator(mode="after")
     def _validate_max_duration(self) -> AudioTriggerConfig:

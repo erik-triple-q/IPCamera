@@ -6,7 +6,8 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from ipcamera.application.monitor import AudioMonitorService, AudioStatusEvent
-from ipcamera.domain.models import AudioTriggerConfig, Camera, RecordingClip
+from ipcamera.domain.audio_classes import AudioClassGroup, AudioClassification
+from ipcamera.domain.models import AudioTriggerConfig, Camera, RecordingClip, TriggerMode
 from ipcamera.domain.trigger import AudioTriggerDetector, TriggerState
 
 
@@ -114,3 +115,97 @@ async def test_monitor_starts_and_stops_recording_and_persists_clip() -> None:
     assert recorder.stopped == ["rlc520a"]
     assert len(clip_repo.saved) == 1
     assert clip_repo.saved[0].id == "clip-1"
+
+
+class FakeClassifier:
+    def __init__(self, result: AudioClassification) -> None:
+        self.result = result
+
+    def classify_pcm16(self, pcm_bytes: bytes) -> AudioClassification | None:
+        return self.result
+
+
+async def test_ai_class_filter_blocks_non_matching_and_allows_matching() -> None:
+    clock = FakeClock(datetime(2026, 11, 16, 18, 0, 0, tzinfo=UTC))
+    recorder = FakeRecorder()
+    clip_repo = FakeClipRepo()
+    classifier = FakeClassifier(
+        AudioClassification(label="Speech", confidence=0.85, category=AudioClassGroup.SPEECH)
+    )
+    events: list[AudioStatusEvent] = []
+
+    service = AudioMonitorService(
+        clock=clock,
+        audio_source=FakeAudioSource(),
+        recorder=recorder,
+        clip_repo=clip_repo,
+        on_status=events.append,
+        classifier=classifier,
+    )
+    detector = AudioTriggerDetector(
+        AudioTriggerConfig(
+            mode=TriggerMode.AI,
+            threshold_dbfs=-20.0,  # High volume threshold should NOT block AI whisper
+            ai_noise_floor_dbfs=-60.0,
+            min_duration_seconds=0.0,
+            record_duration_seconds=30.0,
+            ai_classes=[AudioClassGroup.CAT],
+            ai_min_confidence=0.30,
+        )
+    )
+
+    loud_pcm = struct.pack("<4h", 10000, -10000, 10000, -10000)
+
+    # Speech is ignored when only CAT is enabled, but label is still reported live
+    await service.process_pcm_chunk("rlc520a", loud_pcm, detector)
+    assert recorder.started == []
+    assert events[-1].ai_label == "Speech"
+
+    # Advance past 0.5s classify throttle and switch to Meow (CAT)
+    clock.advance(1.0)
+    classifier.result = AudioClassification(
+        label="Meow", confidence=0.78, category=AudioClassGroup.CAT
+    )
+    await service.process_pcm_chunk("rlc520a", loud_pcm, detector)
+    assert recorder.started == ["rlc520a"]
+    assert events[-1].ai_label == "Meow"
+
+
+async def test_ai_or_volume_fallback_triggers_on_loud_unrecognized_sound() -> None:
+    clock = FakeClock(datetime(2026, 11, 16, 18, 0, 0, tzinfo=UTC))
+    recorder = FakeRecorder()
+    clip_repo = FakeClipRepo()
+    classifier = FakeClassifier(AudioClassification(label="Music", confidence=0.90, category=None))
+    events: list[AudioStatusEvent] = []
+
+    service = AudioMonitorService(
+        clock=clock,
+        audio_source=FakeAudioSource(),
+        recorder=recorder,
+        clip_repo=clip_repo,
+        on_status=events.append,
+        classifier=classifier,
+    )
+    detector = AudioTriggerDetector(
+        AudioTriggerConfig(
+            mode=TriggerMode.AI_OR_VOLUME,
+            threshold_dbfs=-20.0,
+            ai_noise_floor_dbfs=-60.0,
+            min_duration_seconds=0.0,
+            record_duration_seconds=30.0,
+            ai_classes=[AudioClassGroup.SPEECH],
+            ai_min_confidence=0.30,
+        )
+    )
+
+    moderate_pcm = struct.pack("<4h", 300, -300, 300, -300)  # ~ -40.8 dBFS
+    loud_pcm = struct.pack("<4h", 10000, -10000, 10000, -10000)  # ~ -10.3 dBFS
+
+    # Moderate unrecognized sound (-40.8 dBFS) does not trigger
+    await service.process_pcm_chunk("rlc520a", moderate_pcm, detector)
+    assert recorder.started == []
+
+    # Loud unrecognized sound (-10.3 dBFS >= -20.0 dBFS) triggers via volume fallback
+    clock.advance(1.0)
+    await service.process_pcm_chunk("rlc520a", loud_pcm, detector)
+    assert recorder.started == ["rlc520a"]

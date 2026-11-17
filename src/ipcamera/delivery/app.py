@@ -46,6 +46,7 @@ from ipcamera.infrastructure.go2rtc import Go2RtcClient
 from ipcamera.infrastructure.rtsp_probe import probe_rtsp_stream
 from ipcamera.infrastructure.settings import AppSettings
 from ipcamera.infrastructure.sqlite_repo import SqliteStorage
+from ipcamera.infrastructure.yamnet import YamnetOnnxClassifier
 
 _STATIC_DIR = Path(__file__).parent / "static"
 logger = logging.getLogger(__name__)
@@ -130,12 +131,14 @@ def create_app(
         preroll_dir=cfg.preroll_dir,
         rtsp_port=cfg.go2rtc_rtsp_port,
     )
+    classifier = YamnetOnnxClassifier(cfg.models_dir)
     monitor = AudioMonitorService(
         clock=clock,
         audio_source=audio_source,
         recorder=recorder,
         clip_repo=storage,
         on_status=broadcaster.publish,
+        classifier=classifier,
     )
 
     @asynccontextmanager
@@ -392,6 +395,12 @@ def create_app(
         updates = payload.model_dump(exclude_none=True)
         try:
             merged = cam.audio_trigger.model_dump() | updates
+            # Drop legacy flags when mode is set so the validator derives them cleanly
+            if "mode" in updates:
+                merged.pop("enabled", None)
+                merged.pop("ai_enabled", None)
+            elif "enabled" in updates or "ai_enabled" in updates:
+                merged.pop("mode", None)
             new_trigger = type(cam.audio_trigger).model_validate(merged)
         except ValidationError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc

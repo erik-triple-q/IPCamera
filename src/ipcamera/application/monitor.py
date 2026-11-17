@@ -7,17 +7,28 @@ from dataclasses import dataclass
 from datetime import datetime
 
 from ipcamera.application.audio_math import pcm16_to_dbfs
-from ipcamera.application.ports import AudioStreamSource, ClipRecorder, ClipRepository, Clock
+from ipcamera.application.ports import (
+    AudioClassifier,
+    AudioStreamSource,
+    ClipRecorder,
+    ClipRepository,
+    Clock,
+)
+from ipcamera.domain.audio_classes import AudioClassification
 from ipcamera.domain.models import (
     AudioLevelSample,
     AudioTriggerConfig,
     Camera,
     RecordingClip,
+    TriggerMode,
     safe_camera_folder_name,
 )
 from ipcamera.domain.trigger import AudioTriggerDetector, TriggerAction, TriggerState
 
 logger = logging.getLogger(__name__)
+
+_YAMNET_WINDOW_BYTES = 15600 * 2  # 0.975s of 16 kHz mono int16 PCM
+_CLASSIFY_INTERVAL_SECONDS = 1.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -31,10 +42,13 @@ class AudioStatusEvent:
     state: TriggerState
     threshold_dbfs: float
     trigger_enabled: bool = True
+    trigger_mode: str = "volume"
     manual_recording: bool = False
     manual_elapsed_seconds: float | None = None
     remaining_seconds: float | None = None
     max_remaining_seconds: float | None = None
+    ai_label: str | None = None
+    ai_confidence: float | None = None
 
 
 class AudioMonitorService:
@@ -47,16 +61,21 @@ class AudioMonitorService:
         recorder: ClipRecorder,
         clip_repo: ClipRepository,
         on_status: Callable[[AudioStatusEvent], None] | None = None,
+        classifier: AudioClassifier | None = None,
     ) -> None:
         self._clock = clock
         self._audio_source = audio_source
         self._recorder = recorder
         self._clip_repo = clip_repo
         self._on_status = on_status
+        self._classifier = classifier
         self._detectors: dict[str, AudioTriggerDetector] = {}
         self._folder_names: dict[str, str] = {}
         self._record_streams: dict[str, str] = {}
         self._preroll_enabled: dict[str, bool] = {}
+        self._pcm_buffers: dict[str, bytearray] = {}
+        self._last_classified_at: dict[str, datetime] = {}
+        self._last_classification: dict[str, AudioClassification] = {}
         self._manual_recording: set[str] = set()
         self._manual_started_at: dict[str, datetime] = {}
         self._tasks: dict[str, asyncio.Task[None]] = {}
@@ -169,10 +188,32 @@ class AudioMonitorService:
         """Process a single PCM chunk through the trigger detector."""
         now = self._clock.now()
         rms_dbfs, peak_dbfs = pcm16_to_dbfs(pcm_chunk)
+        classification = await self._maybe_classify(camera_id, pcm_chunk, rms_dbfs, now, detector)
+
+        effective_rms = rms_dbfs
+        trigger_reason = "audio"
+        if detector.config.mode in (TriggerMode.AI, TriggerMode.AI_OR_VOLUME):
+            gate = detector.config.ai_noise_floor_dbfs
+            is_volume_fallback = (
+                detector.config.mode == TriggerMode.AI_OR_VOLUME
+                and rms_dbfs >= detector.config.threshold_dbfs
+            )
+            if rms_dbfs >= gate:
+                if classification is not None and classification.category is not None:
+                    trigger_reason = classification.category.value
+                if detector.config.ai_classes and not is_volume_fallback:
+                    matched = (
+                        classification is not None
+                        and classification.confidence >= detector.config.ai_min_confidence
+                        and classification.category in detector.config.ai_classes
+                    )
+                    if not matched:
+                        effective_rms = -90.0
+
         sample = AudioLevelSample(
             camera_id=camera_id,
             timestamp=now,
-            rms_dbfs=rms_dbfs,
+            rms_dbfs=effective_rms,
             peak_dbfs=peak_dbfs,
         )
         decision = detector.process(sample)
@@ -180,12 +221,17 @@ class AudioMonitorService:
 
         if not is_manual:
             if decision.action == TriggerAction.START_RECORDING:
-                logger.info("Audio trigger START for %s (rms=%.1f dBFS)", camera_id, rms_dbfs)
+                logger.info(
+                    "Audio trigger START for %s (rms=%.1f dBFS, reason=%s)",
+                    camera_id,
+                    rms_dbfs,
+                    trigger_reason,
+                )
                 await self._recorder.start(
                     camera_id,
                     now,
                     folder_name=self._folder_names.get(camera_id),
-                    trigger_reason="audio",
+                    trigger_reason=trigger_reason,
                     stream_name=self._record_streams.get(camera_id),
                 )
             elif decision.action == TriggerAction.STOP_RECORDING:
@@ -200,6 +246,11 @@ class AudioMonitorService:
             manual_elapsed: float | None = None
             if is_manual and (started := self._manual_started_at.get(camera_id)) is not None:
                 manual_elapsed = max(0.0, round((now - started).total_seconds(), 1))
+            active_threshold = (
+                detector.config.ai_noise_floor_dbfs
+                if detector.config.mode == TriggerMode.AI
+                else detector.config.threshold_dbfs
+            )
             self._on_status(
                 AudioStatusEvent(
                     camera_id=camera_id,
@@ -207,14 +258,53 @@ class AudioMonitorService:
                     rms_dbfs=rms_dbfs,
                     peak_dbfs=peak_dbfs,
                     state=TriggerState.RECORDING if is_manual else decision.state,
-                    threshold_dbfs=detector.config.threshold_dbfs,
+                    threshold_dbfs=active_threshold,
                     trigger_enabled=detector.config.enabled,
+                    trigger_mode=detector.config.mode.value,
                     manual_recording=is_manual,
                     manual_elapsed_seconds=manual_elapsed,
                     remaining_seconds=None if is_manual else decision.remaining_seconds,
                     max_remaining_seconds=None if is_manual else decision.max_remaining_seconds,
+                    ai_label=classification.label if classification is not None else None,
+                    ai_confidence=(
+                        classification.confidence if classification is not None else None
+                    ),
                 )
             )
+
+    async def _maybe_classify(
+        self,
+        camera_id: str,
+        pcm_chunk: bytes,
+        rms_dbfs: float,
+        now: datetime,
+        detector: AudioTriggerDetector,
+    ) -> AudioClassification | None:
+        buf = self._pcm_buffers.setdefault(camera_id, bytearray())
+        buf.extend(pcm_chunk)
+        if len(buf) > _YAMNET_WINDOW_BYTES:
+            del buf[: len(buf) - _YAMNET_WINDOW_BYTES]
+
+        if self._classifier is None or detector.config.mode not in (
+            TriggerMode.AI,
+            TriggerMode.AI_OR_VOLUME,
+        ):
+            self._last_classification.pop(camera_id, None)
+            return None
+
+        if rms_dbfs < detector.config.ai_noise_floor_dbfs:
+            self._last_classification.pop(camera_id, None)
+            return None
+
+        last_at = self._last_classified_at.get(camera_id)
+        if last_at is not None and (now - last_at).total_seconds() < _CLASSIFY_INTERVAL_SECONDS:
+            return self._last_classification.get(camera_id)
+
+        self._last_classified_at[camera_id] = now
+        result = await asyncio.to_thread(self._classifier.classify_pcm16, bytes(buf))
+        if result is not None:
+            self._last_classification[camera_id] = result
+        return result
 
     async def _finalize_recording(self, camera_id: str, peak_dbfs: float) -> None:
         clip = await self._recorder.stop(camera_id, peak_dbfs)

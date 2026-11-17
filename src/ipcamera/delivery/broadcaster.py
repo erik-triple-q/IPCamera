@@ -39,10 +39,13 @@ class AudioStatusBroadcaster:
                 "state": event.state.value,
                 "threshold_dbfs": event.threshold_dbfs,
                 "trigger_enabled": event.trigger_enabled,
+                "trigger_mode": event.trigger_mode,
                 "manual_recording": event.manual_recording,
                 "manual_elapsed_seconds": event.manual_elapsed_seconds,
                 "remaining_seconds": event.remaining_seconds,
                 "max_remaining_seconds": event.max_remaining_seconds,
+                "ai_label": event.ai_label,
+                "ai_confidence": event.ai_confidence,
             }
         )
         self._loop.create_task(self._broadcast(payload))
