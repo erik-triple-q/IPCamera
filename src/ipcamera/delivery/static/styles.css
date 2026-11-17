@@ -32,6 +32,7 @@ body {
   font-family: var(--font-sans);
   line-height: 1.5;
   min-height: 100vh;
+  min-height: 100dvh;
 }
 
 .mono {
@@ -542,6 +543,7 @@ body {
 .single-camera .video-wrap {
   aspect-ratio: auto;
   height: calc(100vh - 230px);
+  height: calc(100dvh - 230px);
 }
 
 .video-wrap video {
@@ -1340,7 +1342,8 @@ summary,
   }
 
   .btn-icon-danger,
-  .btn-close-expand {
+  .btn-close-expand,
+  .btn-order {
     min-width: 40px;
     min-height: 40px;
   }
@@ -1559,4 +1562,24 @@ summary,
   background: #fffbeb;
   color: var(--accent-amber);
   border-color: #fcd34d;
+}
+
+.btn-order {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-elevated);
+  color: var(--text-secondary);
+  font-size: 0.8rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.btn-order:hover {
+  border-color: var(--accent-teal);
+  color: var(--accent-teal);
 }

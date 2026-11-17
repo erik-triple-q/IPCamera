@@ -48,6 +48,7 @@ class AudioStatusBroadcaster:
                 "max_remaining_seconds": event.max_remaining_seconds,
                 "ai_label": event.ai_label,
                 "ai_confidence": event.ai_confidence,
+                "trigger_reason": event.trigger_reason,
             }
         )
         self._loop.create_task(self._broadcast(payload))
@@ -66,6 +67,7 @@ class AudioStatusBroadcaster:
                 "count": event.count,
                 "recording": event.recording,
                 "remaining_seconds": event.remaining_seconds,
+                "trigger_reason": event.trigger_reason,
             }
         )
         self._loop.create_task(self._broadcast(payload))

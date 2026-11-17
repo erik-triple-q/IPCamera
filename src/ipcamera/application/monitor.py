@@ -49,6 +49,7 @@ class AudioStatusEvent:
     max_remaining_seconds: float | None = None
     ai_label: str | None = None
     ai_confidence: float | None = None
+    trigger_reason: str | None = None
 
 
 class AudioMonitorService:
@@ -78,6 +79,7 @@ class AudioMonitorService:
         self._last_classification: dict[str, AudioClassification] = {}
         self._manual_recording: set[str] = set()
         self._manual_started_at: dict[str, datetime] = {}
+        self._active_reason: dict[str, str] = {}
         self._tasks: dict[str, asyncio.Task[None]] = {}
 
     def start_camera(self, camera: Camera) -> None:
@@ -228,6 +230,7 @@ class AudioMonitorService:
 
         if not is_manual:
             if decision.action == TriggerAction.START_RECORDING:
+                self._active_reason[camera_id] = trigger_reason
                 logger.info(
                     "Audio trigger START for %s (rms=%.1f dBFS, reason=%s)",
                     camera_id,
@@ -242,6 +245,7 @@ class AudioMonitorService:
                     stream_name=self._record_streams.get(camera_id),
                 )
             elif decision.action == TriggerAction.STOP_RECORDING:
+                self._active_reason.pop(camera_id, None)
                 logger.info(
                     "Audio trigger STOP for %s (peak=%.1f dBFS)",
                     camera_id,
@@ -275,6 +279,15 @@ class AudioMonitorService:
                     ai_label=classification.label if classification is not None else None,
                     ai_confidence=(
                         classification.confidence if classification is not None else None
+                    ),
+                    trigger_reason=(
+                        "manual"
+                        if is_manual
+                        else (
+                            self._active_reason.get(camera_id)
+                            if decision.state == TriggerState.RECORDING
+                            else None
+                        )
                     ),
                 )
             )

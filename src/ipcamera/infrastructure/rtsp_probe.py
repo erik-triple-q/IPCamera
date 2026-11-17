@@ -31,6 +31,7 @@ async def probe_rtsp_stream(rtsp_url: str, timeout_seconds: float = 5.0) -> Prob
         "-of",
         "json",
         rtsp_url,
+        stdin=asyncio.subprocess.DEVNULL,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
     )

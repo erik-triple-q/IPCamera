@@ -37,6 +37,7 @@ class FfmpegAudioSource:
             "-f",
             "s16le",
             "pipe:1",
+            stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )

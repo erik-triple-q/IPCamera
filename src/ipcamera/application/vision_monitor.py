@@ -34,6 +34,7 @@ class VisionStatusEvent:
     count: int = 0
     recording: bool = False
     remaining_seconds: float | None = None
+    trigger_reason: str | None = None
 
 
 class VisionMonitorService:
@@ -58,6 +59,7 @@ class VisionMonitorService:
         self._tasks: dict[str, asyncio.Task[None]] = {}
         self._prev_thumbs: dict[str, npt.NDArray[np.uint8]] = {}
         self._recording_until: dict[str, datetime] = {}
+        self._recording_reason: dict[str, str] = {}
 
     def start_camera(self, camera: Camera) -> None:
         """Start vision polling for a camera if enabled and detector is ready."""
@@ -175,6 +177,7 @@ class VisionMonitorService:
                 count=len(detections),
                 recording=recording,
                 remaining_seconds=remaining,
+                trigger_reason=self._recording_reason.get(camera_id) if recording else None,
             )
         )
 
@@ -190,6 +193,7 @@ class VisionMonitorService:
             seconds=camera.vision.record_duration_seconds
         )
         if is_new:
+            self._recording_reason[camera.id] = reason
             logger.info("Vision trigger START for %s (reason=%s)", camera.id, reason)
             stream_name = f"{camera.id}_h264" if camera.transcode_h264 else camera.id
             await self._recorder.start(
@@ -207,6 +211,7 @@ class VisionMonitorService:
 
     async def _finalize_recording(self, camera_id: str) -> None:
         self._recording_until.pop(camera_id, None)
+        self._recording_reason.pop(camera_id, None)
         if self._recorder is None:
             return
         logger.info("Vision trigger STOP for %s", camera_id)

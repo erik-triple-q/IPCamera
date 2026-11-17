@@ -38,15 +38,16 @@ touch "$ROOT_DIR/go2rtc.yaml"
 pkill -f "$GO2RTC_BIN -config" 2>/dev/null || true
 sleep 0.2
 
-"$GO2RTC_BIN" -config "$ROOT_DIR/go2rtc.yaml" &
+"$GO2RTC_BIN" -config "$ROOT_DIR/go2rtc.yaml" </dev/null &
 GO2RTC_PID=$!
 
 cleanup() {
   kill "$GO2RTC_PID" 2>/dev/null || true
+  stty sane 2>/dev/null || true
 }
 trap cleanup EXIT INT TERM
 
-exec uv run uvicorn ipcamera.delivery.app:create_app --factory \
+uv run uvicorn ipcamera.delivery.app:create_app --factory \
   --host "${IPCAM_HOST:-0.0.0.0}" \
   --port "${IPCAM_PORT:-7000}" \
   --timeout-graceful-shutdown 2 \

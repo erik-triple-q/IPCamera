@@ -41,6 +41,8 @@ function renderSetupCard(cam) {
         </div>
       </div>
       <div class="setup-summary-right">
+        <button type="button" class="btn-order" data-move="up" aria-label="Omhoog" title="Omhoog">↑</button>
+        <button type="button" class="btn-order" data-move="down" aria-label="Omlaag" title="Omlaag">↓</button>
         <span class="meta-pill mono">${trig.threshold_dbfs} dBFS · ${trig.record_duration_seconds}s</span>
         <span class="state-badge ${cam.enabled ? "active-cam" : ""}">
           ${cam.enabled ? "Actief" : "Uitgeschakeld"}
@@ -259,6 +261,21 @@ function renderSetupCard(cam) {
   `;
 
   setupGrid.appendChild(details);
+
+  details.querySelectorAll(".btn-order").forEach((btn) => {
+    btn.addEventListener("click", async (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const dir = btn.dataset.move;
+      if (dir === "up" && details.previousElementSibling) {
+        setupGrid.insertBefore(details, details.previousElementSibling);
+        await persistCameraOrder();
+      } else if (dir === "down" && details.nextElementSibling) {
+        setupGrid.insertBefore(details.nextElementSibling, details);
+        await persistCameraOrder();
+      }
+    });
+  });
 
   details.addEventListener("dragstart", (e) => {
     if (e.target.closest("input, textarea, select, button")) {

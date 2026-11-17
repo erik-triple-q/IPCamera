@@ -443,6 +443,9 @@ function renderCameraCard(cam) {
     if (willExpand) {
       card.classList.add("expanded");
       expandBackdrop.classList.remove("hidden");
+      if (location.hash !== "#expanded") {
+        history.pushState({ expanded: true }, "", "#expanded");
+      }
     }
   });
 
@@ -468,6 +471,22 @@ function syncDetectionIdle(cameraId) {
     (aiEl && !aiEl.classList.contains("hidden")) ||
     (visEl && !visEl.classList.contains("hidden"));
   idleEl.classList.toggle("hidden", Boolean(hasAny));
+}
+
+const TRIGGER_REASON_LABELS = {
+  person: "persoon",
+  cat: "kat",
+  dog: "hond",
+  speech: "spraak",
+  doorbell: "deurbel",
+  alarm: "alarm",
+  impact: "knal",
+  audio: "volume",
+  manual: "handmatig",
+};
+
+function formatReasonTag(reason) {
+  return TRIGGER_REASON_LABELS[reason] || reason || "";
 }
 
 function connectAudioWs() {
@@ -496,6 +515,7 @@ function connectAudioWs() {
         visionHoldUntil: 0,
         visionRecording: false,
         visionRemaining: null,
+        visionReason: null,
         smoothedRms: msg.rms_dbfs ?? -90.0,
       };
       uiThrottle.set(msg.camera_id, camUi);
@@ -503,6 +523,7 @@ function connectAudioWs() {
     if (msg.type === "vision") {
       camUi.visionRecording = Boolean(msg.recording);
       camUi.visionRemaining = msg.remaining_seconds ?? null;
+      camUi.visionReason = msg.trigger_reason || null;
       const visEl = document.getElementById(`vision-${msg.camera_id}`);
       if (visEl) {
         const labels = { person: "Persoon", cat: "Kat", dog: "Hond" };
@@ -520,7 +541,8 @@ function connectAudioWs() {
       const stateEl = document.getElementById(`state-${msg.camera_id}`);
       if (stateEl && camUi.visionRecording) {
         const rem = camUi.visionRemaining != null ? ` · ${Math.ceil(camUi.visionRemaining)}s` : "";
-        const nextText = `recording · beeld${rem}`;
+        const why = formatReasonTag(camUi.visionReason) || "beeld";
+        const nextText = `recording · ${why}${rem}`;
         if (stateEl.textContent !== nextText) stateEl.textContent = nextText;
         if (stateEl.className !== "state-badge recording") stateEl.className = "state-badge recording";
       }
@@ -585,7 +607,8 @@ function connectAudioWs() {
         nextClass = "state-badge recording";
       } else if (camUi.visionRecording && msg.state !== "recording") {
         const rem = camUi.visionRemaining != null ? ` · ${Math.ceil(camUi.visionRemaining)}s` : "";
-        nextText = `recording · beeld${rem}`;
+        const why = formatReasonTag(camUi.visionReason) || "beeld";
+        nextText = `recording · ${why}${rem}`;
         nextClass = "state-badge recording";
       } else if (msg.trigger_enabled === false) {
         nextText = "trigger uit";
@@ -593,7 +616,12 @@ function connectAudioWs() {
       } else if (msg.state === "recording" && msg.remaining_seconds !== null && msg.remaining_seconds !== undefined) {
         const rem = Math.ceil(msg.remaining_seconds);
         const maxRem = msg.max_remaining_seconds != null ? Math.ceil(msg.max_remaining_seconds) : rem;
-        nextText = maxRem > rem ? `recording · ${rem}s (max ${maxRem}s)` : `recording · ${rem}s`;
+        const why = formatReasonTag(msg.trigger_reason);
+        const whyPart = why ? ` · ${why}` : "";
+        nextText =
+          maxRem > rem
+            ? `recording${whyPart} · ${rem}s (max ${maxRem}s)`
+            : `recording${whyPart} · ${rem}s`;
         nextClass = `state-badge ${msg.state}`;
       } else if (msg.state === "cooldown" && msg.remaining_seconds != null) {
         nextText = `cooldown · ${Math.ceil(msg.remaining_seconds)}s`;
@@ -613,3 +641,6 @@ function connectAudioWs() {
 
 loadCameras();
 connectAudioWs();
+window.addEventListener("popstate", () => {
+  collapseExpandedCard();
+});

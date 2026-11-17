@@ -248,6 +248,7 @@ class FfmpegClipRecorder:
             "-movflags",
             "+faststart",
             str(active.final_path),
+            stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.DEVNULL,
             stderr=asyncio.subprocess.PIPE,
         )
