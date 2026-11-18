@@ -181,6 +181,8 @@ const VISION_CLASS_LABELS = {
   dog: "Hond",
 };
 
+const cameraStateMap = new Map();
+
 function formatAudioSummary(trig) {
   if (trig.mode === "off" || !trig.enabled) return "Audio: Uit";
   if (trig.mode === "volume") return `Volume: ${trig.threshold_dbfs} dBFS`;
@@ -198,59 +200,77 @@ function formatVisionSummary(vision) {
   return `Beeld: ${classes.length ? classes.join(", ") : "Persoon, Kat, Hond"}`;
 }
 
-function renderTriggerSummary(cam, trig) {
-  const canAdjustThreshold = trig.mode === "volume" || trig.mode === "ai_or_volume";
-  const sliderLabel = trig.mode === "ai_or_volume" ? "Vangnet (dBFS)" : "Drempelwaarde (dBFS)";
-  const toggleBtn = canAdjustThreshold
-    ? `<button type="button" class="btn-thresh-toggle mono" id="thresh-toggle-${cam.id}" aria-expanded="false">Drempel ▾</button>`
-    : "";
-  const drawer = canAdjustThreshold
-    ? `
-      <div class="threshold-drawer hidden" id="thresh-drawer-${cam.id}">
-        <label class="threshold-label" for="thresh-range-${cam.id}">${sliderLabel}</label>
-        <input
-          id="thresh-range-${cam.id}"
-          class="threshold-range"
-          type="range"
-          min="-80"
-          max="-5"
-          step="1"
-          value="${trig.threshold_dbfs}"
-        />
-        <span class="mono threshold-status" id="thresh-save-${cam.id}">${trig.threshold_dbfs} dBFS</span>
-      </div>
-    `
-    : "";
+function syncCameraTriggerUi(cam) {
+  cameraStateMap.set(cam.id, cam);
+  const triggersOn = cam.triggers_enabled !== false;
+  const audioActive = triggersOn && cam.audio_trigger.mode !== "off" && cam.audio_trigger.enabled;
+  const visionActive = triggersOn && Boolean(cam.vision && cam.vision.enabled);
 
-  const clipsBtn = `<button type="button" class="btn-clips-toggle mono" id="clips-toggle-${cam.id}" aria-expanded="false">0 opnames ▾</button>`;
-  const clipsDrawer = `
-    <div class="clips-drawer hidden" id="clips-drawer-${cam.id}">
-      <div class="clips-drawer-body mono" id="clips-body-${cam.id}">Laden…</div>
-    </div>
-  `;
+  const toggleBtn = document.getElementById(`tools-toggle-${cam.id}`);
+  if (toggleBtn) {
+    toggleBtn.classList.toggle("is-paused", !triggersOn);
+  }
 
-  return `
-    <div class="trigger-summary-bar" id="thresh-bar-${cam.id}">
-      <div class="trigger-summary-items mono">
-        <span class="summary-chip" id="audio-summary-${cam.id}">${formatAudioSummary(trig)}</span>
-        <span class="summary-chip">${formatVisionSummary(cam.vision)}</span>
-      </div>
-      <div class="summary-actions">
-        ${clipsBtn}
-        ${toggleBtn}
-      </div>
-    </div>
-    ${drawer}
-    ${clipsDrawer}
-  `;
+  const pausedNote = document.getElementById(`triggers-paused-note-${cam.id}`);
+  if (pausedNote) {
+    pausedNote.classList.toggle("hidden", triggersOn);
+  }
+
+  const summaryWrap = document.getElementById(`trigger-chips-${cam.id}`);
+  if (summaryWrap) {
+    summaryWrap.classList.toggle("hidden", !triggersOn);
+  }
+
+  const meterBar = document.getElementById(`meter-bar-${cam.id}`);
+  if (meterBar) {
+    meterBar.classList.toggle("hidden", !audioActive);
+  }
+
+  const threshDrawer = document.getElementById(`thresh-drawer-${cam.id}`);
+  if (threshDrawer) {
+    const canAdjust =
+      audioActive &&
+      (cam.audio_trigger.mode === "volume" || cam.audio_trigger.mode === "ai_or_volume");
+    threshDrawer.classList.toggle("hidden", !canAdjust);
+  }
+
+  if (!audioActive) {
+    const aiEl = document.getElementById(`ai-${cam.id}`);
+    if (aiEl) aiEl.classList.add("hidden");
+  }
+  if (!visionActive) {
+    const visEl = document.getElementById(`vision-${cam.id}`);
+    if (visEl) visEl.classList.add("hidden");
+  }
+
+  const stateEl = document.getElementById(`state-${cam.id}`);
+  const recBtn = document.getElementById(`rec-${cam.id}`);
+  const isManual = recBtn && recBtn.classList.contains("active");
+  if (stateEl && !isManual) {
+    if (!triggersOn || (!audioActive && !visionActive)) {
+      stateEl.textContent = "triggers uit";
+      stateEl.className = "state-badge disabled";
+    } else if (stateEl.classList.contains("disabled")) {
+      stateEl.textContent = "idle";
+      stateEl.className = "state-badge idle";
+    }
+  }
 }
 
 function renderCameraCard(cam) {
+  cameraStateMap.set(cam.id, cam);
   const card = document.createElement("article");
   card.className = "camera-card";
   card.dataset.cameraId = cam.id;
 
   const trig = cam.audio_trigger;
+  const triggersOn = cam.triggers_enabled !== false;
+  const audioActive = triggersOn && trig.mode !== "off" && trig.enabled;
+  const visionActive = triggersOn && Boolean(cam.vision && cam.vision.enabled);
+  const anyTriggerActive = audioActive || visionActive;
+  const canAdjustThreshold =
+    audioActive && (trig.mode === "volume" || trig.mode === "ai_or_volume");
+
   const activeThresh = trig.mode === "ai" ? (trig.ai_noise_floor_dbfs ?? -60) : trig.threshold_dbfs;
   const threshTitle =
     trig.mode === "ai" ? "Ruisvloer" : trig.mode === "ai_or_volume" ? "Vangnet" : "Drempel";
@@ -259,15 +279,24 @@ function renderCameraCard(cam) {
     trig.mode === "ai_or_volume"
       ? `<div class="meter-noise-floor" style="left: ${dbfsToPercent(trig.ai_noise_floor_dbfs ?? -60)}%" title="AI-ruisvloer: ${trig.ai_noise_floor_dbfs ?? -60} dBFS"></div>`
       : "";
-  const badgeText = trig.mode === "off" || !trig.enabled ? "trigger uit" : "idle";
-  const badgeClass = trig.mode === "off" || !trig.enabled ? "state-badge disabled" : "state-badge";
+  const badgeText = anyTriggerActive ? "idle" : "triggers uit";
+  const badgeClass = anyTriggerActive ? "state-badge" : "state-badge disabled";
+  const sliderLabel = trig.mode === "ai_or_volume" ? "Vangnet (dBFS)" : "Drempelwaarde (dBFS)";
+  const settingsUrl = `/settings?camera_id=${encodeURIComponent(cam.id)}#triggers`;
+
+  const displayTitle = cam.title || cam.name;
 
   card.innerHTML = `
     <div class="camera-header">
       <div class="camera-header-left">
-        <span class="camera-sub mono">${cam.name}</span>
+        <span class="camera-sub mono">${displayTitle}</span>
       </div>
       <div class="camera-header-right">
+        <label class="trigger-switch" title="Opnametriggers voor deze camera aan/uit">
+          <input type="checkbox" id="trig-switch-${cam.id}" ${triggersOn ? "checked" : ""} aria-label="Triggers voor ${displayTitle}" />
+          <span class="trigger-switch-track" aria-hidden="true"></span>
+          <span class="trigger-switch-label mono">Triggers</span>
+        </label>
         <button
           class="btn-rec"
           type="button"
@@ -288,13 +317,12 @@ function renderCameraCard(cam) {
         >✕</button>
       </div>
     </div>
-    <div class="detection-strip mono" id="det-strip-${cam.id}">
-      <span class="det-idle" id="det-idle-${cam.id}">Geen actieve detectie</span>
-      <span class="ai-tag hidden" id="ai-${cam.id}"></span>
-      <span class="ai-tag vision-tag hidden" id="vision-${cam.id}"></span>
-    </div>
     <div class="video-wrap" id="wrap-${cam.id}">
       <video id="video-${cam.id}" autoplay muted playsinline></video>
+      <div class="detection-overlay mono" id="det-strip-${cam.id}">
+        <span class="ai-tag hidden" id="ai-${cam.id}"></span>
+        <span class="ai-tag vision-tag hidden" id="vision-${cam.id}"></span>
+      </div>
       <div class="video-controls-bar">
         <button class="vc-btn" type="button" id="mute-${cam.id}" title="Geluid aan/uit">Geluid uit</button>
         <div class="vc-right">
@@ -304,29 +332,93 @@ function renderCameraCard(cam) {
       </div>
       <div class="video-status mono" id="vstatus-${cam.id}">Verbinden…</div>
     </div>
-    <div class="meter-bar">
-      <div class="meter-info mono">
-        <span>Audio: <strong id="rms-${cam.id}">-90.0</strong> dBFS</span>
-        <span>${threshTitle}: <strong id="thresh-label-${cam.id}">${activeThresh.toFixed(1)}</strong> dBFS</span>
-      </div>
-      <div class="meter-track">
-        <div class="meter-fill" id="fill-${cam.id}"></div>
-        ${noiseFloorMarker}
-        <div class="meter-threshold" id="thresh-line-${cam.id}" style="left: ${threshPct}%"></div>
+    <div class="card-footer-bar">
+      <button type="button" class="btn-tools-toggle mono${triggersOn ? "" : " is-paused"}" id="tools-toggle-${cam.id}" aria-expanded="false">
+        Triggers voor opname ▾
+      </button>
+      <div class="footer-right-actions">
+        <button type="button" class="btn-clips-toggle mono" id="clips-toggle-${cam.id}" aria-expanded="false">0 opnames ▾</button>
+        <a href="${settingsUrl}" class="btn-icon-settings" title="Trigger-instellingen openen" aria-label="Trigger-instellingen voor ${cam.name}">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="3"/>
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
+          </svg>
+        </a>
       </div>
     </div>
-    ${renderTriggerSummary(cam, trig)}
+    <div class="tools-drawer hidden" id="tools-drawer-${cam.id}">
+      <div class="triggers-paused-note${triggersOn ? " hidden" : ""}" id="triggers-paused-note-${cam.id}">
+        <span>Triggers staan uit voor deze camera.</span>
+        <a href="${settingsUrl}" class="mini-clips-link">Trigger-instellingen →</a>
+      </div>
+      <div class="trigger-summary-items mono${triggersOn ? "" : " hidden"}" id="trigger-chips-${cam.id}">
+        <span class="summary-chip" id="audio-summary-${cam.id}">${formatAudioSummary(trig)}</span>
+        <span class="summary-chip">${formatVisionSummary(cam.vision)}</span>
+      </div>
+      <div class="meter-bar${audioActive ? "" : " hidden"}" id="meter-bar-${cam.id}">
+        <div class="meter-info mono">
+          <span>Audio: <strong id="rms-${cam.id}">-90.0</strong> dBFS</span>
+          <span>${threshTitle}: <strong id="thresh-label-${cam.id}">${activeThresh.toFixed(1)}</strong> dBFS</span>
+        </div>
+        <div class="meter-track">
+          <div class="meter-fill" id="fill-${cam.id}"></div>
+          ${noiseFloorMarker}
+          <div class="meter-threshold" id="thresh-line-${cam.id}" style="left: ${threshPct}%"></div>
+        </div>
+      </div>
+      <div class="threshold-drawer${canAdjustThreshold ? "" : " hidden"}" id="thresh-drawer-${cam.id}">
+        <label class="threshold-label" for="thresh-range-${cam.id}">${sliderLabel}</label>
+        <input
+          id="thresh-range-${cam.id}"
+          class="threshold-range"
+          type="range"
+          min="-80"
+          max="-5"
+          step="1"
+          value="${trig.threshold_dbfs}"
+        />
+        <span class="mono threshold-status" id="thresh-save-${cam.id}">${trig.threshold_dbfs} dBFS</span>
+      </div>
+    </div>
+    <div class="clips-drawer hidden" id="clips-drawer-${cam.id}">
+      <div class="clips-drawer-body mono" id="clips-body-${cam.id}">Laden…</div>
+    </div>
   `;
 
   cameraGrid.appendChild(card);
 
-  const threshToggle = card.querySelector(`#thresh-toggle-${cam.id}`);
-  const threshDrawer = card.querySelector(`#thresh-drawer-${cam.id}`);
-  if (threshToggle && threshDrawer) {
-    threshToggle.addEventListener("click", () => {
-      const open = threshDrawer.classList.toggle("hidden") === false;
-      threshToggle.setAttribute("aria-expanded", String(open));
-      threshToggle.textContent = open ? "Drempel ▴" : "Drempel ▾";
+  const trigSwitch = card.querySelector(`#trig-switch-${cam.id}`);
+  if (trigSwitch) {
+    trigSwitch.addEventListener("change", async () => {
+      const nextEnabled = trigSwitch.checked;
+      const current = cameraStateMap.get(cam.id) || cam;
+      syncCameraTriggerUi({ ...current, triggers_enabled: nextEnabled });
+      trigSwitch.disabled = true;
+      try {
+        const res = await fetch(`/api/cameras/${cam.id}/triggers`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ triggers_enabled: nextEnabled }),
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const updated = await res.json();
+        syncCameraTriggerUi(updated);
+      } catch {
+        trigSwitch.checked = !nextEnabled;
+        syncCameraTriggerUi(current);
+      } finally {
+        trigSwitch.disabled = false;
+      }
+    });
+  }
+
+  const toolsToggle = card.querySelector(`#tools-toggle-${cam.id}`);
+  const toolsDrawer = card.querySelector(`#tools-drawer-${cam.id}`);
+  if (toolsToggle && toolsDrawer) {
+    toolsToggle.addEventListener("click", () => {
+      const open = toolsDrawer.classList.toggle("hidden") === false;
+      toolsToggle.setAttribute("aria-expanded", String(open));
+      toolsToggle.textContent = open ? "Triggers voor opname ▴" : "Triggers voor opname ▾";
     });
   }
 
@@ -559,19 +651,21 @@ function connectAudioWs() {
       uiThrottle.set(msg.camera_id, camUi);
     }
     if (msg.type === "vision") {
-      camUi.visionRecording = Boolean(msg.recording);
-      camUi.visionRemaining = msg.remaining_seconds ?? null;
-      camUi.visionReason = msg.trigger_reason || null;
+      const cam = cameraStateMap.get(msg.camera_id);
+      const visionAllowed = !cam || (cam.triggers_enabled !== false && cam.vision && cam.vision.enabled);
+      camUi.visionRecording = visionAllowed && Boolean(msg.recording);
+      camUi.visionRemaining = visionAllowed ? (msg.remaining_seconds ?? null) : null;
+      camUi.visionReason = visionAllowed ? (msg.trigger_reason || null) : null;
       const visEl = document.getElementById(`vision-${msg.camera_id}`);
       if (visEl) {
         const labels = { person: "Persoon", cat: "Kat", dog: "Hond" };
-        if (msg.label) {
+        if (visionAllowed && msg.label) {
           camUi.visionHoldUntil = nowMs + 2500;
           const pct = Math.round((msg.confidence || 0) * 100);
           const nextText = `Beeld: ${labels[msg.label] || msg.label} (${pct}%)`;
           if (visEl.textContent !== nextText) visEl.textContent = nextText;
           if (visEl.classList.contains("hidden")) visEl.classList.remove("hidden");
-        } else if (nowMs >= camUi.visionHoldUntil && !visEl.classList.contains("hidden")) {
+        } else if ((!visionAllowed || nowMs >= camUi.visionHoldUntil) && !visEl.classList.contains("hidden")) {
           visEl.classList.add("hidden");
         }
         syncDetectionIdle(msg.camera_id);
@@ -603,7 +697,10 @@ function connectAudioWs() {
       fillEl.style.width = `${dbfsToPercent(camUi.smoothedRms)}%`;
     }
     if (aiEl) {
-      if (msg.ai_label) {
+      const cam = cameraStateMap.get(msg.camera_id);
+      const audioAllowed =
+        msg.trigger_enabled !== false && (!cam || cam.triggers_enabled !== false);
+      if (audioAllowed && msg.ai_label) {
         camUi.aiHoldUntil = nowMs + 2000;
         if (nowMs - camUi.lastAiAt >= 800 || aiEl.classList.contains("hidden")) {
           camUi.lastAiAt = nowMs;
@@ -612,7 +709,7 @@ function connectAudioWs() {
           if (aiEl.textContent !== nextText) aiEl.textContent = nextText;
           if (aiEl.classList.contains("hidden")) aiEl.classList.remove("hidden");
         }
-      } else if (nowMs >= camUi.aiHoldUntil && !aiEl.classList.contains("hidden")) {
+      } else if ((!audioAllowed || nowMs >= camUi.aiHoldUntil) && !aiEl.classList.contains("hidden")) {
         aiEl.classList.add("hidden");
       }
       syncDetectionIdle(msg.camera_id);
@@ -648,8 +745,11 @@ function connectAudioWs() {
         const why = formatReasonTag(camUi.visionReason) || "beeld";
         nextText = `recording · ${why}${rem}`;
         nextClass = "state-badge recording";
-      } else if (msg.trigger_enabled === false) {
-        nextText = "trigger uit";
+      } else if (
+        msg.trigger_enabled === false &&
+        (!cam || cam.triggers_enabled === false || !cam.vision || !cam.vision.enabled)
+      ) {
+        nextText = "triggers uit";
         nextClass = "state-badge disabled";
       } else if (msg.state === "recording" && msg.remaining_seconds !== null && msg.remaining_seconds !== undefined) {
         const rem = Math.ceil(msg.remaining_seconds);
@@ -710,10 +810,11 @@ async function loadCameraClipsTable(cameraId, container) {
               : c.trigger_reason === "audio"
                 ? "audio"
                 : "ai";
+      const clipHref = `/recordings?camera_id=${encodeURIComponent(cameraId)}&clip_id=${encodeURIComponent(c.id)}`;
       return `
-        <tr>
-          <td>${timeStr}</td>
-          <td>${c.duration_seconds.toFixed(1)}s</td>
+        <tr class="mini-clip-row" data-href="${clipHref}">
+          <td><a href="${clipHref}" class="mini-clip-link">${timeStr}</a></td>
+          <td>${c.duration_seconds >= 60 ? `${Math.floor(Math.round(c.duration_seconds) / 60)}m ${String(Math.round(c.duration_seconds) % 60).padStart(2, "0")}s` : `${c.duration_seconds.toFixed(1)}s`}</td>
           <td><span class="clip-trigger-pill clip-trigger-${kind}">${reason}</span></td>
         </tr>
       `;
@@ -734,6 +835,12 @@ async function loadCameraClipsTable(cameraId, container) {
       <a href="/recordings?camera_id=${encodeURIComponent(cameraId)}" class="mini-clips-link">Alle opnames bekijken →</a>
     </div>
   `;
+  container.querySelectorAll(".mini-clip-row").forEach((row) => {
+    row.addEventListener("click", (e) => {
+      if (e.target.closest("a")) return;
+      location.href = row.dataset.href;
+    });
+  });
 }
 
 async function loadStorageSummary() {

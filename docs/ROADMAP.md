@@ -18,7 +18,7 @@ Sprint-based action backlog sorted by priority (`P0` critical, `P1` high, `P2` m
 
 ## Sprint 3 — Operations, Storage & Notifications (Backlog)
 
-- [ ] `P1` **RPi5 SSH Key & Unattended `make update-pi`** — Verify SSH key auth (`dcdekker@rpi52`) and document SSD/NVMe mount for `./recordings` and `./data`.
+- [ ] `P1` **RPi5 SSH Key & Unattended `make update-pi`** — Verify SSH key auth (`PI_HOST`) and document SSD/NVMe mount for `./recordings` and `./data`.
 - [ ] `P2` **Webhook / Push Notifications** — Send optional alert (Home Assistant / ntfy / Pushover) when an audio trigger starts or a camera goes offline.
 - [ ] `P2` **Storage Health Telemetry** — Display disk usage (`recordings/` size and free space) in the `/settings` or `/recordings` header.
 - [ ] `P3` **ONVIF Event Integration** — Optional camera motion/person event subscription alongside audio triggers.
@@ -29,7 +29,7 @@ Sprint-based action backlog sorted by priority (`P0` critical, `P1` high, `P2` m
 
 ### Sprint 1 — MVP & Raspberry Pi 5 Foundation (Completed)
 
-- [x] `P0` **Media Relay & Multi-Camera Support** — `go2rtc` RTSP relay supporting Reolink RLC-520A, Foscam X5, Foscam MPS5020, and generic RTSP cameras.
+- [x] `P0` **Media Relay & Multi-Camera Support** — `go2rtc` RTSP relay supporting any standard RTSP/ONVIF IP camera.
 - [x] `P0` **MSE-over-WebSocket Live Player + Safari HLS Fallback** — Low-latency video streaming without browser freeze, plus automatic HLS fallback for iOS Safari.
 - [x] `P0` **Audio Trigger Engine & Smart Extension** — Pure `AudioTriggerDetector` state machine (`30s` start, `15s` extend tail, `120s` max cap, cooldown, live remaining/elapsed counters).
 - [x] `P0` **Pre-Roll Ring Buffer** — `2s` segment buffer in `/dev/shm` (RAM on RPi5) prepended via `ffmpeg -f concat -c copy`.

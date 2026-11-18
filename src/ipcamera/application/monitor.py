@@ -66,6 +66,7 @@ class AudioMonitorService:
         on_status: Callable[[AudioStatusEvent], None] | None = None,
         classifier: AudioClassifier | None = None,
         notifier: Notifier | None = None,
+        manual_chunk_seconds: float = 1800.0,
     ) -> None:
         self._clock = clock
         self._audio_source = audio_source
@@ -74,6 +75,7 @@ class AudioMonitorService:
         self._on_status = on_status
         self._classifier = classifier
         self._notifier = notifier
+        self._manual_chunk_seconds = manual_chunk_seconds
         self._cameras: dict[str, Camera] = {}
         self._detectors: dict[str, AudioTriggerDetector] = {}
         self._folder_names: dict[str, str] = {}
@@ -92,7 +94,12 @@ class AudioMonitorService:
         self._cameras[camera.id] = camera
         if not camera.enabled or camera.id in self._tasks:
             return
-        detector = AudioTriggerDetector(camera.audio_trigger)
+        effective_trigger = (
+            camera.audio_trigger
+            if camera.triggers_enabled
+            else camera.audio_trigger.model_copy(update={"enabled": False})
+        )
+        detector = AudioTriggerDetector(effective_trigger)
         self._detectors[camera.id] = detector
         self._folder_names[camera.id] = safe_camera_folder_name(camera.name, camera.id)
         self._record_streams[camera.id] = (
@@ -106,8 +113,27 @@ class AudioMonitorService:
 
     def update_trigger_config(self, camera_id: str, config: AudioTriggerConfig) -> None:
         """Update trigger parameters live for a monitored camera."""
+        cam = self._cameras.get(camera_id)
+        if cam is not None:
+            self._cameras[camera_id] = cam.model_copy(update={"audio_trigger": config})
         if detector := self._detectors.get(camera_id):
-            detector.update_config(config)
+            effective = (
+                config
+                if (cam is None or cam.triggers_enabled)
+                else config.model_copy(update={"enabled": False})
+            )
+            detector.update_config(effective)
+
+    def update_camera(self, camera: Camera) -> None:
+        """Update cached camera settings (including master triggers_enabled) live."""
+        self._cameras[camera.id] = camera
+        if detector := self._detectors.get(camera.id):
+            effective = (
+                camera.audio_trigger
+                if camera.triggers_enabled
+                else camera.audio_trigger.model_copy(update={"enabled": False})
+            )
+            detector.update_config(effective)
 
     async def stop_camera(self, camera_id: str) -> None:
         """Stop monitoring a single camera cleanly."""
@@ -133,13 +159,19 @@ class AudioMonitorService:
         detector = self._detectors.get(camera.id)
         if detector is None or detector.state != TriggerState.RECORDING:
             stream_name = f"{camera.id}_h264" if camera.transcode_h264 else camera.id
+            chunk_secs = self._manual_chunk_seconds if self._manual_chunk_seconds > 0 else None
             await self._recorder.start(
                 camera.id,
                 now,
                 folder_name=folder,
                 trigger_reason="manual",
                 stream_name=stream_name,
+                segment_seconds=chunk_secs,
+                on_chunk_ready=self._save_chunk,
             )
+
+    async def _save_chunk(self, clip: RecordingClip) -> None:
+        await asyncio.to_thread(self._clip_repo.save, clip)
 
     async def stop_manual_recording(self, camera_id: str) -> RecordingClip | None:
         """Stop an active manual recording and persist the clip."""
@@ -196,7 +228,11 @@ class AudioMonitorService:
         """Process a single PCM chunk through the trigger detector."""
         now = self._clock.now()
         rms_dbfs, peak_dbfs = pcm16_to_dbfs(pcm_chunk)
-        classification = await self._maybe_classify(camera_id, pcm_chunk, rms_dbfs, now, detector)
+        classification = (
+            await self._maybe_classify(camera_id, pcm_chunk, rms_dbfs, now, detector)
+            if detector.config.enabled
+            else None
+        )
 
         effective_rms = rms_dbfs
         trigger_reason = "audio"
@@ -236,32 +272,33 @@ class AudioMonitorService:
 
         if not is_manual:
             if decision.action == TriggerAction.START_RECORDING:
-                self._active_reason[camera_id] = trigger_reason
-                logger.info(
-                    "Audio trigger START for %s (rms=%.1f dBFS, reason=%s)",
-                    camera_id,
-                    rms_dbfs,
-                    trigger_reason,
-                )
-                await self._recorder.start(
+                recording_started = await self._recorder.start(
                     camera_id,
                     now,
                     folder_name=self._folder_names.get(camera_id),
                     trigger_reason=trigger_reason,
                     stream_name=self._record_streams.get(camera_id),
                 )
-                cam = self._cameras.get(camera_id)
-                if self._notifier is not None and (cam is None or cam.notifications_enabled):
-                    asyncio.create_task(
-                        self._notifier.notify(
-                            NotificationEvent(
-                                camera_id=camera_id,
-                                camera_name=cam.name if cam is not None else camera_id,
-                                reason=trigger_reason,
-                                timestamp=now,
+                if recording_started:
+                    self._active_reason[camera_id] = trigger_reason
+                    logger.info(
+                        "Audio trigger START for %s (rms=%.1f dBFS, reason=%s)",
+                        camera_id,
+                        rms_dbfs,
+                        trigger_reason,
+                    )
+                    cam = self._cameras.get(camera_id)
+                    if self._notifier is not None and (cam is None or cam.notifications_enabled):
+                        asyncio.create_task(
+                            self._notifier.notify(
+                                NotificationEvent(
+                                    camera_id=camera_id,
+                                    camera_name=cam.name if cam is not None else camera_id,
+                                    reason=trigger_reason,
+                                    timestamp=now,
+                                )
                             )
                         )
-                    )
             elif decision.action == TriggerAction.STOP_RECORDING:
                 self._active_reason.pop(camera_id, None)
                 logger.info(

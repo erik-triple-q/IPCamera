@@ -1,13 +1,15 @@
 """Tests for VisionMonitorService motion gate, class filtering, and recording."""
 
+import asyncio
 import io
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from PIL import Image
 
 from ipcamera.application.vision_monitor import VisionMonitorService, VisionStatusEvent
-from ipcamera.domain.models import Camera, RecordingClip, VisionConfig
+from ipcamera.domain.models import Camera, NotificationEvent, RecordingClip, VisionConfig
 from ipcamera.domain.vision_classes import BoundingBox, VisionClass, VisionDetection
 
 
@@ -48,6 +50,7 @@ class FakeRecorder:
     def __init__(self) -> None:
         self.started: list[tuple[str, str]] = []
         self.stopped: list[str] = []
+        self.active: set[str] = set()
 
     async def start_buffer(self, camera_id: str, pre_roll_seconds: float) -> None:
         pass
@@ -62,10 +65,17 @@ class FakeRecorder:
         folder_name: str | None = None,
         trigger_reason: str = "audio",
         stream_name: str | None = None,
-    ) -> None:
+        segment_seconds: float | None = None,
+        on_chunk_ready: Callable[[RecordingClip], Awaitable[None]] | None = None,
+    ) -> bool:
+        if camera_id in self.active:
+            return False
+        self.active.add(camera_id)
         self.started.append((camera_id, trigger_reason))
+        return True
 
     async def stop(self, camera_id: str, peak_dbfs: float) -> RecordingClip | None:
+        self.active.discard(camera_id)
         self.stopped.append(camera_id)
         return RecordingClip(
             id="v1",
@@ -76,6 +86,14 @@ class FakeRecorder:
             file_path=Path("recordings/cam1/v1.mp4"),
             trigger_reason="person",
         )
+
+
+class FakeNotifier:
+    def __init__(self) -> None:
+        self.events: list[NotificationEvent] = []
+
+    async def notify(self, event: NotificationEvent) -> None:
+        self.events.append(event)
 
 
 class FakeClipRepo:
@@ -158,3 +176,65 @@ async def test_vision_motion_gate_skips_yolo_on_still_frames_and_triggers_on_mat
     assert detector.calls == 2
     assert recorder.stopped == ["cam1"]
     assert len(clip_repo.saved) == 1
+
+
+async def test_vision_notifies_only_when_recording_actually_starts() -> None:
+    clock = FakeClock(datetime(2026, 11, 17, 3, 0, 0, tzinfo=UTC))
+    detector = FakeVisionDetector(
+        [
+            VisionDetection(
+                label="person",
+                confidence=0.82,
+                category=VisionClass.PERSON,
+                bbox=BoundingBox(0.1, 0.1, 0.5, 0.9),
+            )
+        ]
+    )
+    recorder = FakeRecorder()
+    recorder.active.add("cam1")
+    notifier = FakeNotifier()
+
+    service = VisionMonitorService(
+        clock=clock,
+        snapshot_source=FakeSnapshotSource(),
+        detector=detector,
+        recorder=recorder,
+        clip_repo=FakeClipRepo(),
+        notifier=notifier,
+    )
+    cam = Camera(
+        id="cam1",
+        name="Voordeur",
+        vendor="reolink",
+        model="RLC-520A",
+        rtsp_url="rtsp://example/main",
+        vision=VisionConfig(
+            enabled=True,
+            classes=[VisionClass.PERSON],
+            motion_threshold=0.0,
+            record_on_detect=True,
+            record_duration_seconds=30.0,
+        ),
+    )
+
+    frame = _make_jpeg((40, 40, 40))
+
+    # Recording already active elsewhere: no new recording, no notification
+    await service.process_snapshot(cam, frame)
+    await asyncio.sleep(0)
+    assert recorder.started == []
+    assert notifier.events == []
+
+    # After existing recording ends, next detection starts recording and notifies once
+    recorder.active.clear()
+    await service.process_snapshot(cam, frame)
+    await asyncio.sleep(0)
+    assert recorder.started == [("cam1", "person")]
+    assert len(notifier.events) == 1
+    assert notifier.events[0].reason == "person"
+
+    # Subsequent detection while recording extends without another notification
+    clock.advance(5.0)
+    await service.process_snapshot(cam, frame)
+    await asyncio.sleep(0)
+    assert len(notifier.events) == 1

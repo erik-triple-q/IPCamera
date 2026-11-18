@@ -370,3 +370,42 @@ def test_notification_settings_roundtrip_masks_secrets(tmp_path: Path) -> None:
         assert put_res2.status_code == 200
         assert put_res2.json()["has_ntfy_token"] is True
         assert put_res2.json()["cooldown_seconds"] == 30.0
+
+
+def test_toggle_camera_triggers_endpoint(tmp_path: Path) -> None:
+    with _make_client(tmp_path) as client:
+        res_off = client.patch("/api/cameras/rlc520a/triggers", json={"triggers_enabled": False})
+        assert res_off.status_code == 200
+        assert res_off.json()["triggers_enabled"] is False
+
+        list_res = client.get("/api/cameras")
+        assert list_res.status_code == 200
+        assert list_res.json()[0]["triggers_enabled"] is False
+
+        res_on = client.patch("/api/cameras/rlc520a/triggers", json={"triggers_enabled": True})
+        assert res_on.status_code == 200
+        assert res_on.json()["triggers_enabled"] is True
+
+
+def test_camera_title_persists_in_database(tmp_path: Path) -> None:
+    with _make_client(tmp_path) as client:
+        put_res = client.put(
+            "/api/setup/cameras/rlc520a",
+            json={
+                "name": "Reolink RLC-520A",
+                "title": "Woonkamer",
+                "vendor": "reolink",
+                "model": "RLC-520A",
+                "enabled": True,
+                "host": "192.168.1.10",
+                "port": 554,
+                "path": "/h264Preview_01_main",
+                "username": "admin",
+            },
+        )
+        assert put_res.status_code == 200
+        assert put_res.json()["title"] == "Woonkamer"
+
+        cams_res = client.get("/api/cameras")
+        assert cams_res.status_code == 200
+        assert cams_res.json()[0]["title"] == "Woonkamer"

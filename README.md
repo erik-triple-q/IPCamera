@@ -1,45 +1,83 @@
 # IPCamera
 
-Web viewer and audio-triggered recorder for IP cameras (**Reolink RLC-520A**, **Foscam X5**, and any RTSP/ONVIF camera), built for local macOS development and **Raspberry Pi 5 (ARM64)** deployment.
+Self-hosted web viewer and smart recorder for **any RTSP/ONVIF IP camera**, built for local macOS/Linux development and **Docker / Raspberry Pi 5 (ARM64)** deployment.
 
 ## Features
-- **Low-latency WebRTC live view** via `go2rtc` (single RTSP connection per camera).
-- **Custom audio-level trigger** (dBFS threshold, minimum sound duration, configurable recording duration e.g. 30s, cooldown, and extend-on-retrigger).
-- **Zero-transcode MP4 recording** (`ffmpeg -c:v copy -c:a aac`) for minimal CPU usage on Raspberry Pi 5.
-- **Live dashboard** with real-time dBFS meter, runtime trigger configuration, and clip playback.
+- **Low-latency Live View**: MSE-over-WebSocket with automatic Safari HLS fallback via `go2rtc` (single RTSP connection per camera, optional H.265 → H.264 browser transcode).
+- **Audio & AI Sound Triggers**: Configurable dBFS volume threshold and/or local **YAMNet ONNX** audio classification (`speech`, `cat`, `dog`, `doorbell`, `alarm`, `impact`).
+- **Local Vision Object Detection**: Motion-gated **YOLO11n ONNX** detection (`person`, `cat`, `dog`) using lightweight substream snapshots.
+- **Pre-Roll & Zero-Transcode MP4 Recording**: Rolling pre-roll segment buffer prepended to `ffmpeg -c:v copy -c:a aac` clips, plus manual `Rec`/`Stop` and automatic retention pruning.
+- **Master Trigger Toggle**: Pause/resume all automatic triggers per camera from the Live header while keeping live video and manual recording available.
+- **Notifications**: Alerts with optional snapshot via **Telegram**, **ntfy**, **SMTP Email**, and **Webhooks** (sent only when a new recording actually starts).
+- **Web Management UI**:
+  - **Live**: clean camera grid with per-camera trigger toggle, collapsible trigger/audio tools, and quick clip links.
+  - **Recordings**: collapsible per-camera clip list with full-viewport player, download, and optimistic delete.
+  - **Settings**: 2-column master-detail configuration for cameras (including custom location `title`), RTSP connection testing, audio/vision triggers, and notification channels.
 
-## Local Development (macOS)
+## Quick Start (Local Development)
 
-1. Copy the example config files and fill in your camera IP and credentials:
+### Prerequisites
+- Python **3.14+** and [`uv`](https://docs.astral.sh/uv/)
+- `ffmpeg` and `go2rtc` installed on `PATH` (e.g. `brew install ffmpeg go2rtc` on macOS)
+
+### Setup
+1. Copy the example configuration files:
    ```bash
    cp .env.example .env
    cp cameras.example.yaml cameras.yaml
    ```
-2. Install Python dependencies (`uv`, Python 3.14+):
+2. Edit `.env` to set your login credentials (`IPCAM_AUTH_USERNAME`, `IPCAM_AUTH_PASSWORD`) and optional camera environment variables.
+   > **Note:** `.env`, `cameras.yaml`, `go2rtc.yaml`, `data/`, and `recordings/` are in `.gitignore` so your local credentials and footage are never committed.
+3. Install Python dependencies:
    ```bash
    make install
    ```
-3. Install `go2rtc` (e.g. `brew install go2rtc` or download the macOS binary) and start it:
+4. *(Optional)* Download the local ONNX AI models into `models/`:
    ```bash
-   go2rtc -config go2rtc.yaml
+   make install-yamnet   # ~15 MB audio classifier
+   make install-yolo     # ~10 MB vision detector
    ```
-4. Start the web app:
+5. Start `go2rtc` and the web app:
    ```bash
    make run
    ```
-   Open `http://localhost:8000` in your browser.
+   Open `http://localhost:7000` (or the `IPCAM_PORT` configured in `.env`). You can add, test, and configure any RTSP camera directly from the **Instellingen** (`/settings`) page.
 
-5. Run linter, type checker, and test suite:
+6. Run linter, type checker, and test suite:
    ```bash
    make check
    ```
 
-## Raspberry Pi 5 Deployment (Docker / ARM64)
+## Connecting Any IP Camera (RTSP Examples)
 
-1. Ensure `.env` and `cameras.yaml` are configured on the Pi (point `IPCAM_RECORDINGS_DIR` or the `./recordings` volume to an SSD/NVMe if desired).
-2. Build and start:
+Every IP camera with an RTSP stream works with IPCamera. You can configure cameras either in `/settings` (stored in SQLite) or declaratively in `cameras.yaml`:
+
+| Camera / Brand | Typical Main Stream Path | Typical Substream Path |
+|---|---|---|
+| Generic ONVIF / RTSP | `/stream1` | `/stream2` |
+| Hikvision | `/Streaming/Channels/101` | `/Streaming/Channels/102` |
+| Dahua / Amcrest | `/cam/realmonitor?channel=1&subtype=0` | `/cam/realmonitor?channel=1&subtype=1` |
+| Reolink | `/h264Preview_01_main` | `/h264Preview_01_sub` |
+| TP-Link Tapo | `/stream1` | `/stream2` |
+| Foscam | `/videoMain` | `/videoSub` |
+| UniFi Protect (RTSPS/RTSP) | `/s0` | `/s2` |
+
+> **Tip:** Use the **Test connectie** button in `/settings` to verify credentials, detect H.265/HEVC streams automatically, and enable browser transcoding if needed.
+
+## Docker / Raspberry Pi 5 Deployment
+
+1. Copy `.env.example` to `.env` (and optionally `cameras.example.yaml` to `cameras.yaml`) on the target host.
+2. Build and start the container:
    ```bash
-   docker compose -f deploy/docker-compose.yml up -d --build
+   make deploy
+   ```
+   Or deploy from your workstation over SSH:
+   ```bash
+   PI_HOST=user@your-pi-host make deploy-pi
+   ```
+3. *(Optional)* Expose over HTTPS on your Tailnet using Tailscale Serve:
+   ```bash
+   make tailscale
    ```
 
 ## Roadmap

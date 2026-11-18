@@ -37,8 +37,9 @@ class AppSettings(BaseSettings):
     go2rtc_config_file: Path = Path("go2rtc.yaml")
     retention_days: int = Field(default=14, ge=0)
     max_recordings_gb: float = Field(default=20.0, ge=0.0)
+    manual_chunk_minutes: int = Field(default=30, ge=0)
     auth_enabled: bool = True
-    auth_username: str = "dcdekker"
+    auth_username: str = "admin"
     auth_password: str = "ipcamera"
     auth_secret: str = ""
 

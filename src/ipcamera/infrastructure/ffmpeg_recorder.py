@@ -6,8 +6,9 @@ import logging
 import math
 import shutil
 import uuid
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from ipcamera.application.ports import Clock
@@ -31,10 +32,17 @@ class _ActiveRecording:
     clip_id: str
     started_at: datetime
     trigger_reason: str
+    cam_dir: Path
     main_path: Path
     final_path: Path
     preroll_files: list[Path]
     process: asyncio.subprocess.Process
+    segment_seconds: float | None = None
+    segment_prefix: str = ""
+    next_segment_idx: int = 0
+    next_chunk_start: datetime | None = None
+    on_chunk_ready: Callable[[RecordingClip], Awaitable[None]] | None = None
+    watcher_task: asyncio.Task[None] | None = None
 
 
 class FfmpegClipRecorder:
@@ -123,10 +131,12 @@ class FfmpegClipRecorder:
         folder_name: str | None = None,
         trigger_reason: str = "audio",
         stream_name: str | None = None,
-    ) -> None:
-        """Snapshot pre-roll segments and start recording the main MP4 clip."""
+        segment_seconds: float | None = None,
+        on_chunk_ready: Callable[[RecordingClip], Awaitable[None]] | None = None,
+    ) -> bool:
+        """Snapshot pre-roll segments and start recording the main MP4 clip(s)."""
         if camera_id in self._active:
-            return
+            return False
 
         cam_dir = self._recordings_dir / (folder_name or camera_id)
         cam_dir.mkdir(parents=True, exist_ok=True)
@@ -136,37 +146,83 @@ class FfmpegClipRecorder:
         preroll_files = self._snapshot_preroll(camera_id, clip_id)
         rtsp_url = f"rtsp://{self._rtsp_host}:{self._rtsp_port}/{stream_name or camera_id}"
 
+        segmented = segment_seconds is not None and segment_seconds > 0
+        segment_prefix = f".{clip_id}_part_"
+        if segmented:
+            assert segment_seconds is not None
+            ffmpeg_args = [
+                "ffmpeg",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-rtsp_transport",
+                "tcp",
+                "-i",
+                rtsp_url,
+                "-c:v",
+                "copy",
+                "-c:a",
+                "aac",
+                "-f",
+                "segment",
+                "-segment_time",
+                str(max(1, int(segment_seconds))),
+                "-reset_timestamps",
+                "1",
+                "-segment_format",
+                "mp4",
+                "-segment_format_options",
+                "movflags=+faststart",
+                str(cam_dir / f"{segment_prefix}%04d.mp4"),
+            ]
+        else:
+            ffmpeg_args = [
+                "ffmpeg",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-rtsp_transport",
+                "tcp",
+                "-i",
+                rtsp_url,
+                "-c:v",
+                "copy",
+                "-c:a",
+                "aac",
+                "-movflags",
+                "+frag_keyframe+empty_moov",
+                "-f",
+                "mp4",
+                str(main_path),
+            ]
+
         proc = await asyncio.create_subprocess_exec(
-            "ffmpeg",
-            "-hide_banner",
-            "-loglevel",
-            "error",
-            "-rtsp_transport",
-            "tcp",
-            "-i",
-            rtsp_url,
-            "-c:v",
-            "copy",
-            "-c:a",
-            "aac",
-            "-movflags",
-            "+frag_keyframe+empty_moov",
-            "-f",
-            "mp4",
-            str(main_path),
+            *ffmpeg_args,
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.DEVNULL,
             stderr=asyncio.subprocess.PIPE,
         )
-        self._active[camera_id] = _ActiveRecording(
+        active = _ActiveRecording(
             clip_id=clip_id,
             started_at=started_at,
             trigger_reason=trigger_reason,
+            cam_dir=cam_dir,
             main_path=main_path,
             final_path=final_path,
             preroll_files=preroll_files,
             process=proc,
+            segment_seconds=segment_seconds if segmented else None,
+            segment_prefix=segment_prefix if segmented else "",
+            next_chunk_start=started_at,
+            on_chunk_ready=on_chunk_ready,
         )
+        if segmented:
+            active.watcher_task = asyncio.create_task(
+                self._watch_segments(camera_id, active),
+                name=f"segment-watcher-{camera_id}",
+            )
+        self._active[camera_id] = active
+        return True
 
     async def stop(self, camera_id: str, peak_dbfs: float) -> RecordingClip | None:
         """Finalize the active recording, prepend pre-roll if available, and return metadata."""
@@ -174,7 +230,19 @@ class FfmpegClipRecorder:
         if active is None:
             return None
 
+        if active.watcher_task is not None:
+            active.watcher_task.cancel()
+            await asyncio.gather(active.watcher_task, return_exceptions=True)
+
         await self._stop_process(active.process, camera_id)
+
+        if active.segment_seconds is not None:
+            return await self._flush_completed_segments(
+                camera_id,
+                active,
+                include_last=True,
+                peak_dbfs=peak_dbfs,
+            )
 
         if not active.main_path.exists() or active.main_path.stat().st_size == 0:
             logger.warning("Empty recording discarded for %s", camera_id)
@@ -223,13 +291,125 @@ class FfmpegClipRecorder:
             copied.append(dst)
         return copied
 
+    async def _watch_segments(self, camera_id: str, active: _ActiveRecording) -> None:
+        while True:
+            await asyncio.sleep(2.0)
+            try:
+                await self._flush_completed_segments(
+                    camera_id,
+                    active,
+                    include_last=False,
+                    peak_dbfs=-90.0,
+                )
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.exception("Segment watcher error for camera %s", camera_id)
+
+    async def _flush_completed_segments(
+        self,
+        camera_id: str,
+        active: _ActiveRecording,
+        *,
+        include_last: bool,
+        peak_dbfs: float,
+    ) -> RecordingClip | None:
+        part_files = sorted(active.cam_dir.glob(f"{active.segment_prefix}*.mp4"))
+        ready = part_files if include_last else part_files[:-1]
+        last_clip: RecordingClip | None = None
+
+        for idx, part_path in enumerate(ready):
+            if not part_path.exists() or part_path.stat().st_size == 0:
+                part_path.unlink(missing_ok=True)
+                continue
+
+            chunk_start = active.next_chunk_start or active.started_at
+            duration = await self._probe_duration(part_path)
+            if duration <= 0.0:
+                fallback = active.segment_seconds or 0.0
+                elapsed = max(0.0, (self._clock.now() - chunk_start).total_seconds())
+                duration = min(fallback, elapsed) if fallback > 0 else elapsed
+            active.next_chunk_start = chunk_start + timedelta(seconds=duration)
+
+            chunk_id = (
+                f"{chunk_start.strftime('%Y%m%d_%H%M%S')}_{active.trigger_reason}_"
+                f"{uuid.uuid4().hex[:8]}"
+            )
+            final_path = active.cam_dir / f"{chunk_id}.mp4"
+            if active.next_segment_idx == 0 and active.preroll_files:
+                await self._concat_preroll(active.preroll_files, part_path, final_path, chunk_id)
+                active.preroll_files = []
+            else:
+                part_path.replace(final_path)
+            active.next_segment_idx += 1
+
+            if not final_path.exists() or final_path.stat().st_size == 0:
+                continue
+
+            clip = RecordingClip(
+                id=chunk_id,
+                camera_id=camera_id,
+                started_at=chunk_start,
+                duration_seconds=round(duration, 2),
+                peak_dbfs=peak_dbfs,
+                file_path=final_path,
+                trigger_reason=active.trigger_reason,
+            )
+            is_final_item = include_last and idx == len(ready) - 1
+            if not is_final_item and active.on_chunk_ready is not None:
+                await active.on_chunk_ready(clip)
+            last_clip = clip
+
+        if include_last:
+            self._cleanup_preroll_snapshot(active.preroll_files)
+            active.preroll_files = []
+        return last_clip
+
+    @staticmethod
+    async def _probe_duration(path: Path) -> float:
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                "ffprobe",
+                "-v",
+                "error",
+                "-show_entries",
+                "format=duration",
+                "-of",
+                "default=noprint_wrappers=1:nokey=1",
+                str(path),
+                stdin=asyncio.subprocess.DEVNULL,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.DEVNULL,
+            )
+            stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=5.0)
+            if proc.returncode == 0:
+                val = float(stdout.decode().strip())
+                if math.isfinite(val) and val > 0.0:
+                    return val
+        except (OSError, ValueError, TimeoutError):
+            pass
+        return 0.0
+
     async def _assemble_clip(self, active: _ActiveRecording) -> None:
         if not active.preroll_files:
             active.main_path.replace(active.final_path)
             return
+        await self._concat_preroll(
+            active.preroll_files,
+            active.main_path,
+            active.final_path,
+            active.clip_id,
+        )
 
-        concat_list = active.preroll_files[0].parent / "concat.txt"
-        lines = [f"file '{p.resolve()}'" for p in [*active.preroll_files, active.main_path]]
+    async def _concat_preroll(
+        self,
+        preroll_files: list[Path],
+        main_path: Path,
+        final_path: Path,
+        clip_id: str,
+    ) -> None:
+        concat_list = preroll_files[0].parent / "concat.txt"
+        lines = [f"file '{p.resolve()}'" for p in [*preroll_files, main_path]]
         concat_list.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
         proc = await asyncio.create_subprocess_exec(
@@ -247,24 +427,42 @@ class FfmpegClipRecorder:
             "copy",
             "-movflags",
             "+faststart",
-            str(active.final_path),
+            str(final_path),
             stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.DEVNULL,
             stderr=asyncio.subprocess.PIPE,
         )
         _, stderr = await proc.communicate()
-        self._cleanup_preroll_snapshot(active.preroll_files)
+        await asyncio.to_thread(
+            self._finalize_concat_files,
+            preroll_files,
+            main_path,
+            final_path,
+            clip_id,
+            proc.returncode == 0,
+            stderr.decode(errors="replace").strip(),
+        )
 
-        if proc.returncode != 0 or not active.final_path.exists():
+    def _finalize_concat_files(
+        self,
+        preroll_files: list[Path],
+        main_path: Path,
+        final_path: Path,
+        clip_id: str,
+        ok: bool,
+        stderr_text: str,
+    ) -> None:
+        self._cleanup_preroll_snapshot(preroll_files)
+        if not ok or not final_path.exists():
             logger.warning(
                 "Pre-roll concat failed for %s (%s); keeping main clip",
-                active.clip_id,
-                stderr.decode(errors="replace").strip(),
+                clip_id,
+                stderr_text,
             )
-            active.final_path.unlink(missing_ok=True)
-            active.main_path.replace(active.final_path)
+            final_path.unlink(missing_ok=True)
+            main_path.replace(final_path)
         else:
-            active.main_path.unlink(missing_ok=True)
+            main_path.unlink(missing_ok=True)
 
     @staticmethod
     def _cleanup_preroll_snapshot(preroll_files: list[Path]) -> None:

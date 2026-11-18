@@ -1,13 +1,20 @@
 """Unit tests for AudioMonitorService with fake ports."""
 
+import asyncio
 import struct
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from ipcamera.application.monitor import AudioMonitorService, AudioStatusEvent
 from ipcamera.domain.audio_classes import AudioClassGroup, AudioClassification
-from ipcamera.domain.models import AudioTriggerConfig, Camera, RecordingClip, TriggerMode
+from ipcamera.domain.models import (
+    AudioTriggerConfig,
+    Camera,
+    NotificationEvent,
+    RecordingClip,
+    TriggerMode,
+)
 from ipcamera.domain.trigger import AudioTriggerDetector, TriggerState
 
 
@@ -32,6 +39,8 @@ class FakeRecorder:
     def __init__(self) -> None:
         self.started: list[str] = []
         self.stopped: list[str] = []
+        self.active: set[str] = set()
+        self.start_kwargs: list[dict[str, object]] = []
 
     async def start_buffer(self, camera_id: str, pre_roll_seconds: float) -> None:
         return None
@@ -46,10 +55,23 @@ class FakeRecorder:
         folder_name: str | None = None,
         trigger_reason: str = "audio",
         stream_name: str | None = None,
-    ) -> None:
+        segment_seconds: float | None = None,
+        on_chunk_ready: Callable[[RecordingClip], Awaitable[None]] | None = None,
+    ) -> bool:
+        if camera_id in self.active:
+            return False
+        self.active.add(camera_id)
         self.started.append(camera_id)
+        self.start_kwargs.append(
+            {
+                "segment_seconds": segment_seconds,
+                "on_chunk_ready": on_chunk_ready,
+            }
+        )
+        return True
 
     async def stop(self, camera_id: str, peak_dbfs: float) -> RecordingClip | None:
+        self.active.discard(camera_id)
         self.stopped.append(camera_id)
         return RecordingClip(
             id="clip-1",
@@ -59,6 +81,14 @@ class FakeRecorder:
             peak_dbfs=peak_dbfs,
             file_path=Path("recordings/rlc520a/clip-1.mp4"),
         )
+
+
+class FakeNotifier:
+    def __init__(self) -> None:
+        self.events: list[NotificationEvent] = []
+
+    async def notify(self, event: NotificationEvent) -> None:
+        self.events.append(event)
 
 
 class FakeClipRepo:
@@ -209,3 +239,128 @@ async def test_ai_or_volume_fallback_triggers_on_loud_unrecognized_sound() -> No
     clock.advance(1.0)
     await service.process_pcm_chunk("rlc520a", loud_pcm, detector)
     assert recorder.started == ["rlc520a"]
+
+
+async def test_audio_notifies_only_when_recording_actually_starts() -> None:
+    clock = FakeClock(datetime(2026, 11, 16, 18, 0, 0, tzinfo=UTC))
+    recorder = FakeRecorder()
+    recorder.active.add("rlc520a")
+    notifier = FakeNotifier()
+
+    service = AudioMonitorService(
+        clock=clock,
+        audio_source=FakeAudioSource(),
+        recorder=recorder,
+        clip_repo=FakeClipRepo(),
+        notifier=notifier,
+    )
+    detector = AudioTriggerDetector(
+        AudioTriggerConfig(
+            threshold_dbfs=-35.0,
+            min_duration_seconds=0.0,
+            record_duration_seconds=30.0,
+            cooldown_seconds=0.0,
+        )
+    )
+    loud_pcm = struct.pack("<4h", 10000, -10000, 10000, -10000)
+
+    # Recording already active elsewhere: no new recording, no notification
+    await service.process_pcm_chunk("rlc520a", loud_pcm, detector)
+    await asyncio.sleep(0)
+    assert recorder.started == []
+    assert notifier.events == []
+
+    # After recording stops and detector resets, a real start triggers notification
+    recorder.active.clear()
+    clock.advance(31.0)
+    await service.process_pcm_chunk("rlc520a", struct.pack("<4h", 0, 0, 0, 0), detector)
+    clock.advance(1.0)
+    await service.process_pcm_chunk("rlc520a", loud_pcm, detector)
+    await asyncio.sleep(0)
+    assert recorder.started == ["rlc520a"]
+    assert len(notifier.events) == 1
+
+
+async def test_disabled_master_triggers_skips_ai_classifier_and_emits_disabled() -> None:
+    clock = FakeClock(datetime(2026, 11, 16, 18, 0, 0, tzinfo=UTC))
+    recorder = FakeRecorder()
+    classifier_calls = 0
+
+    class CountingClassifier:
+        def classify_pcm16(self, pcm_bytes: bytes) -> AudioClassification | None:
+            nonlocal classifier_calls
+            classifier_calls += 1
+            return AudioClassification(
+                label="Speech", confidence=0.9, category=AudioClassGroup.SPEECH
+            )
+
+    events: list[AudioStatusEvent] = []
+    service = AudioMonitorService(
+        clock=clock,
+        audio_source=FakeAudioSource(),
+        recorder=recorder,
+        clip_repo=FakeClipRepo(),
+        on_status=events.append,
+        classifier=CountingClassifier(),
+    )
+    cam = Camera(
+        id="rlc520a",
+        name="Voordeur",
+        vendor="reolink",
+        model="RLC-520A",
+        rtsp_url="rtsp://example/main",
+        triggers_enabled=False,
+        audio_trigger=AudioTriggerConfig(
+            mode=TriggerMode.AI,
+            ai_noise_floor_dbfs=-60.0,
+            min_duration_seconds=0.0,
+            record_duration_seconds=30.0,
+        ),
+    )
+    service._cameras[cam.id] = cam
+    detector = AudioTriggerDetector(cam.audio_trigger.model_copy(update={"enabled": False}))
+    loud_pcm = struct.pack("<4h", 10000, -10000, 10000, -10000)
+
+    await service.process_pcm_chunk("rlc520a", loud_pcm, detector)
+    assert classifier_calls == 0
+    assert recorder.started == []
+    assert events[-1].trigger_enabled is False
+    assert events[-1].ai_label is None
+
+
+async def test_manual_recording_enables_chunking_and_persists_completed_chunks() -> None:
+    clock = FakeClock(datetime(2026, 11, 18, 20, 0, 0, tzinfo=UTC))
+    recorder = FakeRecorder()
+    clip_repo = FakeClipRepo()
+    service = AudioMonitorService(
+        clock=clock,
+        audio_source=FakeAudioSource(),
+        recorder=recorder,
+        clip_repo=clip_repo,
+        manual_chunk_seconds=1800.0,
+    )
+    cam = Camera(
+        id="cam1",
+        name="Voordeur",
+        vendor="generic",
+        model="RTSP",
+        rtsp_url="rtsp://example/main",
+    )
+
+    await service.start_manual_recording(cam)
+    assert recorder.started == ["cam1"]
+    assert recorder.start_kwargs[0]["segment_seconds"] == 1800.0
+
+    cb = recorder.start_kwargs[0]["on_chunk_ready"]
+    assert callable(cb)
+    chunk_clip = RecordingClip(
+        id="chunk-0",
+        camera_id="cam1",
+        started_at=clock.now(),
+        duration_seconds=1800.0,
+        peak_dbfs=-90.0,
+        file_path=Path("recordings/cam1/chunk-0.mp4"),
+        trigger_reason="manual",
+    )
+    await cb(chunk_clip)
+    assert clip_repo.saved == [chunk_clip]

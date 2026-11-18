@@ -1,6 +1,6 @@
 """Application layer ports (narrow Protocol interfaces)."""
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import datetime
 from typing import Protocol
 
@@ -75,8 +75,10 @@ class ClipRecorder(Protocol):
         folder_name: str | None = None,
         trigger_reason: str = "audio",
         stream_name: str | None = None,
-    ) -> None:
-        """Start recording a clip for the given camera."""
+        segment_seconds: float | None = None,
+        on_chunk_ready: Callable[[RecordingClip], Awaitable[None]] | None = None,
+    ) -> bool:
+        """Start recording a clip for the given camera. Return True if started."""
         ...
 
     async def stop(self, camera_id: str, peak_dbfs: float) -> RecordingClip | None:

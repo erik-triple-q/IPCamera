@@ -1,7 +1,7 @@
 .PHONY: help install install-yamnet install-yolo test lint format check run deploy deploy-down deploy-logs sync-pi update-pi deploy-pi clean tailscale tailscale-off tailscale-status
 
 COMPOSE_FILE := deploy/docker-compose.yml
-PI_HOST ?= dcdekker@rpi52
+PI_HOST ?= pi@raspberrypi.local
 PI_DIR ?= ~/IPCamera
 PORT := $(shell awk -F= '/^IPCAM_PORT=/{print $$2}' .env 2>/dev/null)
 ifeq ($(PORT),)

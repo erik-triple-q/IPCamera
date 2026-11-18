@@ -1,17 +1,21 @@
 const clipsList = document.getElementById("clips-list");
 const clipsSummary = document.getElementById("clips-summary");
 const cameraFilter = document.getElementById("camera-filter");
-const groupBySelect = document.getElementById("group-by");
 const refreshClipsBtn = document.getElementById("refresh-clips");
+const toggleAllBtn = document.getElementById("toggle-all-groups");
 const clipEmpty = document.getElementById("clip-empty");
 const clipPlayerWrap = document.getElementById("clip-player-wrap");
 const clipPlayer = document.getElementById("clip-player");
+const clipPlayerTitle = document.getElementById("clip-player-title");
 const clipPlayerMeta = document.getElementById("clip-player-meta");
+const downloadActiveBtn = document.getElementById("download-active-clip");
 const deleteActiveBtn = document.getElementById("delete-active-clip");
 
 let activeClipId = null;
 let loadedClips = [];
+let hasInitializedSelection = false;
 const cameraNames = new Map();
+const expandedCameras = new Set();
 
 function dayKey(isoString) {
   const d = new Date(isoString);
@@ -36,14 +40,71 @@ function formatDayHeading(isoString) {
   });
 }
 
+function formatDuration(seconds) {
+  const total = Math.max(0, Number(seconds || 0));
+  if (total < 60) return `${total.toFixed(1)}s`;
+  const rounded = Math.round(total);
+  const h = Math.floor(rounded / 3600);
+  const m = Math.floor((rounded % 3600) / 60);
+  const s = rounded % 60;
+  if (h > 0) return `${h}u ${String(m).padStart(2, "0")}m`;
+  return `${m}m ${String(s).padStart(2, "0")}s`;
+}
+
+function formatShortTimestamp(isoString) {
+  const d = new Date(isoString);
+  const now = new Date();
+  const time = d.toLocaleTimeString("nl-NL", { hour: "2-digit", minute: "2-digit" });
+  if (dayKey(isoString) === dayKey(now.toISOString())) {
+    return time;
+  }
+  const date = d.toLocaleDateString("nl-NL", { day: "2-digit", month: "2-digit" });
+  return `${date} ${time}`;
+}
+
+function sortClipsNewestFirst(clips) {
+  return [...clips].sort(
+    (a, b) => new Date(b.started_at).getTime() - new Date(a.started_at).getTime(),
+  );
+}
+
+function groupClipsByCamera(clips) {
+  const sorted = sortClipsNewestFirst(clips);
+  const groups = new Map();
+
+  for (const clip of sorted) {
+    if (!groups.has(clip.camera_id)) {
+      groups.set(clip.camera_id, {
+        cameraId: clip.camera_id,
+        label: cameraNames.get(clip.camera_id) || clip.camera_id,
+        items: [],
+      });
+    }
+    groups.get(clip.camera_id).items.push(clip);
+  }
+  return Array.from(groups.values());
+}
+
+function updateToggleAllButton(groups) {
+  if (!toggleAllBtn) return;
+  if (groups.length <= 1) {
+    toggleAllBtn.classList.add("hidden");
+    return;
+  }
+  toggleAllBtn.classList.remove("hidden");
+  const allExpanded = groups.every((g) => expandedCameras.has(g.cameraId));
+  toggleAllBtn.textContent = allExpanded ? "Alles inklappen" : "Alles uitklappen";
+}
+
 async function loadCameraFilter() {
   const res = await fetch("/api/setup/cameras");
   const cameras = await res.json();
   for (const cam of cameras) {
-    cameraNames.set(cam.id, cam.name);
+    const label = cam.title || cam.name;
+    cameraNames.set(cam.id, label);
     const opt = document.createElement("option");
     opt.value = cam.id;
-    opt.textContent = cam.name;
+    opt.textContent = label;
     cameraFilter.appendChild(opt);
   }
   const initialCam = new URLSearchParams(location.search).get("camera_id");
@@ -52,19 +113,96 @@ async function loadCameraFilter() {
   }
 }
 
+function clearPlayer() {
+  activeClipId = null;
+  clipPlayer.pause();
+  clipPlayer.removeAttribute("src");
+  clipPlayer.load();
+  clipPlayerWrap.classList.add("hidden");
+  clipEmpty.classList.remove("hidden");
+}
+
+function selectClip(clip, { autoplay = true } = {}) {
+  if (!clip) {
+    clearPlayer();
+    return;
+  }
+  activeClipId = clip.id;
+  expandedCameras.add(clip.camera_id);
+
+  document.querySelectorAll(".clip-item").forEach((el) => {
+    el.classList.toggle("active", el.dataset.clipId === clip.id);
+  });
+
+  clipEmpty.classList.add("hidden");
+  clipPlayerWrap.classList.remove("hidden");
+
+  if (clipPlayer.getAttribute("src") !== clip.video_url) {
+    clipPlayer.src = clip.video_url;
+  }
+  if (autoplay) {
+    clipPlayer.play().catch(() => {});
+  } else {
+    clipPlayer.pause();
+  }
+
+  const camLabel = cameraNames.get(clip.camera_id) || clip.camera_id;
+  const localTime = new Date(clip.started_at).toLocaleString("nl-NL", {
+    weekday: "short",
+    day: "2-digit",
+    month: "2-digit",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+  });
+  const triggerInfo = formatTriggerReason(clip.trigger_reason);
+
+  clipPlayerTitle.innerHTML = `
+    <span class="player-cam-name">${camLabel}</span>
+    <span class="clip-trigger-pill clip-trigger-${triggerInfo.kind} mono">${triggerInfo.label}</span>
+  `;
+
+  if (downloadActiveBtn) {
+    downloadActiveBtn.href = clip.video_url;
+    downloadActiveBtn.setAttribute("download", `${clip.camera_id}_${clip.id}.mp4`);
+  }
+
+  const peakPill =
+    clip.peak_dbfs > -89.9
+      ? `<span class="meta-pill mono">piek ${clip.peak_dbfs.toFixed(1)} dBFS</span>`
+      : "";
+  clipPlayerMeta.innerHTML = `
+    <span class="meta-pill mono">${localTime}</span>
+    <span class="meta-pill mono">${formatDuration(clip.duration_seconds)}</span>
+    ${peakPill}
+  `;
+}
+
+function pickNextClipAfterDelete(previousSorted, targetId) {
+  const idx = previousSorted.findIndex((c) => c.id === targetId);
+  if (idx === -1) return previousSorted[0] || null;
+  if (idx + 1 < previousSorted.length) return previousSorted[idx + 1];
+  if (idx - 1 >= 0) return previousSorted[idx - 1];
+  return null;
+}
+
 async function deleteClipById(targetId) {
   const previousClips = [...loadedClips];
+  const previousActiveId = activeClipId;
   const wasActive = activeClipId === targetId;
+  const previousSorted = sortClipsNewestFirst(previousClips);
+  const nextClip = wasActive ? pickNextClipAfterDelete(previousSorted, targetId) : null;
 
   // Optimistic removal
   loadedClips = loadedClips.filter((c) => c.id !== targetId);
   if (wasActive) {
-    activeClipId = null;
-    clipPlayer.pause();
-    clipPlayer.removeAttribute("src");
-    clipPlayer.load();
-    clipPlayerWrap.classList.add("hidden");
-    clipEmpty.classList.remove("hidden");
+    if (nextClip) {
+      expandedCameras.add(nextClip.camera_id);
+      selectClip(nextClip, { autoplay: false });
+    } else {
+      clearPlayer();
+    }
   }
   renderClips(loadedClips);
 
@@ -77,6 +215,10 @@ async function deleteClipById(targetId) {
     }
   } catch {
     loadedClips = previousClips;
+    const restored = previousClips.find((c) => c.id === previousActiveId) || null;
+    if (restored) {
+      selectClip(restored, { autoplay: false });
+    }
     renderClips(loadedClips);
     clipsSummary.textContent = "Verwijderen mislukt — hersteld";
   }
@@ -97,133 +239,145 @@ function formatTriggerReason(reason) {
   return map[reason] || { label: reason || "Volume (dBFS)", kind: "audio" };
 }
 
+function buildClipRow(clip, showDateInTime) {
+  const li = document.createElement("li");
+  li.className = `clip-item${clip.id === activeClipId ? " active" : ""}`;
+  li.dataset.clipId = clip.id;
+
+  const localTime = new Date(clip.started_at).toLocaleString(
+    "nl-NL",
+    showDateInTime
+      ? {
+          day: "2-digit",
+          month: "2-digit",
+          hour: "2-digit",
+          minute: "2-digit",
+          second: "2-digit",
+        }
+      : {
+          hour: "2-digit",
+          minute: "2-digit",
+          second: "2-digit",
+        },
+  );
+
+  const triggerInfo = formatTriggerReason(clip.trigger_reason);
+  const peakText = clip.peak_dbfs > -89.9 ? ` · ${clip.peak_dbfs.toFixed(1)} dBFS` : "";
+  li.innerHTML = `
+    <div class="clip-item-row">
+      <div class="clip-item-main">
+        <div class="clip-item-top">
+          <span class="clip-time mono">${localTime}</span>
+          <div class="clip-item-badges">
+            <span class="clip-trigger-pill clip-trigger-${triggerInfo.kind} mono">${triggerInfo.label}</span>
+            <span class="clip-duration-pill mono">${formatDuration(clip.duration_seconds)}</span>
+          </div>
+        </div>
+        ${peakText ? `<div class="clip-item-sub mono">piek${peakText}</div>` : ""}
+      </div>
+      <button
+        type="button"
+        class="btn-icon-danger"
+        aria-label="Verwijder opname"
+        title="Verwijder opname"
+      >
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <polyline points="3 6 5 6 21 6"/>
+          <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/>
+          <path d="M10 11v6"/>
+          <path d="M14 11v6"/>
+        </svg>
+      </button>
+    </div>
+  `;
+
+  li.addEventListener("click", () => selectClip(clip, { autoplay: true }));
+  li.querySelector(".btn-icon-danger").addEventListener("click", (e) => {
+    e.stopPropagation();
+    deleteClipById(clip.id);
+  });
+  return li;
+}
+
 function renderClips(clips) {
   clipsList.innerHTML = "";
-  clipsSummary.textContent = `${clips.length} ${clips.length === 1 ? "opname" : "opnames"}`;
+  const groups = groupClipsByCamera(clips);
+  const camWord = groups.length === 1 ? "camera" : "camera's";
+  const clipWord = clips.length === 1 ? "opname" : "opnames";
+  clipsSummary.textContent =
+    clips.length > 0 ? `${clips.length} ${clipWord} · ${groups.length} ${camWord}` : "0 opnames";
+  updateToggleAllButton(groups);
 
   if (clips.length === 0) {
     clipsList.innerHTML = `<li class="camera-sub mono">Geen opnames gevonden.</li>`;
     return;
   }
 
-  // Always sort newest first (date + time descending)
-  const sorted = [...clips].sort(
-    (a, b) => new Date(b.started_at).getTime() - new Date(a.started_at).getTime(),
-  );
+  for (const group of groups) {
+    const isOpen = expandedCameras.has(group.cameraId);
+    const groupLi = document.createElement("li");
+    groupLi.className = `cam-group${isOpen ? " is-open" : ""}`;
+    groupLi.dataset.cameraId = group.cameraId;
 
-  const groupMode = groupBySelect ? groupBySelect.value : "camera";
-  const groups = new Map();
-  if (groupMode === "camera") {
-    for (const camId of cameraNames.keys()) {
-      const items = sorted.filter((c) => c.camera_id === camId);
-      if (items.length > 0) {
-        groups.set(camId, { label: cameraNames.get(camId) || camId, items });
-      }
-    }
-    for (const clip of sorted) {
-      if (!groups.has(clip.camera_id)) {
-        groups.set(clip.camera_id, {
-          label: cameraNames.get(clip.camera_id) || clip.camera_id,
-          items: [clip],
-        });
-      } else if (!cameraNames.has(clip.camera_id)) {
-        groups.get(clip.camera_id).items.push(clip);
-      }
-    }
-  } else {
-    for (const clip of sorted) {
-      const key = dayKey(clip.started_at);
-      if (!groups.has(key)) {
-        groups.set(key, { label: formatDayHeading(clip.started_at), items: [] });
-      }
-      groups.get(key).items.push(clip);
-    }
-  }
-
-  for (const group of groups.values()) {
-    const headerLi = document.createElement("li");
-    headerLi.className = "clip-day-header";
-    headerLi.innerHTML = `
-      <span>${group.label}</span>
-      <span class="mono">${group.items.length}</span>
+    const latestAt = formatShortTimestamp(group.items[0].started_at);
+    const headerBtn = document.createElement("button");
+    headerBtn.type = "button";
+    headerBtn.className = "cam-group-toggle";
+    headerBtn.setAttribute("aria-expanded", String(isOpen));
+    headerBtn.innerHTML = `
+      <span class="cam-group-left">
+        <svg class="cam-group-chevron" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <polyline points="9 18 15 12 9 6"/>
+        </svg>
+        <span class="cam-group-name">${group.label}</span>
+      </span>
+      <span class="cam-group-right">
+        <span class="cam-group-latest mono">${latestAt}</span>
+        <span class="cam-group-count mono">${group.items.length}</span>
+      </span>
     `;
-    clipsList.appendChild(headerLi);
+
+    const bodyWrap = document.createElement("div");
+    bodyWrap.className = "cam-group-body";
+    const itemsUl = document.createElement("ul");
+    itemsUl.className = "cam-group-items";
+
+    const uniqueDays = new Set(group.items.map((c) => dayKey(c.started_at)));
+    const showDaySubheaders = uniqueDays.size > 1;
+    let lastDay = null;
 
     for (const clip of group.items) {
-      const li = document.createElement("li");
-      li.className = `clip-item${clip.id === activeClipId ? " active" : ""}`;
-      li.dataset.clipId = clip.id;
-
-      const camLabel = cameraNames.get(clip.camera_id) || clip.camera_id;
-      const localTime = new Date(clip.started_at).toLocaleString("nl-NL", {
-        day: "2-digit",
-        month: "2-digit",
-        hour: "2-digit",
-        minute: "2-digit",
-        second: "2-digit",
-      });
-
-      const triggerInfo = formatTriggerReason(clip.trigger_reason);
-      const peakText = clip.peak_dbfs > -89.9 ? ` · piek ${clip.peak_dbfs.toFixed(1)} dBFS` : "";
-      li.innerHTML = `
-        <div class="clip-item-row">
-          <div class="clip-item-main">
-            <div class="clip-item-top">
-              <span>${camLabel}</span>
-              <span class="clip-trigger-pill clip-trigger-${triggerInfo.kind} mono">${triggerInfo.label}</span>
-              <span class="clip-duration-pill mono">${clip.duration_seconds.toFixed(1)}s</span>
-            </div>
-            <div class="clip-item-sub mono">${localTime}${peakText}</div>
-          </div>
-          <button
-            type="button"
-            class="btn-icon-danger"
-            aria-label="Verwijder opname"
-            title="Verwijder opname"
-          >
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <polyline points="3 6 5 6 21 6"/>
-              <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/>
-              <path d="M10 11v6"/>
-              <path d="M14 11v6"/>
-            </svg>
-          </button>
-        </div>
-      `;
-
-      li.addEventListener("click", () => selectClip(clip, li));
-      li.querySelector(".btn-icon-danger").addEventListener("click", (e) => {
-        e.stopPropagation();
-        deleteClipById(clip.id);
-      });
-      clipsList.appendChild(li);
+      if (showDaySubheaders) {
+        const currentDay = dayKey(clip.started_at);
+        if (currentDay !== lastDay) {
+          lastDay = currentDay;
+          const dayLi = document.createElement("li");
+          dayLi.className = "clip-day-subheader mono";
+          dayLi.textContent = formatDayHeading(clip.started_at);
+          itemsUl.appendChild(dayLi);
+        }
+      }
+      itemsUl.appendChild(buildClipRow(clip, !showDaySubheaders));
     }
+
+    bodyWrap.appendChild(itemsUl);
+    groupLi.appendChild(headerBtn);
+    groupLi.appendChild(bodyWrap);
+
+    headerBtn.addEventListener("click", () => {
+      const nowOpen = !expandedCameras.has(group.cameraId);
+      if (nowOpen) {
+        expandedCameras.add(group.cameraId);
+      } else {
+        expandedCameras.delete(group.cameraId);
+      }
+      groupLi.classList.toggle("is-open", nowOpen);
+      headerBtn.setAttribute("aria-expanded", String(nowOpen));
+      updateToggleAllButton(groups);
+    });
+
+    clipsList.appendChild(groupLi);
   }
-}
-
-function selectClip(clip, li) {
-  activeClipId = clip.id;
-  document.querySelectorAll(".clip-item").forEach((el) => el.classList.remove("active"));
-  li.classList.add("active");
-  clipEmpty.classList.add("hidden");
-  clipPlayerWrap.classList.remove("hidden");
-  clipPlayer.src = clip.video_url;
-  clipPlayer.play().catch(() => {});
-
-  const camLabel = cameraNames.get(clip.camera_id) || clip.camera_id;
-  const localTime = new Date(clip.started_at).toLocaleString("nl-NL");
-  const triggerInfo = formatTriggerReason(clip.trigger_reason);
-  const peakPill =
-    clip.peak_dbfs > -89.9
-      ? `<span class="meta-pill mono">piek ${clip.peak_dbfs.toFixed(1)} dBFS</span>`
-      : "";
-  clipPlayerMeta.innerHTML = `
-    <span class="meta-pill mono">${camLabel}</span>
-    <span class="clip-trigger-pill clip-trigger-${triggerInfo.kind} mono">${triggerInfo.label}</span>
-    <span class="meta-pill mono">${localTime}</span>
-    <span class="meta-pill mono">${clip.duration_seconds.toFixed(1)}s</span>
-    ${peakPill}
-  `;
 }
 
 async function loadClips() {
@@ -231,7 +385,45 @@ async function loadClips() {
   const query = camId ? `?camera_id=${encodeURIComponent(camId)}` : "";
   const res = await fetch(`/api/clips${query}`);
   loadedClips = await res.json();
+  const sorted = sortClipsNewestFirst(loadedClips);
+
+  if (sorted.length === 0) {
+    clearPlayer();
+    renderClips(loadedClips);
+    return;
+  }
+
+  const activeStillExists = activeClipId && sorted.some((c) => c.id === activeClipId);
+  if (!hasInitializedSelection || !activeStillExists) {
+    const requestedClipId = !hasInitializedSelection
+      ? new URLSearchParams(location.search).get("clip_id")
+      : null;
+    hasInitializedSelection = true;
+    const requestedClip = requestedClipId
+      ? sorted.find((c) => c.id === requestedClipId)
+      : null;
+    const target = requestedClip || sorted[0];
+    expandedCameras.clear();
+    expandedCameras.add(target.camera_id);
+    selectClip(target, { autoplay: Boolean(requestedClip) });
+  }
+
   renderClips(loadedClips);
+}
+
+if (toggleAllBtn) {
+  toggleAllBtn.addEventListener("click", () => {
+    const groups = groupClipsByCamera(loadedClips);
+    const allExpanded = groups.every((g) => expandedCameras.has(g.cameraId));
+    if (allExpanded) {
+      expandedCameras.clear();
+    } else {
+      for (const g of groups) {
+        expandedCameras.add(g.cameraId);
+      }
+    }
+    renderClips(loadedClips);
+  });
 }
 
 deleteActiveBtn.addEventListener("click", async () => {
@@ -239,10 +431,10 @@ deleteActiveBtn.addEventListener("click", async () => {
   await deleteClipById(activeClipId);
 });
 
-cameraFilter.addEventListener("change", loadClips);
-if (groupBySelect) {
-  groupBySelect.addEventListener("change", () => renderClips(loadedClips));
-}
+cameraFilter.addEventListener("change", () => {
+  hasInitializedSelection = false;
+  loadClips();
+});
 refreshClipsBtn.addEventListener("click", loadClips);
 
 loadCameraFilter().then(loadClips);

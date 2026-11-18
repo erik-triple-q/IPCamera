@@ -10,7 +10,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/styles.css?v=31" />
+  <link rel="stylesheet" href="/static/styles.css?v=34" />
 </head>
 <body>
   <header class="topbar">
@@ -31,10 +31,6 @@
       </nav>
     </div>
     <div class="topbar-right">
-      <select id="group-by" class="select-input" aria-label="Groepeer opnames">
-        <option value="camera" selected>Per camera</option>
-        <option value="day">Per dag</option>
-      </select>
       <select id="camera-filter" class="select-input" aria-label="Filter op camera">
         <option value="">Alle camera's</option>
       </select>
@@ -47,11 +43,12 @@
 
   <main class="recordings-layout">
     <section class="card clips-panel">
-      <div class="panel-header">
+      <div class="panel-header panel-header-row">
         <div>
           <h2>Opnames</h2>
           <p class="panel-sub" id="clips-summary">Laden…</p>
         </div>
+        <button id="toggle-all-groups" class="btn-ghost-sm mono hidden" type="button">Alles uitklappen</button>
       </div>
       <ul id="clips-list" class="clips-list">
         <li class="skeleton-card"></li>
@@ -68,18 +65,33 @@
           </svg>
         </div>
         <p class="empty-title">Geen opname geselecteerd</p>
-        <p class="empty-sub">Kies een geluidstrigger-clip uit de lijst links om af te spelen.</p>
+        <p class="empty-sub">Kies een opname uit de cameralijst links om af te spelen.</p>
       </div>
       <div id="clip-player-wrap" class="clip-player-wrap hidden">
-        <video id="clip-player" controls playsinline></video>
+        <div class="player-header">
+          <div id="clip-player-title" class="player-title-row"></div>
+          <div class="player-actions">
+            <a id="download-active-clip" class="btn-secondary btn-compact" href="#" download>
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+                <polyline points="7 10 12 15 17 10"/>
+                <line x1="12" y1="15" x2="12" y2="3"/>
+              </svg>
+              Download
+            </a>
+            <button id="delete-active-clip" class="btn-danger btn-compact" type="button">Verwijder opname</button>
+          </div>
+        </div>
+        <div class="player-stage">
+          <video id="clip-player" controls playsinline preload="metadata"></video>
+        </div>
         <div class="player-footer">
           <div id="clip-player-meta" class="player-meta"></div>
-          <button id="delete-active-clip" class="btn-danger" type="button">Verwijder opname</button>
         </div>
       </div>
     </section>
   </main>
 
-  <script src="/static/recordings.js?v=11" defer></script>
+  <script src="/static/recordings.js?v=15" defer></script>
 </body>
 </html>

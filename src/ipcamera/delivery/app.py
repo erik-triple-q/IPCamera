@@ -38,6 +38,7 @@ from ipcamera.delivery.schemas import (
     SetupTestIn,
     SetupTestOut,
     StorageSummaryOut,
+    TriggersToggleIn,
     TriggerUpdateIn,
     VisionUpdateIn,
     build_rtsp_url,
@@ -153,6 +154,7 @@ def create_app(
         on_status=broadcaster.publish,
         classifier=classifier,
         notifier=notifier,
+        manual_chunk_seconds=float(cfg.manual_chunk_minutes * 60),
     )
     vision_monitor = VisionMonitorService(
         clock=clock,
@@ -329,6 +331,7 @@ def create_app(
         updated = cam.model_copy(
             update={
                 "name": payload.name,
+                "title": payload.title.strip(),
                 "vendor": payload.vendor,
                 "model": payload.model,
                 "enabled": payload.enabled,
@@ -377,6 +380,7 @@ def create_app(
         new_cam = Camera(
             id=payload.id,
             name=payload.name,
+            title=payload.title.strip(),
             vendor=payload.vendor,
             model=payload.model,
             enabled=payload.enabled,
@@ -512,6 +516,18 @@ def create_app(
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         updated_cam = cam.model_copy(update={"vision": new_vision})
         await asyncio.to_thread(camera_repo.upsert, updated_cam)
+        if start_monitor:
+            await vision_monitor.restart_camera(updated_cam)
+        return CameraOut.from_domain(updated_cam)
+
+    @app.patch("/api/cameras/{camera_id}/triggers", response_model=CameraOut)
+    async def toggle_camera_triggers(camera_id: str, payload: TriggersToggleIn) -> CameraOut:
+        cam = camera_repo.get(camera_id)
+        if cam is None:
+            raise HTTPException(status_code=404, detail="Camera not found")
+        updated_cam = cam.model_copy(update={"triggers_enabled": payload.triggers_enabled})
+        await asyncio.to_thread(camera_repo.upsert, updated_cam)
+        monitor.update_camera(updated_cam)
         if start_monitor:
             await vision_monitor.restart_camera(updated_cam)
         return CameraOut.from_domain(updated_cam)

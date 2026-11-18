@@ -44,9 +44,11 @@ class CameraOut(BaseModel):
 
     id: str
     name: str
+    title: str = ""
     vendor: str
     model: str
     enabled: bool
+    triggers_enabled: bool
     audio_trigger: AudioTriggerConfig
     vision: VisionConfig
 
@@ -56,12 +58,20 @@ class CameraOut(BaseModel):
         return cls(
             id=camera.id,
             name=camera.name,
+            title=camera.title,
             vendor=camera.vendor,
             model=camera.model,
             enabled=camera.enabled,
+            triggers_enabled=camera.triggers_enabled,
             audio_trigger=camera.audio_trigger,
             vision=camera.vision,
         )
+
+
+class TriggersToggleIn(BaseModel):
+    """Request payload to pause or resume all recording triggers for a camera."""
+
+    triggers_enabled: bool
 
 
 class SetupCameraOut(BaseModel):
@@ -71,6 +81,7 @@ class SetupCameraOut(BaseModel):
 
     id: str
     name: str
+    title: str = ""
     vendor: str
     model: str
     enabled: bool
@@ -96,6 +107,7 @@ class SetupCameraOut(BaseModel):
         return cls(
             id=camera.id,
             name=camera.name,
+            title=camera.title,
             vendor=camera.vendor,
             model=camera.model,
             enabled=camera.enabled,
@@ -117,6 +129,7 @@ class SetupCameraUpdateIn(BaseModel):
     """Request payload to update a camera's connection and enable state."""
 
     name: str = Field(min_length=1)
+    title: str = ""
     vendor: str = Field(min_length=1)
     model: str = Field(min_length=1)
     enabled: bool

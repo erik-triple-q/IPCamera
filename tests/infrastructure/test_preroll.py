@@ -5,6 +5,7 @@ import os
 from datetime import UTC, datetime
 from pathlib import Path
 
+from ipcamera.domain.models import RecordingClip
 from ipcamera.infrastructure.clock import SystemClock
 from ipcamera.infrastructure.ffmpeg_recorder import (
     FfmpegClipRecorder,
@@ -65,6 +66,7 @@ async def test_assemble_clip_without_preroll_moves_main_to_final(tmp_path: Path)
         clip_id="clip1",
         started_at=datetime(2026, 11, 16, 20, 0, 0, tzinfo=UTC),
         trigger_reason="audio",
+        cam_dir=cam_dir,
         main_path=main_path,
         final_path=final_path,
         preroll_files=[],
@@ -75,3 +77,56 @@ async def test_assemble_clip_without_preroll_moves_main_to_final(tmp_path: Path)
     assert final_path.exists()
     assert final_path.read_bytes() == b"video-bytes"
     assert not main_path.exists()
+
+
+async def test_flush_completed_segments_emits_finished_chunks_and_keeps_active(
+    tmp_path: Path,
+) -> None:
+    rec = FfmpegClipRecorder(
+        recordings_dir=tmp_path / "recordings",
+        clock=SystemClock(),
+        preroll_dir=tmp_path / "preroll",
+    )
+    cam_dir = tmp_path / "recordings" / "cam1"
+    cam_dir.mkdir(parents=True)
+    prefix = ".manual1_part_"
+    part0 = cam_dir / f"{prefix}0000.mp4"
+    part1 = cam_dir / f"{prefix}0001.mp4"
+    part0.write_bytes(b"chunk-0-data")
+    part1.write_bytes(b"chunk-1-in-progress")
+
+    saved: list[str] = []
+
+    async def on_ready(clip: RecordingClip) -> None:
+        saved.append(clip.id)
+
+    proc = await _dummy_proc()
+    await proc.wait()
+    active = _ActiveRecording(
+        clip_id="manual1",
+        started_at=datetime(2026, 11, 18, 20, 0, 0, tzinfo=UTC),
+        trigger_reason="manual",
+        cam_dir=cam_dir,
+        main_path=cam_dir / ".manual1_main.mp4",
+        final_path=cam_dir / "manual1.mp4",
+        preroll_files=[],
+        process=proc,
+        segment_seconds=1800.0,
+        segment_prefix=prefix,
+        next_chunk_start=datetime(2026, 11, 18, 20, 0, 0, tzinfo=UTC),
+        on_chunk_ready=on_ready,
+    )
+
+    # While recording: part0 is finalized and passed to on_chunk_ready, part1 stays untouched
+    await rec._flush_completed_segments("cam1", active, include_last=False, peak_dbfs=-90.0)
+    assert len(saved) == 1
+    assert not part0.exists()
+    assert part1.exists()
+
+    # On stop: part1 is finalized and returned directly without duplicating on_chunk_ready
+    last_clip = await rec._flush_completed_segments(
+        "cam1", active, include_last=True, peak_dbfs=-90.0
+    )
+    assert last_clip is not None
+    assert last_clip.file_path.exists()
+    assert len(saved) == 1

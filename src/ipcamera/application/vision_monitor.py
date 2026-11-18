@@ -71,7 +71,12 @@ class VisionMonitorService:
     def start_camera(self, camera: Camera) -> None:
         """Start vision polling for a camera if enabled and detector is ready."""
         self._cameras[camera.id] = camera
-        if not camera.enabled or not camera.vision.enabled or camera.id in self._tasks:
+        if (
+            not camera.enabled
+            or not camera.triggers_enabled
+            or not camera.vision.enabled
+            or camera.id in self._tasks
+        ):
             return
         if not self._detector.is_ready():
             return
@@ -95,6 +100,7 @@ class VisionMonitorService:
             await asyncio.gather(task, return_exceptions=True)
         if camera_id in self._recording_until:
             await self._finalize_recording(camera_id)
+        self._emit_status(camera_id, self._clock.now(), [])
 
     async def restart_camera(self, camera: Camera) -> None:
         """Restart vision polling with updated camera configuration."""
@@ -201,27 +207,22 @@ class VisionMonitorService:
         assert self._recorder is not None
         is_new = camera.id not in self._recording_until
         if is_new:
-            self._recording_started_at[camera.id] = now
-        started_at = self._recording_started_at[camera.id]
-        hard_cap = started_at + timedelta(seconds=_MAX_VISION_RECORDING_SECONDS)
-        if not is_new and now >= hard_cap:
-            await self._finalize_recording(camera.id)
-            return
-        self._recording_until[camera.id] = min(
-            now + timedelta(seconds=camera.vision.record_duration_seconds),
-            hard_cap,
-        )
-        if is_new:
-            self._recording_reason[camera.id] = reason
-            logger.info("Vision trigger START for %s (reason=%s)", camera.id, reason)
             stream_name = f"{camera.id}_h264" if camera.transcode_h264 else camera.id
-            await self._recorder.start(
+            started = await self._recorder.start(
                 camera.id,
                 now,
                 folder_name=safe_camera_folder_name(camera.name, camera.id),
                 trigger_reason=reason,
                 stream_name=stream_name,
             )
+            if not started:
+                return
+            self._recording_started_at[camera.id] = now
+            self._recording_until[camera.id] = now + timedelta(
+                seconds=min(camera.vision.record_duration_seconds, _MAX_VISION_RECORDING_SECONDS)
+            )
+            self._recording_reason[camera.id] = reason
+            logger.info("Vision trigger START for %s (reason=%s)", camera.id, reason)
             if self._notifier is not None and camera.notifications_enabled:
                 asyncio.create_task(
                     self._notifier.notify(
@@ -233,6 +234,17 @@ class VisionMonitorService:
                         )
                     )
                 )
+            return
+
+        started_at = self._recording_started_at[camera.id]
+        hard_cap = started_at + timedelta(seconds=_MAX_VISION_RECORDING_SECONDS)
+        if now >= hard_cap:
+            await self._finalize_recording(camera.id)
+            return
+        self._recording_until[camera.id] = min(
+            now + timedelta(seconds=camera.vision.record_duration_seconds),
+            hard_cap,
+        )
 
     async def _maybe_stop_recording(self, camera_id: str, now: datetime) -> None:
         until = self._recording_until.get(camera_id)

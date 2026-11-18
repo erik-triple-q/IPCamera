@@ -98,6 +98,7 @@ class Camera(BaseModel):
 
     id: str = Field(min_length=1, pattern=r"^[a-zA-Z0-9_-]+$")
     name: str = Field(min_length=1)
+    title: str = ""
     vendor: str = Field(min_length=1)
     model: str = Field(min_length=1)
     rtsp_url: str = Field(min_length=1)
@@ -106,6 +107,7 @@ class Camera(BaseModel):
     transcode_h264: bool = False
     sort_order: int = 0
     notifications_enabled: bool = True
+    triggers_enabled: bool = True
     audio_trigger: AudioTriggerConfig = Field(default_factory=AudioTriggerConfig)
     vision: VisionConfig = Field(default_factory=VisionConfig)
 
