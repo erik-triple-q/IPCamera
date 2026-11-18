@@ -17,6 +17,18 @@ from ipcamera.domain.models import RecordingClip
 logger = logging.getLogger(__name__)
 
 _SEGMENT_SECONDS = 2
+_AUDIO_ENCODE_ARGS = (
+    "-af",
+    "aresample=async=1:first_pts=0",
+    "-c:a",
+    "aac",
+    "-ar",
+    "48000",
+    "-ac",
+    "1",
+    "-b:a",
+    "128k",
+)
 
 
 @dataclass
@@ -55,14 +67,33 @@ class FfmpegClipRecorder:
         preroll_dir: Path | None = None,
         rtsp_host: str = "127.0.0.1",
         rtsp_port: int = 8554,
+        audio_mode_for: Callable[[str], str] | None = None,
     ) -> None:
         self._recordings_dir = recordings_dir
         self._clock = clock
         self._preroll_dir = preroll_dir or (recordings_dir / ".preroll")
         self._rtsp_host = rtsp_host
         self._rtsp_port = rtsp_port
+        self._audio_mode_for = audio_mode_for
+        self._auto_modes: dict[str, str] = {}
         self._buffers: dict[str, _PreRollBuffer] = {}
         self._active: dict[str, _ActiveRecording] = {}
+
+    def set_auto_audio_mode(self, camera_id: str, mode: str) -> None:
+        """Store the probed optimal audio mode used when camera audio_mode is 'auto'."""
+        self._auto_modes[camera_id] = mode
+
+    def effective_audio_mode(self, camera_id: str) -> str:
+        """Resolve the active recording audio mode ('copy' or 'resample') for a camera."""
+        configured = self._audio_mode_for(camera_id) if self._audio_mode_for else "auto"
+        if configured == "auto":
+            return self._auto_modes.get(camera_id, "resample")
+        return configured
+
+    def _audio_args(self, camera_id: str) -> tuple[str, ...]:
+        if self.effective_audio_mode(camera_id) == "copy":
+            return ("-c:a", "copy")
+        return _AUDIO_ENCODE_ARGS
 
     async def start_buffer(self, camera_id: str, pre_roll_seconds: float) -> None:
         """Start a rolling pre-roll segment buffer in RAM/temp storage."""
@@ -89,8 +120,7 @@ class FfmpegClipRecorder:
             rtsp_url,
             "-c:v",
             "copy",
-            "-c:a",
-            "aac",
+            *self._audio_args(camera_id),
             "-f",
             "segment",
             "-segment_time",
@@ -161,8 +191,7 @@ class FfmpegClipRecorder:
                 rtsp_url,
                 "-c:v",
                 "copy",
-                "-c:a",
-                "aac",
+                *self._audio_args(camera_id),
                 "-f",
                 "segment",
                 "-segment_time",
@@ -187,8 +216,7 @@ class FfmpegClipRecorder:
                 rtsp_url,
                 "-c:v",
                 "copy",
-                "-c:a",
-                "aac",
+                *self._audio_args(camera_id),
                 "-movflags",
                 "+frag_keyframe+empty_moov",
                 "-f",

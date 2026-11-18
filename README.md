@@ -6,13 +6,29 @@ Self-hosted web viewer and smart recorder for **any RTSP/ONVIF IP camera**, buil
 - **Low-latency Live View**: MSE-over-WebSocket with automatic Safari HLS fallback via `go2rtc` (single RTSP connection per camera, optional H.265 → H.264 browser transcode).
 - **Audio & AI Sound Triggers**: Configurable dBFS volume threshold and/or local **YAMNet ONNX** audio classification (`speech`, `cat`, `dog`, `doorbell`, `alarm`, `impact`).
 - **Local Vision Object Detection**: Motion-gated **YOLO11n ONNX** detection (`person`, `cat`, `dog`) using lightweight substream snapshots.
-- **Pre-Roll & Zero-Transcode MP4 Recording**: Rolling pre-roll segment buffer prepended to `ffmpeg -c:v copy -c:a aac` clips, plus manual `Rec`/`Stop` and automatic retention pruning.
+- **Pre-Roll & Smart MP4 Recording**: Rolling pre-roll segment buffer prepended to zero-transcode video (`-c:v copy`) clips with automatic per-camera audio optimization (`auto` copies clean AAC ≥ 16 kHz and resamples 8 kHz G.711/PCM streams to 48 kHz AAC 128 kbps with `aresample=async=1`), plus manual `Rec`/`Stop` and automatic retention pruning.
 - **Master Trigger Toggle**: Pause/resume all automatic triggers per camera from the Live header while keeping live video and manual recording available.
 - **Notifications**: Alerts with optional snapshot via **Telegram**, **ntfy**, **SMTP Email**, and **Webhooks** (sent only when a new recording actually starts).
 - **Web Management UI**:
   - **Live**: clean camera grid with per-camera trigger toggle, collapsible trigger/audio tools, and quick clip links.
   - **Recordings**: collapsible per-camera clip list with full-viewport player, download, and optimistic delete.
-  - **Settings**: 2-column master-detail configuration for cameras (including custom location `title`), RTSP connection testing, audio/vision triggers, and notification channels.
+  - **Settings**: 2-column master-detail configuration for cameras (including custom location `title` and per-camera `audio_mode`), RTSP connection testing (auto-detecting HEVC and audio quality), audio/vision triggers, and notification channels.
+  - **Info** (`/info`): live per-camera detected stream/audio profiles, system components, and a plain-language glossary of video/audio terms.
+
+## Architecture
+
+```mermaid
+flowchart LR
+  Cam["IP Cameras (RTSP)"] --> Relay["go2rtc Relay"]
+  Relay --> Browser["Web UI (MSE / HLS)"]
+  Relay --> Audio["FFmpeg PCM + YAMNet"]
+  Relay --> Vision["Snapshots + YOLO11n"]
+  Relay --> Rec["FFmpeg Clip Recorder (MP4)"]
+  Audio --> App["FastAPI + SQLite"]
+  Vision --> App
+  Rec --> App
+  App --> Browser
+```
 
 ## Quick Start (Local Development)
 
@@ -27,6 +43,7 @@ Self-hosted web viewer and smart recorder for **any RTSP/ONVIF IP camera**, buil
    cp cameras.example.yaml cameras.yaml
    ```
 2. Edit `.env` to set your login credentials (`IPCAM_AUTH_USERNAME`, `IPCAM_AUTH_PASSWORD`) and optional camera environment variables.
+   > **Security:** Always change the default login (`admin` / `ipcamera`) in `.env` before exposing the app on your network. See [SECURITY.md](SECURITY.md) for deployment guidelines.
    > **Note:** `.env`, `cameras.yaml`, `go2rtc.yaml`, `data/`, and `recordings/` are in `.gitignore` so your local credentials and footage are never committed.
 3. Install Python dependencies:
    ```bash
@@ -46,6 +63,10 @@ Self-hosted web viewer and smart recorder for **any RTSP/ONVIF IP camera**, buil
 6. Run linter, type checker, and test suite:
    ```bash
    make check
+   ```
+7. *(Optional)* Probe the audio codec and sample rate of your configured cameras:
+   ```bash
+   make probe-audio
    ```
 
 ## Connecting Any IP Camera (RTSP Examples)
@@ -83,3 +104,7 @@ Every IP camera with an RTSP stream works with IPCamera. You can configure camer
 ## Roadmap
 
 See [docs/ROADMAP.md](docs/ROADMAP.md) for the sprint-based action list and priorities.
+
+## License
+
+Released under the [MIT License](LICENSE).

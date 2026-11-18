@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -20,6 +20,9 @@ class TriggerMode(StrEnum):
     VOLUME = "volume"
     AI = "ai"
     AI_OR_VOLUME = "ai_or_volume"
+
+
+AudioMode = Literal["auto", "copy", "resample"]
 
 
 _FOLDER_UNSAFE_RE = re.compile(r"[^a-zA-Z0-9._-]+")
@@ -105,6 +108,7 @@ class Camera(BaseModel):
     sub_rtsp_url: str | None = None
     enabled: bool = True
     transcode_h264: bool = False
+    audio_mode: AudioMode = "auto"
     sort_order: int = 0
     notifications_enabled: bool = True
     triggers_enabled: bool = True

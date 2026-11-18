@@ -9,6 +9,7 @@ cameras:
     rtsp_url: "rtsp://${CAM1_USER}:${CAM1_PASS}@${CAM1_HOST}:554/stream1"
     sub_rtsp_url: "rtsp://${CAM1_USER}:${CAM1_PASS}@${CAM1_HOST}:554/stream2"
     enabled: true
+    audio_mode: auto  # auto | resample | copy (auto copies clean AAC >=16kHz, resamples 8kHz G.711 to 48kHz AAC)
     audio_trigger:
       enabled: true
       threshold_dbfs: -35.0

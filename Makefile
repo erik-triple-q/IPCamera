@@ -1,4 +1,4 @@
-.PHONY: help install install-yamnet install-yolo test lint format check run deploy deploy-down deploy-logs sync-pi update-pi deploy-pi clean tailscale tailscale-off tailscale-status
+.PHONY: help install install-yamnet install-yolo test lint format check run probe-audio deploy deploy-down deploy-logs sync-pi update-pi deploy-pi clean tailscale tailscale-off tailscale-status
 
 COMPOSE_FILE := deploy/docker-compose.yml
 PI_HOST ?= pi@raspberrypi.local
@@ -38,6 +38,9 @@ check: lint test ## Run all linters, type checks, and tests
 run: ## Start go2rtc + FastAPI dev server on :7000 (macOS local)
 	@chmod +x scripts/dev.sh
 	@./scripts/dev.sh
+
+probe-audio: ## Probe audio codec/sample-rate of enabled cameras via go2rtc
+	uv run python scripts/probe_audio.py
 
 deploy: ## Build and start Docker container (Raspberry Pi 5) and prune dangling images
 	docker compose -f $(COMPOSE_FILE) up -d --build --remove-orphans

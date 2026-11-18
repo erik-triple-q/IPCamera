@@ -7,6 +7,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from ipcamera.domain.audio_classes import AudioClassGroup
 from ipcamera.domain.models import (
+    AudioMode,
     AudioTriggerConfig,
     Camera,
     NotificationSettings,
@@ -92,6 +93,7 @@ class SetupCameraOut(BaseModel):
     username: str
     has_password: bool
     transcode_h264: bool
+    audio_mode: AudioMode = "auto"
     sort_order: int
     notifications_enabled: bool
     audio_trigger: AudioTriggerConfig
@@ -118,6 +120,7 @@ class SetupCameraOut(BaseModel):
             username=username,
             has_password=bool(password),
             transcode_h264=camera.transcode_h264,
+            audio_mode=camera.audio_mode,
             sort_order=camera.sort_order,
             notifications_enabled=camera.notifications_enabled,
             audio_trigger=camera.audio_trigger,
@@ -134,6 +137,7 @@ class SetupCameraUpdateIn(BaseModel):
     model: str = Field(min_length=1)
     enabled: bool
     transcode_h264: bool = False
+    audio_mode: AudioMode = "auto"
     sort_order: int = 0
     notifications_enabled: bool = True
     host: str = Field(min_length=1)
@@ -174,6 +178,10 @@ class SetupTestOut(BaseModel):
     ok: bool
     detail: str
     is_hevc: bool = False
+    audio_codec: str | None = None
+    audio_sample_rate: int | None = None
+    audio_warning: str | None = None
+    recommended_audio_mode: str | None = None
 
 
 class TriggerUpdateIn(BaseModel):

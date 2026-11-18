@@ -1,0 +1,124 @@
+<!DOCTYPE html>
+<html lang="nl">
+
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="theme-color" content="#06335a" />
+  <title>Technische Info | IPCamera Monitor</title>
+  <link rel="icon" type="image/svg+xml" href="/static/favicon.svg" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap"
+    rel="stylesheet" />
+  <link rel="stylesheet" href="/static/styles.css?v=35" />
+</head>
+
+<body>
+  <header class="topbar">
+    <div class="topbar-left">
+      <a href="/" class="brand">
+        <span class="brand-icon" aria-hidden="true">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+            stroke-linecap="round" stroke-linejoin="round">
+            <path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z" />
+            <circle cx="12" cy="13" r="3" />
+          </svg>
+        </span>
+        <span class="brand-name">IPCamera</span>
+      </a>
+      <nav class="nav-pills" aria-label="Hoofdmenu">
+        <a href="/" class="nav-pill">Live</a>
+        <a href="/recordings" class="nav-pill">Opnames</a>
+        <a href="/settings" class="nav-pill">Instellingen</a>
+        <a href="/info" class="nav-pill active">Info</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="settings-shell">
+    <header class="settings-header">
+      <div>
+        <h1>Technische Info &amp; Begrippen</h1>
+        <p class="subtitle">Overzicht van de actieve camera-instellingen, gebruikte technieken en uitleg van audio- en videotermen.</p>
+      </div>
+    </header>
+
+    <section class="settings-card">
+      <div class="settings-card-head">
+        <div>
+          <h2>Actieve Camera's &amp; Audio-profielen</h2>
+          <p class="subtitle">Wat het systeem per camera heeft gedetecteerd en welke opname-instelling actief is.</p>
+        </div>
+      </div>
+      <div id="info-cameras" class="setup-list">
+        <p class="empty-note">Laden…</p>
+      </div>
+    </section>
+
+    <section class="settings-card">
+      <div class="settings-card-head">
+        <div>
+          <h2>Gebruikte Technieken</h2>
+          <p class="subtitle">Onderdelen waaruit IPCamera Monitor is opgebouwd.</p>
+        </div>
+      </div>
+      <dl class="info-glossary">
+        <dt>go2rtc</dt>
+        <dd>Lokale media-relay die RTSP-camerastreams één keer ophaalt en doorzet naar de browser (WebRTC / MSE), snapshots en de opname-service.</dd>
+
+        <dt>FFmpeg &amp; FFprobe</dt>
+        <dd>Wordt gebruikt om camerastreams door te meten (<code>ffprobe</code>), audio om te zetten naar PCM voor analyse en videoclips op te slaan in MP4-formaat (video zonder hercodering via <code>copy</code>).</dd>
+
+        <dt>YAMNet (ONNX)</dt>
+        <dd>Lichtgewicht neuraal netwerk voor geluidsherkenning (16 kHz mono audio) om bijv. spraak, geblaf of alarmen te onderscheiden van achtergrondruis.</dd>
+
+        <dt>YOLO11n (ONNX)</dt>
+        <dd>Lokaal objectdetectiemodel voor snapshots (personen, katten, honden) op basis van bewegingsdetectie.</dd>
+
+        <dt>SQLite</dt>
+        <dd>Lokale database voor cameraconfiguratie, opname-metadata en notificatie-instellingen.</dd>
+      </dl>
+    </section>
+
+    <section class="settings-card">
+      <div class="settings-card-head">
+        <div>
+          <h2>Technische Begrippen Uitgelegd</h2>
+          <p class="subtitle">Waar staan al die afkortingen en opties voor?</p>
+        </div>
+      </div>
+      <dl class="info-glossary">
+        <dt>Audio-modus: Auto (aanbevolen)</dt>
+        <dd>Meet de camerastream door bij opstarten of testen. Levert de camera al schone <strong>AAC</strong> (≥ 16 kHz), dan wordt het originele geluid zonder kwaliteitsverlies gekopieerd (<code>copy</code>). Levert de camera <strong>G.711 / PCM</strong> of een lage sample rate (8 kHz), dan wordt het opgeschaald en gesynchroniseerd naar 48 kHz AAC.</dd>
+
+        <dt>AAC vs. G.711 (pcm_mulaw / pcm_alaw)</dt>
+        <dd><strong>AAC</strong> is een moderne, heldere audiocodec die elke browser direct kan afspelen. <strong>G.711 (PCMU/PCMA)</strong> is een oude telefooncodec (max. 8 kHz): alles boven 4 kHz ontbreekt, waardoor geluid dof of blikkerig klinkt. Kun je in de webinterface van je camera zelf voor AAC kiezen, dan geeft dat het grootste kwaliteitsverschil.</dd>
+
+        <dt>Sample rate (Hz) &amp; Bitrate (kbps)</dt>
+        <dd>De <strong>sample rate</strong> (bijv. 8.000 Hz, 16.000 Hz of 48.000 Hz) bepaalt hoeveel geluidsmetingen per seconde worden vastgelegd (en dus hoe hoog de maximale toonhoogte is). De <strong>bitrate</strong> (bijv. 128 kbps) bepaalt hoeveel data per seconde gebruikt wordt voor compressie.</dd>
+
+        <dt>Async resampling (aresample=async=1)</dt>
+        <dd>IP-camera's sturen audio-tijdstempels via RTSP vaak onregelmatig door. Async resampling vult mini-gaatjes aan en trekt timing glad zodat opnames niet schokkerig of tikkend klinken.</dd>
+
+        <dt>H.264 vs. H.265 (HEVC)</dt>
+        <dd><strong>H.264</strong> wordt door alle browsers ondersteund. <strong>H.265 (HEVC)</strong> bespaart bandbreedte maar werkt niet in elke browser zonder omzetting; daarom schakelt <em>H.265 → H.264 browser-transcode</em> dit alleen in voor de live weergave wanneer nodig.</dd>
+
+        <dt>RTSP (Real Time Streaming Protocol)</dt>
+        <dd>Het netwerkprotocol waarmee IP-camera's live beeld en geluid aanleveren (meestal op poort 554).</dd>
+
+        <dt>Pre-roll (seconden)</dt>
+        <dd>Doorlopende buffer in het geheugen waardoor bij een trigger ook de seconden <em>vóór</em> het geluid of de beweging aan de opname worden geplakt.</dd>
+
+        <dt>dBFS (Decibels Full Scale)</dt>
+        <dd>Maat voor digitaal geluidsniveau waarbij <code>0 dBFS</code> het absolute maximum is en <code>-60 dBFS</code> vrijwel stilte. Een drempel van bijv. <code>-35 dBFS</code> triggert bij duidelijk geluid, niet bij zachte ruis.</dd>
+      </dl>
+    </section>
+  </main>
+
+  <script src="/static/info.js?v=1"></script>
+</body>
+
+</html>

@@ -409,3 +409,17 @@ def test_camera_title_persists_in_database(tmp_path: Path) -> None:
         cams_res = client.get("/api/cameras")
         assert cams_res.status_code == 200
         assert cams_res.json()[0]["title"] == "Woonkamer"
+
+
+def test_info_page_and_api_return_camera_audio_profiles(tmp_path: Path) -> None:
+    with _make_client(tmp_path) as client:
+        page_res = client.get("/info")
+        assert page_res.status_code == 200
+        assert "Technische Info" in page_res.text
+
+        api_res = client.get("/api/info")
+        assert api_res.status_code == 200
+        body = api_res.json()
+        assert len(body["cameras"]) == 1
+        assert body["cameras"][0]["audio_mode"] == "auto"
+        assert body["cameras"][0]["effective_audio_mode"] == "resample"

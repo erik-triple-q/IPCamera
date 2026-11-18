@@ -51,7 +51,7 @@ from ipcamera.infrastructure.ffmpeg_audio import FfmpegAudioSource
 from ipcamera.infrastructure.ffmpeg_recorder import FfmpegClipRecorder
 from ipcamera.infrastructure.go2rtc import Go2RtcClient
 from ipcamera.infrastructure.notifier import NotificationDispatcher
-from ipcamera.infrastructure.rtsp_probe import probe_rtsp_stream
+from ipcamera.infrastructure.rtsp_probe import ProbeResult, probe_rtsp_stream
 from ipcamera.infrastructure.settings import AppSettings
 from ipcamera.infrastructure.sqlite_repo import SqliteStorage
 from ipcamera.infrastructure.yamnet import YamnetOnnxClassifier
@@ -68,11 +68,13 @@ def _browser_stream_name(cam: Camera) -> str:
 async def _auto_detect_hevc_cameras(
     camera_repo: YamlCameraRepository,
     go2rtc: Go2RtcClient,
+    recorder: FfmpegClipRecorder,
+    probe_cache: dict[str, ProbeResult],
     rtsp_port: int,
 ) -> None:
-    """Detect H.265/HEVC cameras once after startup and enable H.264 browser transcoding."""
+    """Probe enabled cameras once after startup for HEVC video and optimal audio mode."""
     await asyncio.sleep(2.0)
-    candidates = [c for c in camera_repo.list_all() if c.enabled and not c.transcode_h264]
+    candidates = [c for c in camera_repo.list_all() if c.enabled]
     if not candidates:
         return
 
@@ -81,7 +83,17 @@ async def _auto_detect_hevc_cameras(
             f"rtsp://127.0.0.1:{rtsp_port}/{cam.id}",
             timeout_seconds=5.0,
         )
-        if res.ok and res.is_hevc:
+        if not res.ok:
+            return False
+        probe_cache[cam.id] = res
+        recorder.set_auto_audio_mode(cam.id, res.recommended_audio_mode)
+        logger.info(
+            "Probed %s: %s (auto audio=%s)",
+            cam.id,
+            res.detail,
+            res.recommended_audio_mode,
+        )
+        if res.is_hevc and not cam.transcode_h264:
             logger.info("Auto-enabling H.264 browser transcode for HEVC camera %s", cam.id)
             updated = cam.model_copy(update={"transcode_h264": True})
             await asyncio.to_thread(camera_repo.upsert, updated)
@@ -133,12 +145,14 @@ def create_app(
         rtsp_port=cfg.go2rtc_rtsp_port,
     )
     broadcaster = AudioStatusBroadcaster()
+    probe_cache: dict[str, ProbeResult] = {}
     audio_source = FfmpegAudioSource(rtsp_port=cfg.go2rtc_rtsp_port)
     recorder = FfmpegClipRecorder(
         recordings_dir=cfg.recordings_dir,
         clock=clock,
         preroll_dir=cfg.preroll_dir,
         rtsp_port=cfg.go2rtc_rtsp_port,
+        audio_mode_for=lambda cid: (c.audio_mode if (c := camera_repo.get(cid)) else "auto"),
     )
     classifier = YamnetOnnxClassifier(cfg.models_dir)
     vision_detector = YoloOnnxDetector(cfg.models_dir)
@@ -181,7 +195,13 @@ def create_app(
                 name="clip-retention",
             )
             hevc_task = asyncio.create_task(
-                _auto_detect_hevc_cameras(camera_repo, go2rtc, cfg.go2rtc_rtsp_port),
+                _auto_detect_hevc_cameras(
+                    camera_repo,
+                    go2rtc,
+                    recorder,
+                    probe_cache,
+                    cfg.go2rtc_rtsp_port,
+                ),
                 name="hevc-autodetect",
             )
         try:
@@ -279,6 +299,37 @@ def create_app(
     async def settings_page() -> FileResponse:
         return FileResponse(_STATIC_DIR / "settings.html")
 
+    @app.get("/info")
+    async def info_page() -> FileResponse:
+        return FileResponse(_STATIC_DIR / "info.html")
+
+    @app.get("/api/info")
+    async def get_system_info() -> dict[str, object]:
+        cams = [c for c in camera_repo.list_all() if c.enabled]
+        camera_rows: list[dict[str, object]] = []
+        for cam in cams:
+            probed = probe_cache.get(cam.id)
+            camera_rows.append(
+                {
+                    "id": cam.id,
+                    "name": cam.name,
+                    "vendor": cam.vendor,
+                    "model": cam.model,
+                    "transcode_h264": cam.transcode_h264,
+                    "audio_mode": cam.audio_mode,
+                    "effective_audio_mode": recorder.effective_audio_mode(cam.id),
+                    "probe_detail": probed.detail if probed else None,
+                    "audio_codec": probed.audio_codec if probed else None,
+                    "audio_sample_rate": probed.audio_sample_rate if probed else None,
+                    "audio_warning": probed.audio_warning if probed else None,
+                }
+            )
+        return {
+            "cameras": camera_rows,
+            "audio_resample_profile": "aresample=async=1:first_pts=0 -> AAC 48 kHz mono 128 kbps",
+            "audio_copy_profile": "copy (originele AAC stream zonder hercodering)",
+        }
+
     @app.get("/api/setup/cameras")
     async def list_setup_cameras() -> list[SetupCameraOut]:
         return [SetupCameraOut.from_domain(cam) for cam in camera_repo.list_all()]
@@ -336,6 +387,7 @@ def create_app(
                 "model": payload.model,
                 "enabled": payload.enabled,
                 "transcode_h264": payload.transcode_h264,
+                "audio_mode": payload.audio_mode,
                 "sort_order": payload.sort_order,
                 "notifications_enabled": payload.notifications_enabled,
                 "rtsp_url": rtsp_url,
@@ -385,6 +437,7 @@ def create_app(
             model=payload.model,
             enabled=payload.enabled,
             transcode_h264=payload.transcode_h264,
+            audio_mode=payload.audio_mode,
             sort_order=payload.sort_order,
             notifications_enabled=payload.notifications_enabled,
             rtsp_url=rtsp_url,
@@ -474,7 +527,18 @@ def create_app(
             password,
         )
         result = await probe_rtsp_stream(rtsp_url)
-        return SetupTestOut(ok=result.ok, detail=result.detail, is_hevc=result.is_hevc)
+        if result.ok:
+            probe_cache[camera_id] = result
+            recorder.set_auto_audio_mode(camera_id, result.recommended_audio_mode)
+        return SetupTestOut(
+            ok=result.ok,
+            detail=result.detail,
+            is_hevc=result.is_hevc,
+            audio_codec=result.audio_codec,
+            audio_sample_rate=result.audio_sample_rate,
+            audio_warning=result.audio_warning,
+            recommended_audio_mode=result.recommended_audio_mode if result.ok else None,
+        )
 
     @app.get("/api/cameras")
     async def list_cameras() -> list[CameraOut]:

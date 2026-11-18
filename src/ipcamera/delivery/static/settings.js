@@ -338,6 +338,14 @@ function renderCameraDetail() {
             <input type="checkbox" name="transcode_h264" ${cam.transcode_h264 ? "checked" : ""} />
             H.265 → H.264 browser-transcode
           </label>
+          <div class="field">
+            <label>Audio opname</label>
+            <select name="audio_mode">
+              <option value="auto" ${cam.audio_mode === "auto" || !cam.audio_mode ? "selected" : ""}>Auto (aanbevolen — kiest beste per camera)</option>
+              <option value="resample" ${cam.audio_mode === "resample" ? "selected" : ""}>Altijd opschalen &amp; resync (48 kHz AAC)</option>
+              <option value="copy" ${cam.audio_mode === "copy" ? "selected" : ""}>Altijd bron-audio kopiëren (alleen AAC)</option>
+            </select>
+          </div>
           <label class="checkbox-row wide">
             <input type="checkbox" name="notifications_enabled" ${cam.notifications_enabled !== false ? "checked" : ""} />
             Notificaties voor deze camera
@@ -544,7 +552,13 @@ function bindCameraForms(cam) {
       if (result.is_hevc) {
         form.querySelector('input[name="transcode_h264"]').checked = true;
       }
-      setBanner(msgEl, result.detail, "ok");
+      const autoHint = result.recommended_audio_mode === "copy"
+        ? "Auto kiest: bron kopiëren (schone AAC)"
+        : "Auto kiest: opschalen & resync (48 kHz AAC)";
+      const audioMsg = result.audio_warning
+        ? `${result.detail} — ${autoHint}. Let op: ${result.audio_warning}`
+        : `${result.detail} — ${autoHint}`;
+      setBanner(msgEl, audioMsg, "ok");
     } else {
       enabledCheckbox.checked = false;
       enabledCheckbox.disabled = true;
@@ -564,6 +578,7 @@ function bindCameraForms(cam) {
       model: form.querySelector('input[name="model"]').value.trim(),
       enabled: enabledCheckbox.checked,
       transcode_h264: form.querySelector('input[name="transcode_h264"]').checked,
+      audio_mode: form.querySelector('select[name="audio_mode"]').value,
       notifications_enabled: form.querySelector('input[name="notifications_enabled"]').checked,
       sort_order: Number(form.querySelector('input[name="sort_order"]').value || 0),
       host: form.querySelector('input[name="host"]').value.trim(),

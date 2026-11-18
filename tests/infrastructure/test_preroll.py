@@ -130,3 +130,22 @@ async def test_flush_completed_segments_emits_finished_chunks_and_keeps_active(
     assert last_clip is not None
     assert last_clip.file_path.exists()
     assert len(saved) == 1
+
+
+def test_audio_args_respects_camera_audio_mode(tmp_path: Path) -> None:
+    modes = {"rlc520a": "copy", "foscam_x5": "resample"}
+    rec = FfmpegClipRecorder(
+        recordings_dir=tmp_path / "recordings",
+        clock=SystemClock(),
+        preroll_dir=tmp_path / "preroll",
+        audio_mode_for=lambda cid: modes.get(cid, "auto"),
+    )
+
+    assert rec._audio_args("rlc520a") == ("-c:a", "copy")
+    assert "-ar" in rec._audio_args("foscam_x5")
+    assert "48000" in rec._audio_args("foscam_x5")
+    assert "aresample=async=1:first_pts=0" in rec._audio_args("unknown")
+
+    rec.set_auto_audio_mode("unknown", "copy")
+    assert rec.effective_audio_mode("unknown") == "copy"
+    assert rec._audio_args("unknown") == ("-c:a", "copy")
