@@ -87,9 +87,10 @@ class VisionConfig(BaseModel):
 
     enabled: bool = False
     classes: list[VisionClass] = Field(default_factory=list)
-    min_confidence: float = Field(default=0.45, ge=0.1, le=1.0)
+    min_confidence: float = Field(default=0.60, ge=0.1, le=1.0)
     poll_interval_seconds: float = Field(default=1.0, ge=0.5, le=10.0)
-    motion_threshold: float = Field(default=0.003, ge=0.0, le=0.5)
+    motion_threshold: float = Field(default=0.008, ge=0.0, le=0.5)
+    min_consecutive_frames: int = Field(default=2, ge=1, le=10)
     record_on_detect: bool = True
     record_duration_seconds: float = Field(default=30.0, gt=0.0, le=3600.0)
 

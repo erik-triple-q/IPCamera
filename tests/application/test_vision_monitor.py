@@ -150,6 +150,7 @@ async def test_vision_motion_gate_skips_yolo_on_still_frames_and_triggers_on_mat
             enabled=True,
             classes=[VisionClass.PERSON, VisionClass.CAT],
             motion_threshold=0.05,
+            min_consecutive_frames=1,
             record_duration_seconds=30.0,
         ),
     )
@@ -212,6 +213,7 @@ async def test_vision_notifies_only_when_recording_actually_starts() -> None:
             enabled=True,
             classes=[VisionClass.PERSON],
             motion_threshold=0.0,
+            min_consecutive_frames=1,
             record_on_detect=True,
             record_duration_seconds=30.0,
         ),
@@ -238,3 +240,50 @@ async def test_vision_notifies_only_when_recording_actually_starts() -> None:
     await service.process_snapshot(cam, frame)
     await asyncio.sleep(0)
     assert len(notifier.events) == 1
+
+
+async def test_vision_requires_consecutive_frames_to_filter_false_positives() -> None:
+    clock = FakeClock(datetime(2026, 11, 19, 0, 30, 0, tzinfo=UTC))
+    detector = FakeVisionDetector(
+        [
+            VisionDetection(
+                label="person",
+                confidence=0.72,
+                category=VisionClass.PERSON,
+                bbox=BoundingBox(0.2, 0.2, 0.5, 0.8),
+            )
+        ]
+    )
+    recorder = FakeRecorder()
+    service = VisionMonitorService(
+        clock=clock,
+        snapshot_source=FakeSnapshotSource(),
+        detector=detector,
+        recorder=recorder,
+        clip_repo=FakeClipRepo(),
+    )
+    cam = Camera(
+        id="foscam_x5",
+        name="Foscam C1",
+        vendor="foscam",
+        model="C1",
+        rtsp_url="rtsp://example/main",
+        vision=VisionConfig(
+            enabled=True,
+            classes=[VisionClass.PERSON],
+            motion_threshold=0.0,
+            min_consecutive_frames=2,
+        ),
+    )
+    frame = _make_jpeg((40, 40, 40))
+
+    # Single glitch frame does not start recording
+    first = await service.process_snapshot(cam, frame)
+    assert first == []
+    assert recorder.started == []
+
+    # Second consecutive frame confirms detection and starts recording
+    clock.advance(1.0)
+    second = await service.process_snapshot(cam, frame)
+    assert len(second) == 1
+    assert recorder.started == [("foscam_x5", "person")]

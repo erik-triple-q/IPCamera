@@ -117,6 +117,9 @@ def parse_yolo_detections(
             x2=max(0.0, min(1.0, (cx + w / 2.0) / scale)),
             y2=max(0.0, min(1.0, (cy + h / 2.0) / scale)),
         )
+        area = max(0.0, bbox.x2 - bbox.x1) * max(0.0, bbox.y2 - bbox.y1)
+        if area < 0.005 or area > 0.85:
+            continue
         candidates.append(
             VisionDetection(
                 label=vision_cls.value,

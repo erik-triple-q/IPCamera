@@ -67,6 +67,7 @@ class VisionMonitorService:
         self._recording_started_at: dict[str, datetime] = {}
         self._recording_until: dict[str, datetime] = {}
         self._recording_reason: dict[str, str] = {}
+        self._consecutive_hits: dict[str, int] = {}
 
     def start_camera(self, camera: Camera) -> None:
         """Start vision polling for a camera if enabled and detector is ready."""
@@ -149,6 +150,7 @@ class VisionMonitorService:
             prev = self._prev_thumbs.get(camera.id)
             self._prev_thumbs[camera.id] = thumb
             if prev is not None and compute_motion_score(prev, thumb) < vision_cfg.motion_threshold:
+                self._consecutive_hits[camera.id] = 0
                 await self._maybe_stop_recording(camera.id, now)
                 self._emit_status(camera.id, now, [])
                 return []
@@ -162,14 +164,26 @@ class VisionMonitorService:
             [d for d in raw if d.category in vision_cfg.classes] if vision_cfg.classes else raw
         )
 
+        if matched:
+            hits = self._consecutive_hits.get(camera.id, 0) + 1
+            self._consecutive_hits[camera.id] = hits
+        else:
+            hits = 0
+            self._consecutive_hits[camera.id] = 0
+
+        already_recording = camera.id in self._recording_until
+        confirmed = (
+            matched if (already_recording or hits >= vision_cfg.min_consecutive_frames) else []
+        )
+
         if vision_cfg.record_on_detect and self._recorder is not None:
-            if matched:
-                await self._start_or_extend_recording(camera, now, matched[0].category.value)
+            if confirmed:
+                await self._start_or_extend_recording(camera, now, confirmed[0].category.value)
             else:
                 await self._maybe_stop_recording(camera.id, now)
 
-        self._emit_status(camera.id, now, matched)
-        return matched
+        self._emit_status(camera.id, now, confirmed)
+        return confirmed
 
     def _emit_status(
         self,
