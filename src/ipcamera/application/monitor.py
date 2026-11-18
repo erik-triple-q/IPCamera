@@ -169,6 +169,7 @@ class AudioMonitorService:
                 segment_seconds=chunk_secs,
                 on_chunk_ready=self._save_chunk,
             )
+        self._emit_manual_status(camera.id, is_manual=True)
 
     async def _save_chunk(self, clip: RecordingClip) -> None:
         await asyncio.to_thread(self._clip_repo.save, clip)
@@ -179,10 +180,47 @@ class AudioMonitorService:
             return None
         self._manual_recording.discard(camera_id)
         self._manual_started_at.pop(camera_id, None)
+        self._emit_manual_status(camera_id, is_manual=False)
         clip = await self._recorder.stop(camera_id, -90.0)
         if clip is not None:
             await asyncio.to_thread(self._clip_repo.save, clip)
         return clip
+
+    def _emit_manual_status(self, camera_id: str, is_manual: bool) -> None:
+        """Broadcast an immediate status update on manual record start/stop."""
+        if self._on_status is None:
+            return
+        detector = self._detectors.get(camera_id)
+        now = self._clock.now()
+        trigger_enabled = detector.config.enabled if detector is not None else False
+        trigger_mode = detector.config.mode.value if detector is not None else TriggerMode.OFF.value
+        threshold = (
+            detector.config.ai_noise_floor_dbfs
+            if detector is not None and detector.config.mode == TriggerMode.AI
+            else (detector.config.threshold_dbfs if detector is not None else -35.0)
+        )
+        state = (
+            TriggerState.RECORDING
+            if is_manual
+            else (detector.state if detector is not None else TriggerState.IDLE)
+        )
+        self._on_status(
+            AudioStatusEvent(
+                camera_id=camera_id,
+                timestamp=now,
+                rms_dbfs=-90.0,
+                peak_dbfs=-90.0,
+                state=state,
+                threshold_dbfs=threshold,
+                trigger_enabled=trigger_enabled,
+                trigger_mode=trigger_mode,
+                manual_recording=is_manual,
+                manual_elapsed_seconds=0.0 if is_manual else None,
+                remaining_seconds=None,
+                max_remaining_seconds=None,
+                trigger_reason="manual" if is_manual else None,
+            )
+        )
 
     async def restart_camera(self, camera: Camera) -> None:
         """Restart monitoring for a camera (or stop it if disabled)."""

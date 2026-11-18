@@ -1,6 +1,7 @@
 """SQLite persistence for recording clips and trigger configuration overrides."""
 
 import sqlite3
+from collections.abc import Callable
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -15,8 +16,13 @@ from ipcamera.domain.models import (
 class SqliteStorage:
     """Lightweight SQLite store for clips and per-camera trigger overrides."""
 
-    def __init__(self, db_path: Path) -> None:
+    def __init__(
+        self,
+        db_path: Path,
+        on_clips_changed: Callable[[str | None], None] | None = None,
+    ) -> None:
         self._db_path = db_path
+        self._on_clips_changed = on_clips_changed
         self._db_path.parent.mkdir(parents=True, exist_ok=True)
         self._init_schema()
 
@@ -76,6 +82,8 @@ class SqliteStorage:
                     clip.trigger_reason,
                 ),
             )
+        if self._on_clips_changed is not None:
+            self._on_clips_changed(clip.camera_id)
 
     def list_recent(self, camera_id: str | None = None, limit: int = 50) -> list[RecordingClip]:
         """Return recent clips ordered newest first."""
@@ -111,6 +119,8 @@ class SqliteStorage:
         with self._connect() as conn:
             conn.execute("DELETE FROM clips WHERE id = ?", (clip_id,))
         clip.file_path.unlink(missing_ok=True)
+        if self._on_clips_changed is not None:
+            self._on_clips_changed(clip.camera_id)
         return clip
 
     def prune_old_clips(

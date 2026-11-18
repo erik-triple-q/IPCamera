@@ -72,6 +72,13 @@ class AudioStatusBroadcaster:
         )
         self._loop.create_task(self._broadcast(payload))
 
+    def publish_clips_changed(self, camera_id: str | None = None) -> None:
+        """Thread-safely notify connected clients that persisted clips changed."""
+        if not self._clients or self._loop is None or self._loop.is_closed():
+            return
+        payload = json.dumps({"type": "clips_changed", "camera_id": camera_id})
+        self._loop.call_soon_threadsafe(self._loop.create_task, self._broadcast(payload))
+
     async def _broadcast(self, payload: str) -> None:
         dead: list[WebSocket] = []
         for ws in list(self._clients):

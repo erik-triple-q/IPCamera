@@ -53,22 +53,87 @@ function supportedMseCodecs() {
   );
 }
 
-function startHlsStream(cameraId, videoEl, statusEl) {
-  statusEl.textContent = "Live (HLS)";
-  muteVideoElement(videoEl);
-  videoEl.srcObject = null;
-  videoEl.src = `/api/hls/stream.m3u8?src=${encodeURIComponent(cameraId)}`;
-  videoEl.play().catch(() => {});
+const STREAM_RETRY_DELAYS_MS = [3000, 5000, 8000, 12000, 20000];
+const STREAM_STARTUP_TIMEOUT_MS = 18000;
+const STREAM_STALL_TIMEOUT_MS = 25000;
+const activeStreams = new Map();
+
+function nextRetryDelay(attempt) {
+  const base = STREAM_RETRY_DELAYS_MS[Math.min(attempt, STREAM_RETRY_DELAYS_MS.length - 1)];
+  return base + Math.floor(Math.random() * 500);
 }
 
-function startMseStream(cameraId, videoEl, statusEl) {
+function startHlsStream(cameraId, videoEl, statusEl, attempt = 0) {
+  const prev = activeStreams.get(cameraId);
+  if (prev) prev.stop();
+
+  let closed = false;
+  let retryTimer = null;
+  let startupTimer = null;
+
+  const stop = () => {
+    closed = true;
+    clearTimeout(retryTimer);
+    clearTimeout(startupTimer);
+    videoEl.removeEventListener("playing", onPlaying);
+    videoEl.removeEventListener("loadeddata", onPlaying);
+    videoEl.removeEventListener("error", onError);
+  };
+
+  const scheduleRetry = (reason) => {
+    if (closed) return;
+    stop();
+    const delay = nextRetryDelay(attempt);
+    statusEl.textContent = `${reason} (${attempt + 1})…`;
+    retryTimer = setTimeout(() => {
+      startHlsStream(cameraId, videoEl, statusEl, attempt + 1);
+    }, delay);
+  };
+
+  const onPlaying = () => {
+    clearTimeout(startupTimer);
+    attempt = 0;
+    statusEl.textContent = "Live (HLS)";
+  };
+
+  const onError = () => scheduleRetry("Herverbinden");
+
+  activeStreams.set(cameraId, {
+    stop,
+    checkHealth: () => {
+      if (!closed && videoEl.error) {
+        scheduleRetry("Herverbinden");
+      }
+    },
+  });
+
+  statusEl.textContent = attempt > 0 ? `Verbinden (HLS, poging ${attempt + 1})…` : "Verbinden (HLS)…";
+  muteVideoElement(videoEl);
+  videoEl.addEventListener("playing", onPlaying);
+  videoEl.addEventListener("loadeddata", onPlaying);
+  videoEl.addEventListener("error", onError);
+  videoEl.srcObject = null;
+  videoEl.src = `/api/hls/stream.m3u8?src=${encodeURIComponent(cameraId)}&_t=${Date.now()}`;
+  videoEl.play().catch(() => {});
+
+  startupTimer = setTimeout(() => {
+    if (!closed && videoEl.readyState < 2 && videoEl.videoWidth === 0) {
+      scheduleRetry("Geen beeld, opnieuw");
+    }
+  }, STREAM_STARTUP_TIMEOUT_MS);
+}
+
+function startMseStream(cameraId, videoEl, statusEl, attempt = 0) {
   const codecs = supportedMseCodecs();
   if (codecs.length === 0) {
-    startHlsStream(cameraId, videoEl, statusEl);
+    startHlsStream(cameraId, videoEl, statusEl, attempt);
     return;
   }
 
-  statusEl.textContent = "Verbinden (MSE)…";
+  const prev = activeStreams.get(cameraId);
+  if (prev) prev.stop();
+
+  statusEl.textContent = attempt > 0 ? `Herverbinden (poging ${attempt + 1})…` : "Verbinden (MSE)…";
   muteVideoElement(videoEl);
 
   const ms = new MediaSource();
@@ -80,24 +145,106 @@ function startMseStream(cameraId, videoEl, statusEl) {
   let sb = null;
   let queue = [];
   let closed = false;
+  let retryTimer = null;
+  let startupTimer = null;
+  let stallInterval = null;
+  let lastFrameTime = Date.now();
+  let lastVideoTime = -1;
+  let hasPlayed = false;
 
-  const cleanup = () => {
+  const markLive = () => {
+    if (closed) return;
+    if (!hasPlayed) {
+      hasPlayed = true;
+      attempt = 0;
+      clearTimeout(startupTimer);
+    }
+    lastFrameTime = Date.now();
+    statusEl.textContent = "Live (MSE)";
+  };
+
+  const stop = () => {
     closed = true;
+    clearTimeout(retryTimer);
+    clearTimeout(startupTimer);
+    clearInterval(stallInterval);
+    videoEl.removeEventListener("playing", markLive);
+    videoEl.removeEventListener("loadeddata", markLive);
+    videoEl.removeEventListener("canplay", markLive);
+    videoEl.removeEventListener("error", onVideoError);
     if (ws && ws.readyState < WebSocket.CLOSING) {
+      ws.onclose = null;
+      ws.onerror = null;
       ws.close();
     }
     URL.revokeObjectURL(objectUrl);
   };
 
+  const scheduleRetry = (reason) => {
+    if (closed) return;
+    stop();
+    const nextAttempt = hasPlayed ? 0 : attempt + 1;
+    const delay = nextRetryDelay(nextAttempt);
+    statusEl.textContent = `${reason}${nextAttempt > 0 ? ` (poging ${nextAttempt})` : ""}…`;
+    retryTimer = setTimeout(() => {
+      startMseStream(cameraId, videoEl, statusEl, nextAttempt);
+    }, delay);
+  };
+
+  const onVideoError = () => {
+    if (videoEl.error) {
+      scheduleRetry("Decoder fout, herverbinden");
+    }
+  };
+
+  videoEl.addEventListener("playing", markLive);
+  videoEl.addEventListener("loadeddata", markLive);
+  videoEl.addEventListener("canplay", markLive);
+  videoEl.addEventListener("error", onVideoError);
+
+  activeStreams.set(cameraId, {
+    stop,
+    checkHealth: () => {
+      if (!closed && videoEl.error) {
+        scheduleRetry("Herverbinden");
+      }
+    },
+  });
+
   const flushQueue = () => {
-    if (!sb || sb.updating || queue.length === 0 || ms.readyState !== "open") return;
+    if (closed || !sb || sb.updating || queue.length === 0) return;
+    if (ms.readyState === "closed" || videoEl.error) {
+      scheduleRetry("Stream herstarten");
+      return;
+    }
+    if (ms.readyState !== "open") return;
     const chunk = queue.shift();
     try {
       sb.appendBuffer(chunk);
     } catch {
       queue = [];
+      if (ms.readyState === "closed" || videoEl.error) {
+        scheduleRetry("Buffer fout, herverbinden");
+      }
     }
   };
+
+  startupTimer = setTimeout(() => {
+    if (!closed && !hasPlayed && videoEl.readyState < 2 && videoEl.videoWidth === 0) {
+      scheduleRetry("Geen beeld, opnieuw");
+    }
+  }, STREAM_STARTUP_TIMEOUT_MS);
+
+  stallInterval = setInterval(() => {
+    if (closed || document.hidden || !hasPlayed) return;
+    const now = Date.now();
+    if (videoEl.currentTime !== lastVideoTime && !videoEl.paused) {
+      lastVideoTime = videoEl.currentTime;
+      lastFrameTime = now;
+    } else if (now - lastFrameTime > STREAM_STALL_TIMEOUT_MS) {
+      scheduleRetry("Stream bevroren, herverbinden");
+    }
+  }, 5000);
 
   ms.addEventListener("sourceopen", () => {
     if (closed) return;
@@ -106,10 +253,12 @@ function startMseStream(cameraId, videoEl, statusEl) {
     ws.binaryType = "arraybuffer";
 
     ws.onopen = () => {
+      if (closed) return;
       ws.send(JSON.stringify({ type: "mse", value: codecs.join(",") }));
     };
 
     ws.onmessage = (event) => {
+      if (closed) return;
       if (typeof event.data === "string") {
         let msg;
         try {
@@ -117,12 +266,17 @@ function startMseStream(cameraId, videoEl, statusEl) {
         } catch {
           return;
         }
+        if (msg.type === "error") {
+          scheduleRetry("Stream fout, herverbinden");
+          return;
+        }
         if (msg.type === "mse" && !sb && ms.readyState === "open") {
           try {
             sb = ms.addSourceBuffer(msg.value);
             sb.mode = "segments";
+            sb.addEventListener("error", () => scheduleRetry("Buffer fout, herverbinden"));
             sb.addEventListener("updateend", () => {
-              if (!sb || sb.updating || ms.readyState !== "open") return;
+              if (closed || !sb || sb.updating || ms.readyState !== "open") return;
               if (sb.buffered.length > 0) {
                 const start = sb.buffered.start(0);
                 const end = sb.buffered.end(sb.buffered.length - 1);
@@ -138,18 +292,25 @@ function startMseStream(cameraId, videoEl, statusEl) {
                   }
                 }
               }
+              if (videoEl.readyState >= 2 || videoEl.videoWidth > 0) {
+                markLive();
+              }
+              if (videoEl.paused && videoEl.readyState >= 2) {
+                videoEl.play().catch(() => {});
+              }
               flushQueue();
             });
-            statusEl.textContent = "Live (MSE)";
+            statusEl.textContent = "Bufferen…";
             videoEl.play().catch(() => {});
           } catch {
-            cleanup();
-            startHlsStream(cameraId, videoEl, statusEl);
+            stop();
+            startHlsStream(cameraId, videoEl, statusEl, 0);
           }
         }
         return;
       }
 
+      lastFrameTime = Date.now();
       if (queue.length > 30) {
         queue = queue.slice(-10);
       }
@@ -157,14 +318,17 @@ function startMseStream(cameraId, videoEl, statusEl) {
       flushQueue();
     };
 
-    ws.onclose = () => {
-      if (closed) return;
-      cleanup();
-      statusEl.textContent = "Herverbinden…";
-      setTimeout(() => startMseStream(cameraId, videoEl, statusEl), 2000);
-    };
+    ws.onclose = () => scheduleRetry("Herverbinden");
   });
 }
+
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) {
+    for (const stream of activeStreams.values()) {
+      stream.checkHealth();
+    }
+  }
+});
 
 const AI_CLASS_LABELS = {
   speech: "Spraak",
@@ -443,15 +607,40 @@ function renderCameraCard(cam) {
   recBtn.addEventListener("click", async () => {
     const isActive = recBtn.classList.contains("active");
     const action = isActive ? "stop" : "start";
+    const recLabel = recBtn.querySelector(".rec-label");
+    const stateEl = card.querySelector(`#state-${cam.id}`);
     recBtn.disabled = true;
+    recBtn.dataset.pending = "true";
+    recLabel.textContent = isActive ? "Stoppen…" : "Starten…";
     try {
       const res = await fetch(`/api/cameras/${cam.id}/record/${action}`, { method: "POST" });
       if (res.ok) {
-        recBtn.classList.toggle("active", !isActive);
-        recBtn.setAttribute("aria-pressed", String(!isActive));
-        recBtn.querySelector(".rec-label").textContent = !isActive ? "Stop" : "Rec";
+        const nowActive = !isActive;
+        recBtn.classList.toggle("active", nowActive);
+        recBtn.setAttribute("aria-pressed", String(nowActive));
+        recLabel.textContent = nowActive ? "Stop" : "Rec";
+        if (stateEl) {
+          if (nowActive) {
+            stateEl.textContent = "recording · handmatig 00:00";
+            stateEl.className = "state-badge recording";
+          } else {
+            const cur = cameraStateMap.get(cam.id);
+            const trigOn = cur && cur.triggers_enabled !== false;
+            stateEl.textContent = trigOn ? "idle" : "triggers uit";
+            stateEl.className = trigOn ? "state-badge" : "state-badge disabled";
+          }
+        }
+        const vid = card.querySelector(`#video-${cam.id}`);
+        if (vid) {
+          vid.dataset.recording = nowActive ? "true" : "false";
+        }
+      } else {
+        recLabel.textContent = isActive ? "Stop" : "Rec";
       }
+    } catch {
+      recLabel.textContent = isActive ? "Stop" : "Rec";
     } finally {
+      delete recBtn.dataset.pending;
       recBtn.disabled = false;
     }
   });
@@ -634,6 +823,17 @@ function connectAudioWs() {
   };
   ws.onmessage = (event) => {
     const msg = JSON.parse(event.data);
+    if (msg.type === "clips_changed") {
+      loadStorageSummary();
+      if (msg.camera_id) {
+        const toggle = document.getElementById(`clips-toggle-${msg.camera_id}`);
+        const body = document.getElementById(`clips-body-${msg.camera_id}`);
+        if (toggle && body && toggle.getAttribute("aria-expanded") === "true") {
+          loadCameraClipsTable(msg.camera_id, body);
+        }
+      }
+      return;
+    }
     const nowMs = performance.now();
     let camUi = uiThrottle.get(msg.camera_id);
     if (!camUi) {
@@ -688,6 +888,7 @@ function connectAudioWs() {
     const videoEl = document.getElementById(`video-${msg.camera_id}`);
     const recBtn = document.getElementById(`rec-${msg.camera_id}`);
     const aiEl = document.getElementById(`ai-${msg.camera_id}`);
+    const cam = cameraStateMap.get(msg.camera_id);
     if (rmsEl && nowMs - camUi.lastRmsAt >= 300) {
       camUi.lastRmsAt = nowMs;
       rmsEl.textContent = camUi.smoothedRms.toFixed(1);
@@ -697,7 +898,6 @@ function connectAudioWs() {
       fillEl.style.width = `${dbfsToPercent(camUi.smoothedRms)}%`;
     }
     if (aiEl) {
-      const cam = cameraStateMap.get(msg.camera_id);
       const audioAllowed =
         msg.trigger_enabled !== false && (!cam || cam.triggers_enabled !== false);
       if (audioAllowed && msg.ai_label) {
@@ -714,7 +914,7 @@ function connectAudioWs() {
       }
       syncDetectionIdle(msg.camera_id);
     }
-    if (recBtn && typeof msg.manual_recording === "boolean") {
+    if (recBtn && !recBtn.dataset.pending && typeof msg.manual_recording === "boolean") {
       const wasActive = recBtn.classList.contains("active");
       if (wasActive !== msg.manual_recording) {
         recBtn.classList.toggle("active", msg.manual_recording);

@@ -437,4 +437,29 @@ cameraFilter.addEventListener("change", () => {
 });
 refreshClipsBtn.addEventListener("click", loadClips);
 
+let clipsRefreshTimer = null;
+
+function connectClipsWs() {
+  const proto = location.protocol === "https:" ? "wss" : "ws";
+  const ws = new WebSocket(`${proto}://${location.host}/ws/audio-levels`);
+  ws.onmessage = (event) => {
+    let msg;
+    try {
+      msg = JSON.parse(event.data);
+    } catch {
+      return;
+    }
+    if (msg.type === "clips_changed") {
+      clearTimeout(clipsRefreshTimer);
+      clipsRefreshTimer = setTimeout(() => {
+        loadClips().catch(() => {});
+      }, 250);
+    }
+  };
+  ws.onclose = () => {
+    setTimeout(connectClipsWs, 3000);
+  };
+}
+
 loadCameraFilter().then(loadClips);
+connectClipsWs();

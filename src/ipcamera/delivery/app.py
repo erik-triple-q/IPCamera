@@ -137,14 +137,17 @@ def create_app(
     load_dotenv()
     cfg = settings or AppSettings()
     clock = SystemClock()
-    storage = SqliteStorage(cfg.data_dir / "ipcamera.db")
+    broadcaster = AudioStatusBroadcaster()
+    storage = SqliteStorage(
+        cfg.data_dir / "ipcamera.db",
+        on_clips_changed=broadcaster.publish_clips_changed,
+    )
     camera_repo = YamlCameraRepository(cfg.cameras_file, storage)
     go2rtc = Go2RtcClient(
         base_url=cfg.go2rtc_url,
         config_path=cfg.go2rtc_config_file,
         rtsp_port=cfg.go2rtc_rtsp_port,
     )
-    broadcaster = AudioStatusBroadcaster()
     probe_cache: dict[str, ProbeResult] = {}
     audio_source = FfmpegAudioSource(rtsp_port=cfg.go2rtc_rtsp_port)
     recorder = FfmpegClipRecorder(

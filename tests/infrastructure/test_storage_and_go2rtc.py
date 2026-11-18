@@ -122,3 +122,22 @@ def test_sqlite_prune_old_clips_removes_expired_files(tmp_path: Path) -> None:
     assert not old_file.exists()
     assert new_file.exists()
     assert [c.id for c in store.list_recent()] == ["new"]
+
+
+def test_sqlite_storage_notifies_on_clip_save_and_delete(tmp_path: Path) -> None:
+    events: list[str | None] = []
+    store = SqliteStorage(tmp_path / "notify.db", on_clips_changed=events.append)
+    clip_file = tmp_path / "c1.mp4"
+    clip_file.write_bytes(b"mp4")
+    store.save(
+        RecordingClip(
+            id="c1",
+            camera_id="rlc520a",
+            started_at=datetime(2026, 11, 19, 0, 15, 0, tzinfo=UTC),
+            duration_seconds=12.0,
+            peak_dbfs=-25.0,
+            file_path=clip_file,
+        )
+    )
+    store.delete("c1")
+    assert events == ["rlc520a", "rlc520a"]
