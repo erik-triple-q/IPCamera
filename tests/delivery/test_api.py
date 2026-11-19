@@ -423,3 +423,16 @@ def test_info_page_and_api_return_camera_audio_profiles(tmp_path: Path) -> None:
         assert len(body["cameras"]) == 1
         assert body["cameras"][0]["audio_mode"] == "auto"
         assert body["cameras"][0]["effective_audio_mode"] == "resample"
+
+
+def test_patch_trigger_persists_speech_bandpass(tmp_path: Path) -> None:
+    with _make_client(tmp_path) as client:
+        res = client.patch(
+            "/api/cameras/rlc520a/trigger",
+            json={"speech_bandpass": True},
+        )
+        assert res.status_code == 200
+        assert res.json()["audio_trigger"]["speech_bandpass"] is True
+
+        cams = client.get("/api/cameras").json()
+        assert cams[0]["audio_trigger"]["speech_bandpass"] is True

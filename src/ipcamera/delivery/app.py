@@ -567,7 +567,10 @@ def create_app(
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         updated_cam = cam.model_copy(update={"audio_trigger": new_trigger})
         await asyncio.to_thread(camera_repo.upsert, updated_cam)
-        monitor.update_trigger_config(camera_id, new_trigger)
+        if start_monitor and new_trigger.speech_bandpass != cam.audio_trigger.speech_bandpass:
+            await monitor.restart_camera(updated_cam)
+        else:
+            monitor.update_trigger_config(camera_id, new_trigger)
         return CameraOut.from_domain(updated_cam)
 
     @app.patch("/api/cameras/{camera_id}/vision", response_model=CameraOut)

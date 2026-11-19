@@ -52,7 +52,12 @@ class ClipRepository(Protocol):
 class AudioStreamSource(Protocol):
     """Yields raw 16-bit signed little-endian mono PCM chunks for a camera."""
 
-    def stream_pcm(self, camera_id: str) -> AsyncIterator[bytes]:
+    def stream_pcm(
+        self,
+        camera_id: str,
+        *,
+        speech_bandpass: bool = False,
+    ) -> AsyncIterator[bytes]:
         """Yield consecutive PCM16 audio chunks."""
         ...
 

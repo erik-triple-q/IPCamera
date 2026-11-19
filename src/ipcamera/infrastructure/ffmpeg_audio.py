@@ -8,6 +8,26 @@ from collections.abc import AsyncIterator
 logger = logging.getLogger(__name__)
 
 _CHUNK_BYTES = 3200  # 100 ms of 16 kHz mono 16-bit PCM
+_SPEECH_BANDPASS_FILTER = "highpass=f=300,lowpass=f=3400"
+
+
+def build_pcm_ffmpeg_command(rtsp_url: str, *, speech_bandpass: bool = False) -> list[str]:
+    """Build ffmpeg arguments to decode an RTSP audio stream to 16 kHz mono PCM16."""
+    cmd = [
+        "ffmpeg",
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-rtsp_transport",
+        "tcp",
+        "-i",
+        rtsp_url,
+        "-vn",
+    ]
+    if speech_bandpass:
+        cmd.extend(["-af", _SPEECH_BANDPASS_FILTER])
+    cmd.extend(["-ac", "1", "-ar", "16000", "-f", "s16le", "pipe:1"])
+    return cmd
 
 
 class FfmpegAudioSource:
@@ -17,26 +37,17 @@ class FfmpegAudioSource:
         self._rtsp_host = rtsp_host
         self._rtsp_port = rtsp_port
 
-    async def stream_pcm(self, camera_id: str) -> AsyncIterator[bytes]:
+    async def stream_pcm(
+        self,
+        camera_id: str,
+        *,
+        speech_bandpass: bool = False,
+    ) -> AsyncIterator[bytes]:
         """Spawn ffmpeg and yield 100ms PCM16 chunks until the stream ends."""
         rtsp_url = f"rtsp://{self._rtsp_host}:{self._rtsp_port}/{camera_id}"
+        cmd = build_pcm_ffmpeg_command(rtsp_url, speech_bandpass=speech_bandpass)
         proc = await asyncio.create_subprocess_exec(
-            "ffmpeg",
-            "-hide_banner",
-            "-loglevel",
-            "error",
-            "-rtsp_transport",
-            "tcp",
-            "-i",
-            rtsp_url,
-            "-vn",
-            "-ac",
-            "1",
-            "-ar",
-            "16000",
-            "-f",
-            "s16le",
-            "pipe:1",
+            *cmd,
             stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,

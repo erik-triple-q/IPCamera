@@ -177,6 +177,10 @@ function renderCameraDetail() {
             <label>Min. AI-zekerheid (0.05–1.0)</label>
             <input type="number" name="ai_min_confidence" min="0.05" max="1.0" step="0.05" value="${trig.ai_min_confidence ?? 0.30}" />
           </div>
+          <label class="checkbox-row wide mode-field mode-active">
+            <input type="checkbox" name="speech_bandpass" ${trig.speech_bandpass ? "checked" : ""} />
+            Spraakfilter (300–3400 Hz, negeert lage wind en brom)
+          </label>
         </div>
       </fieldset>
 
@@ -279,7 +283,11 @@ function renderCameraDetail() {
         <div class="setup-form">
           <div class="field">
             <label>Min. zekerheid (0.10–1.0)</label>
-            <input type="number" name="min_confidence" min="0.1" max="1.0" step="0.05" value="${vis.min_confidence ?? 0.45}" />
+            <input type="number" name="min_confidence" min="0.1" max="1.0" step="0.05" value="${vis.min_confidence ?? 0.6}" />
+          </div>
+          <div class="field">
+            <label>Bewegingsdrempel (0–0.50)</label>
+            <input type="number" name="motion_threshold" min="0" max="0.5" step="0.002" value="${vis.motion_threshold ?? 0.008}" />
           </div>
           <div class="field">
             <label>Interval (sec)</label>
@@ -448,6 +456,7 @@ function bindCameraForms(cam) {
       cooldown_seconds: Number(trigForm.querySelector('input[name="cooldown_seconds"]').value),
       ai_min_confidence: Number(trigForm.querySelector('input[name="ai_min_confidence"]').value || 0.3),
       ai_classes: [...trigForm.querySelectorAll('input[name="ai_class"]:checked')].map((el) => el.value),
+      speech_bandpass: trigForm.querySelector('input[name="speech_bandpass"]').checked,
     };
     const res = await fetch(`/api/cameras/${cam.id}/trigger`, {
       method: "PATCH",
@@ -486,12 +495,14 @@ function bindCameraForms(cam) {
   visionForm.addEventListener("submit", async (e) => {
     e.preventDefault();
     setBanner(visionMsg, "Opslaan…");
+    const motionRaw = visionForm.querySelector('input[name="motion_threshold"]').value;
     const payload = {
       enabled: visionEnabledCb.checked,
       classes: [...visionForm.querySelectorAll('input[name="vision_class"]:checked')].map(
         (el) => el.value,
       ),
-      min_confidence: Number(visionForm.querySelector('input[name="min_confidence"]').value || 0.45),
+      min_confidence: Number(visionForm.querySelector('input[name="min_confidence"]').value || 0.6),
+      motion_threshold: motionRaw === "" ? 0.008 : Number(motionRaw),
       poll_interval_seconds: Number(
         visionForm.querySelector('input[name="poll_interval_seconds"]').value || 1.0,
       ),

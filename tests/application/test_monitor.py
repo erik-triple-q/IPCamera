@@ -30,7 +30,12 @@ class FakeClock:
 
 
 class FakeAudioSource:
-    async def stream_pcm(self, camera_id: str) -> AsyncIterator[bytes]:
+    async def stream_pcm(
+        self,
+        camera_id: str,
+        *,
+        speech_bandpass: bool = False,
+    ) -> AsyncIterator[bytes]:
         if False:
             yield b""
 

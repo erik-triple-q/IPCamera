@@ -96,6 +96,7 @@ class VisionMonitorService:
         """Stop vision polling for a single camera."""
         task = self._tasks.pop(camera_id, None)
         self._prev_thumbs.pop(camera_id, None)
+        self._consecutive_hits.pop(camera_id, None)
         if task is not None:
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
@@ -117,6 +118,7 @@ class VisionMonitorService:
             await asyncio.gather(*tasks, return_exceptions=True)
         self._tasks.clear()
         self._prev_thumbs.clear()
+        self._consecutive_hits.clear()
         for camera_id in list(self._recording_until):
             await self._finalize_recording(camera_id)
 
@@ -149,7 +151,14 @@ class VisionMonitorService:
             thumb = await asyncio.to_thread(decode_gray_thumb, jpeg_bytes)
             prev = self._prev_thumbs.get(camera.id)
             self._prev_thumbs[camera.id] = thumb
-            if prev is not None and compute_motion_score(prev, thumb) < vision_cfg.motion_threshold:
+            pending_confirm = (
+                0 < self._consecutive_hits.get(camera.id, 0) < vision_cfg.min_consecutive_frames
+            )
+            if (
+                prev is not None
+                and not pending_confirm
+                and compute_motion_score(prev, thumb) < vision_cfg.motion_threshold
+            ):
                 self._consecutive_hits[camera.id] = 0
                 await self._maybe_stop_recording(camera.id, now)
                 self._emit_status(camera.id, now, [])

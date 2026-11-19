@@ -243,7 +243,10 @@ class AudioMonitorService:
                 if self._preroll_enabled.get(camera_id, True):
                     await self._recorder.start_buffer(camera_id, detector.config.pre_roll_seconds)
                 try:
-                    async for chunk in self._audio_source.stream_pcm(camera_id):
+                    async for chunk in self._audio_source.stream_pcm(
+                        camera_id,
+                        speech_bandpass=detector.config.speech_bandpass,
+                    ):
                         await self.process_pcm_chunk(camera_id, chunk, detector)
                 except asyncio.CancelledError:
                     if detector.state == TriggerState.RECORDING:

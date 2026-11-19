@@ -287,3 +287,67 @@ async def test_vision_requires_consecutive_frames_to_filter_false_positives() ->
     second = await service.process_snapshot(cam, frame)
     assert len(second) == 1
     assert recorder.started == [("foscam_x5", "person")]
+
+
+async def test_vision_confirms_pending_detection_even_when_second_frame_is_still() -> None:
+    clock = FakeClock(datetime(2026, 11, 19, 0, 45, 0, tzinfo=UTC))
+    detector = FakeVisionDetector(
+        [
+            VisionDetection(
+                label="person",
+                confidence=0.78,
+                category=VisionClass.PERSON,
+                bbox=BoundingBox(0.2, 0.2, 0.5, 0.8),
+            )
+        ]
+    )
+    recorder = FakeRecorder()
+    events: list[VisionStatusEvent] = []
+    service = VisionMonitorService(
+        clock=clock,
+        snapshot_source=FakeSnapshotSource(),
+        detector=detector,
+        recorder=recorder,
+        clip_repo=FakeClipRepo(),
+        on_status=events.append,
+    )
+    cam = Camera(
+        id="foscam_mps5020",
+        name="Foscam X5",
+        vendor="foscam",
+        model="X5",
+        rtsp_url="rtsp://example/main",
+        vision=VisionConfig(
+            enabled=True,
+            classes=[VisionClass.PERSON],
+            motion_threshold=0.05,
+            min_consecutive_frames=2,
+        ),
+    )
+    frame_a = _make_jpeg((40, 40, 40))
+    frame_b = _make_jpeg((220, 220, 220))
+
+    # Frame 1: motion triggers YOLO, 1st hit is pending confirmation
+    await service.process_snapshot(cam, frame_a)
+    assert recorder.started == []
+    assert detector.calls == 1
+
+    # Frame 2: person stops moving (identical frame), confirmation still runs YOLO
+    clock.advance(1.0)
+    confirmed = await service.process_snapshot(cam, frame_a)
+    assert len(confirmed) == 1
+    assert detector.calls == 2
+    assert recorder.started == [("foscam_mps5020", "person")]
+    assert events[-1].label == "person"
+    assert events[-1].recording is True
+
+    # Frame 3: once confirmed, identical still frame is gated again
+    clock.advance(1.0)
+    await service.process_snapshot(cam, frame_a)
+    assert detector.calls == 2
+
+    # Motion resumes and object is gone -> consecutive hits reset
+    detector.detections = []
+    clock.advance(1.0)
+    assert await service.process_snapshot(cam, frame_b) == []
+    assert detector.calls == 3

@@ -201,6 +201,7 @@ class TriggerUpdateIn(BaseModel):
     ai_noise_floor_dbfs: float | None = Field(default=None, ge=-90.0, le=-10.0)
     ai_classes: list[AudioClassGroup] | None = None
     ai_min_confidence: float | None = Field(default=None, ge=0.05, le=1.0)
+    speech_bandpass: bool | None = None
 
 
 class VisionUpdateIn(BaseModel):

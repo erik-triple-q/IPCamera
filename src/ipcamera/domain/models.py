@@ -53,6 +53,7 @@ class AudioTriggerConfig(BaseModel):
     ai_noise_floor_dbfs: float = Field(default=-60.0, ge=-90.0, le=-10.0)
     ai_classes: list[AudioClassGroup] = Field(default_factory=list)
     ai_min_confidence: float = Field(default=0.40, ge=0.05, le=1.0)
+    speech_bandpass: bool = False
 
     @model_validator(mode="before")
     @classmethod
