@@ -21,6 +21,8 @@ _NUM_MEL_BINS = 64
 _MEL_MIN_HZ = 125.0
 _MEL_MAX_HZ = 7500.0
 _LOG_OFFSET = 0.001
+_MAPPED_FALLBACK_MIN_SCORE = 0.20
+_MAPPED_FALLBACK_MIN_RATIO = 0.50
 
 
 def _hz_to_mel(hz: npt.NDArray[np.float64] | float) -> npt.NDArray[np.float64]:
@@ -87,6 +89,48 @@ def load_yamnet_class_names(csv_path: Path) -> list[str]:
     return names
 
 
+def select_best_classification(
+    scores: npt.NDArray[np.float32],
+    class_names: list[str],
+    mapped_indices: list[int] | None = None,
+) -> AudioClassification:
+    """Pick top AudioSet label, preferring a strong mapped target over generic parents."""
+    top_idx = int(np.argmax(scores))
+    top_score = float(scores[top_idx])
+    top_label = class_names[top_idx] if top_idx < len(class_names) else f"class_{top_idx}"
+    top_category = AUDIOSET_TO_GROUP.get(top_label)
+
+    if top_category is None and top_label != "Silence":
+        indices = (
+            mapped_indices
+            if mapped_indices is not None
+            else [
+                i
+                for i, name in enumerate(class_names)
+                if i < len(scores) and name in AUDIOSET_TO_GROUP
+            ]
+        )
+        if indices:
+            best_mapped_idx = max(indices, key=lambda i: float(scores[i]))
+            best_mapped_score = float(scores[best_mapped_idx])
+            if (
+                best_mapped_score >= _MAPPED_FALLBACK_MIN_SCORE
+                and best_mapped_score >= top_score * _MAPPED_FALLBACK_MIN_RATIO
+            ):
+                mapped_label = class_names[best_mapped_idx]
+                return AudioClassification(
+                    label=mapped_label,
+                    confidence=round(best_mapped_score, 3),
+                    category=AUDIOSET_TO_GROUP[mapped_label],
+                )
+
+    return AudioClassification(
+        label=top_label,
+        confidence=round(top_score, 3),
+        category=top_category,
+    )
+
+
 class YamnetOnnxClassifier:
     """CPU-only ONNX Runtime wrapper for Google YAMNet AudioSet classification."""
 
@@ -96,6 +140,7 @@ class YamnetOnnxClassifier:
         self._session: object | None = None
         self._input_name: str = ""
         self._class_names: list[str] = []
+        self._mapped_indices: list[int] = []
         self._warned_missing = False
 
     def is_ready(self) -> bool:
@@ -123,6 +168,9 @@ class YamnetOnnxClassifier:
         )
         self._input_name = str(session.get_inputs()[0].name)
         self._class_names = load_yamnet_class_names(self._class_map_path)
+        self._mapped_indices = [
+            i for i, name in enumerate(self._class_names) if name in AUDIOSET_TO_GROUP
+        ]
         self._session = session
         return True
 
@@ -136,14 +184,4 @@ class YamnetOnnxClassifier:
         patch = waveform_to_log_mel_patch(waveform)
         outputs = self._session.run(None, {self._input_name: patch})  # type: ignore[attr-defined]
         scores = np.asarray(outputs[0], dtype=np.float32).squeeze()
-
-        top_idx = int(np.argmax(scores))
-        confidence = float(scores[top_idx])
-        label = (
-            self._class_names[top_idx] if top_idx < len(self._class_names) else f"class_{top_idx}"
-        )
-        return AudioClassification(
-            label=label,
-            confidence=round(confidence, 3),
-            category=AUDIOSET_TO_GROUP.get(label),
-        )
+        return select_best_classification(scores, self._class_names, self._mapped_indices)

@@ -10,6 +10,7 @@ from ipcamera.infrastructure.yamnet import (
     YamnetOnnxClassifier,
     load_yamnet_class_names,
     pcm16_to_float32_waveform,
+    select_best_classification,
 )
 
 
@@ -40,3 +41,32 @@ def test_classifier_returns_none_gracefully_when_model_missing(tmp_path: Path) -
     clf = YamnetOnnxClassifier(models_dir=tmp_path)
     assert clf.is_ready() is False
     assert clf.classify_pcm16(b"\x00\x00" * 100) is None
+
+
+def test_select_best_classification_prefers_strong_mapped_child_over_generic_parent() -> None:
+    names = ["Silence", "Animal", "Domestic animals, pets", "Dog", "Speech"]
+    scores = np.array([0.01, 0.97, 0.96, 0.936, 0.02], dtype=np.float32)
+
+    result = select_best_classification(scores, names)
+
+    assert result.label == "Dog"
+    assert result.category == AudioClassGroup.DOG
+    assert result.confidence == 0.936
+
+
+def test_select_best_classification_keeps_silence_or_unrelated_dominant_class() -> None:
+    names = ["Silence", "Bird", "Speech", "Cat"]
+
+    silence_res = select_best_classification(
+        np.array([0.95, 0.01, 0.02, 0.0], dtype=np.float32),
+        names,
+    )
+    assert silence_res.label == "Silence"
+    assert silence_res.category is None
+
+    bird_res = select_best_classification(
+        np.array([0.01, 0.85, 0.05, 0.15], dtype=np.float32),
+        names,
+    )
+    assert bird_res.label == "Bird"
+    assert bird_res.category is None
