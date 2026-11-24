@@ -1167,12 +1167,14 @@ body {
   flex-direction: column;
   gap: 0.6rem;
   overflow-y: auto;
-  padding-right: 0.15rem;
+  scrollbar-gutter: stable;
+  padding-right: 0.25rem;
   flex: 1;
   min-height: 0;
 }
 
 .cam-group {
+  flex-shrink: 0;
   background: var(--bg-elevated);
   border: 1px solid var(--border-subtle);
   border-radius: 0;
@@ -1290,6 +1292,7 @@ body {
 }
 
 .day-group {
+  flex-shrink: 0;
   background: var(--bg-surface);
   border: 1px solid var(--border-subtle);
   overflow: hidden;
@@ -1374,6 +1377,7 @@ body {
 }
 
 .clip-item {
+  flex-shrink: 0;
   background: var(--bg-surface);
   border: 1px solid var(--border-subtle);
   border-radius: 0;
