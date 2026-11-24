@@ -85,10 +85,14 @@ class SqliteStorage:
         if self._on_clips_changed is not None:
             self._on_clips_changed(clip.camera_id)
 
-    def list_recent(self, camera_id: str | None = None, limit: int = 50) -> list[RecordingClip]:
-        """Return recent clips ordered newest first."""
+    def list_recent(
+        self,
+        camera_id: str | None = None,
+        limit: int | None = 50,
+    ) -> list[RecordingClip]:
+        """Return recent clips ordered newest first (all clips when limit is None)."""
         with self._connect() as conn:
-            if camera_id is not None:
+            if camera_id is not None and limit is not None:
                 rows = conn.execute(
                     """
                     SELECT * FROM clips
@@ -98,10 +102,23 @@ class SqliteStorage:
                     """,
                     (camera_id, limit),
                 ).fetchall()
-            else:
+            elif camera_id is not None:
+                rows = conn.execute(
+                    """
+                    SELECT * FROM clips
+                    WHERE camera_id = ?
+                    ORDER BY started_at DESC
+                    """,
+                    (camera_id,),
+                ).fetchall()
+            elif limit is not None:
                 rows = conn.execute(
                     "SELECT * FROM clips ORDER BY started_at DESC LIMIT ?",
                     (limit,),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM clips ORDER BY started_at DESC",
                 ).fetchall()
         return [self._row_to_clip(row) for row in rows]
 

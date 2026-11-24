@@ -1289,6 +1289,90 @@ body {
   padding: 0.35rem 0.25rem 0.1rem;
 }
 
+.day-group {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  overflow: hidden;
+}
+
+.day-group-toggle {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.45rem 0.65rem;
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+  text-align: left;
+  color: var(--text-secondary);
+  transition: background 0.15s ease;
+}
+
+.day-group-toggle:hover {
+  background: var(--bg-ice);
+}
+
+.day-group-left {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  min-width: 0;
+}
+
+.day-group-chevron {
+  color: var(--text-muted);
+  flex-shrink: 0;
+  transition: transform 0.18s ease, color 0.15s ease;
+}
+
+.day-group.is-open .day-group-chevron {
+  transform: rotate(90deg);
+  color: var(--accent-teal);
+}
+
+.day-group-name {
+  font-size: 0.76rem;
+  font-weight: 700;
+  text-transform: capitalize;
+  color: var(--accent-teal);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.day-group-count {
+  font-size: 0.7rem;
+  font-weight: 600;
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.day-group-body {
+  display: grid;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows 0.18s ease;
+}
+
+.day-group.is-open .day-group-body {
+  grid-template-rows: 1fr;
+}
+
+.day-group-items {
+  list-style: none;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  padding: 0 0.45rem;
+}
+
+.day-group.is-open .day-group-items {
+  padding: 0.35rem 0.45rem 0.45rem;
+  border-top: 1px solid var(--border-subtle);
+}
+
 .clip-item {
   background: var(--bg-surface);
   border: 1px solid var(--border-subtle);

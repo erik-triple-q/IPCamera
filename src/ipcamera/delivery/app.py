@@ -730,7 +730,7 @@ def create_app(
         )
 
     @app.get("/api/clips")
-    async def list_clips(camera_id: str | None = None, limit: int = 50) -> list[ClipOut]:
+    async def list_clips(camera_id: str | None = None, limit: int | None = None) -> list[ClipOut]:
         clips = await asyncio.to_thread(storage.list_recent, camera_id=camera_id, limit=limit)
         return [ClipOut.from_domain(c) for c in clips]
 

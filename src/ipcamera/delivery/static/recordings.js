@@ -16,6 +16,11 @@ let loadedClips = [];
 let hasInitializedSelection = false;
 const cameraNames = new Map();
 const expandedCameras = new Set();
+const expandedDays = new Set();
+
+function cameraDayId(cameraId, dateKey) {
+  return `${cameraId}|${dateKey}`;
+}
 
 function dayKey(isoString) {
   const d = new Date(isoString);
@@ -68,6 +73,22 @@ function sortClipsNewestFirst(clips) {
   );
 }
 
+function groupClipsByDay(clips) {
+  const days = new Map();
+  for (const clip of clips) {
+    const key = dayKey(clip.started_at);
+    if (!days.has(key)) {
+      days.set(key, {
+        dayKey: key,
+        label: formatDayHeading(clip.started_at),
+        items: [],
+      });
+    }
+    days.get(key).items.push(clip);
+  }
+  return Array.from(days.values());
+}
+
 function groupClipsByCamera(clips) {
   const sorted = sortClipsNewestFirst(clips);
   const groups = new Map();
@@ -78,21 +99,30 @@ function groupClipsByCamera(clips) {
         cameraId: clip.camera_id,
         label: cameraNames.get(clip.camera_id) || clip.camera_id,
         items: [],
+        days: [],
       });
     }
     groups.get(clip.camera_id).items.push(clip);
+  }
+  for (const group of groups.values()) {
+    group.days = groupClipsByDay(group.items);
   }
   return Array.from(groups.values());
 }
 
 function updateToggleAllButton(groups) {
   if (!toggleAllBtn) return;
-  if (groups.length <= 1) {
+  const totalDayGroups = groups.reduce((acc, g) => acc + g.days.length, 0);
+  if (groups.length === 0 || (groups.length === 1 && totalDayGroups <= 1)) {
     toggleAllBtn.classList.add("hidden");
     return;
   }
   toggleAllBtn.classList.remove("hidden");
-  const allExpanded = groups.every((g) => expandedCameras.has(g.cameraId));
+  const allExpanded = groups.every(
+    (g) =>
+      expandedCameras.has(g.cameraId) &&
+      g.days.every((d) => expandedDays.has(cameraDayId(g.cameraId, d.dayKey))),
+  );
   toggleAllBtn.textContent = allExpanded ? "Alles inklappen" : "Alles uitklappen";
 }
 
@@ -129,6 +159,7 @@ function selectClip(clip, { autoplay = true } = {}) {
   }
   activeClipId = clip.id;
   expandedCameras.add(clip.camera_id);
+  expandedDays.add(cameraDayId(clip.camera_id, dayKey(clip.started_at)));
 
   document.querySelectorAll(".clip-item").forEach((el) => {
     el.classList.toggle("active", el.dataset.clipId === clip.id);
@@ -339,28 +370,59 @@ function renderClips(clips) {
 
     const bodyWrap = document.createElement("div");
     bodyWrap.className = "cam-group-body";
-    const itemsUl = document.createElement("ul");
-    itemsUl.className = "cam-group-items";
+    const daysUl = document.createElement("ul");
+    daysUl.className = "cam-group-items";
 
-    const uniqueDays = new Set(group.items.map((c) => dayKey(c.started_at)));
-    const showDaySubheaders = uniqueDays.size > 1;
-    let lastDay = null;
+    for (const day of group.days) {
+      const cdId = cameraDayId(group.cameraId, day.dayKey);
+      const dayOpen = expandedDays.has(cdId);
+      const dayLi = document.createElement("li");
+      dayLi.className = `day-group${dayOpen ? " is-open" : ""}`;
+      dayLi.dataset.dayKey = day.dayKey;
 
-    for (const clip of group.items) {
-      if (showDaySubheaders) {
-        const currentDay = dayKey(clip.started_at);
-        if (currentDay !== lastDay) {
-          lastDay = currentDay;
-          const dayLi = document.createElement("li");
-          dayLi.className = "clip-day-subheader mono";
-          dayLi.textContent = formatDayHeading(clip.started_at);
-          itemsUl.appendChild(dayLi);
-        }
+      const dayBtn = document.createElement("button");
+      dayBtn.type = "button";
+      dayBtn.className = "day-group-toggle";
+      dayBtn.setAttribute("aria-expanded", String(dayOpen));
+      dayBtn.innerHTML = `
+        <span class="day-group-left">
+          <svg class="day-group-chevron" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <polyline points="9 18 15 12 9 6"/>
+          </svg>
+          <span class="day-group-name mono">${day.label}</span>
+        </span>
+        <span class="day-group-count mono">${day.items.length}</span>
+      `;
+
+      const dayBody = document.createElement("div");
+      dayBody.className = "day-group-body";
+      const itemsUl = document.createElement("ul");
+      itemsUl.className = "day-group-items";
+
+      for (const clip of day.items) {
+        itemsUl.appendChild(buildClipRow(clip, false));
       }
-      itemsUl.appendChild(buildClipRow(clip, !showDaySubheaders));
+
+      dayBody.appendChild(itemsUl);
+      dayLi.appendChild(dayBtn);
+      dayLi.appendChild(dayBody);
+
+      dayBtn.addEventListener("click", () => {
+        const nowOpen = !expandedDays.has(cdId);
+        if (nowOpen) {
+          expandedDays.add(cdId);
+        } else {
+          expandedDays.delete(cdId);
+        }
+        dayLi.classList.toggle("is-open", nowOpen);
+        dayBtn.setAttribute("aria-expanded", String(nowOpen));
+        updateToggleAllButton(groups);
+      });
+
+      daysUl.appendChild(dayLi);
     }
 
-    bodyWrap.appendChild(itemsUl);
+    bodyWrap.appendChild(daysUl);
     groupLi.appendChild(headerBtn);
     groupLi.appendChild(bodyWrap);
 
@@ -368,6 +430,14 @@ function renderClips(clips) {
       const nowOpen = !expandedCameras.has(group.cameraId);
       if (nowOpen) {
         expandedCameras.add(group.cameraId);
+        const hasOpenDay = group.days.some((d) =>
+          expandedDays.has(cameraDayId(group.cameraId, d.dayKey)),
+        );
+        if (!hasOpenDay && group.days.length > 0) {
+          expandedDays.add(cameraDayId(group.cameraId, group.days[0].dayKey));
+          renderClips(loadedClips);
+          return;
+        }
       } else {
         expandedCameras.delete(group.cameraId);
       }
@@ -404,7 +474,9 @@ async function loadClips() {
       : null;
     const target = requestedClip || sorted[0];
     expandedCameras.clear();
+    expandedDays.clear();
     expandedCameras.add(target.camera_id);
+    expandedDays.add(cameraDayId(target.camera_id, dayKey(target.started_at)));
     selectClip(target, { autoplay: Boolean(requestedClip) });
   }
 
@@ -414,12 +486,20 @@ async function loadClips() {
 if (toggleAllBtn) {
   toggleAllBtn.addEventListener("click", () => {
     const groups = groupClipsByCamera(loadedClips);
-    const allExpanded = groups.every((g) => expandedCameras.has(g.cameraId));
+    const allExpanded = groups.every(
+      (g) =>
+        expandedCameras.has(g.cameraId) &&
+        g.days.every((d) => expandedDays.has(cameraDayId(g.cameraId, d.dayKey))),
+    );
     if (allExpanded) {
       expandedCameras.clear();
+      expandedDays.clear();
     } else {
       for (const g of groups) {
         expandedCameras.add(g.cameraId);
+        for (const d of g.days) {
+          expandedDays.add(cameraDayId(g.cameraId, d.dayKey));
+        }
       }
     }
     renderClips(loadedClips);

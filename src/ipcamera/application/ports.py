@@ -40,7 +40,11 @@ class ClipRepository(Protocol):
         """Persist a completed recording clip."""
         ...
 
-    def list_recent(self, camera_id: str | None = None, limit: int = 50) -> list[RecordingClip]:
+    def list_recent(
+        self,
+        camera_id: str | None = None,
+        limit: int | None = 50,
+    ) -> list[RecordingClip]:
         """Return recent clips ordered newest first."""
         ...
 

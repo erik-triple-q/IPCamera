@@ -103,8 +103,12 @@ class FakeClipRepo:
     def save(self, clip: RecordingClip) -> None:
         self.saved.append(clip)
 
-    def list_recent(self, camera_id: str | None = None, limit: int = 50) -> list[RecordingClip]:
-        return self.saved[:limit]
+    def list_recent(
+        self,
+        camera_id: str | None = None,
+        limit: int | None = 50,
+    ) -> list[RecordingClip]:
+        return self.saved if limit is None else self.saved[:limit]
 
     def get(self, clip_id: str) -> RecordingClip | None:
         return next((c for c in self.saved if c.id == clip_id), None)

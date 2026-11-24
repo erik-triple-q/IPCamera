@@ -1,6 +1,6 @@
 """Integration tests for FastAPI delivery routes."""
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from fastapi.testclient import TestClient
@@ -436,3 +436,29 @@ def test_patch_trigger_persists_speech_bandpass(tmp_path: Path) -> None:
 
         cams = client.get("/api/cameras").json()
         assert cams[0]["audio_trigger"]["speech_bandpass"] is True
+
+
+def test_list_clips_returns_all_clips_when_limit_omitted(tmp_path: Path) -> None:
+    with _make_client(tmp_path) as client:
+        storage = SqliteStorage(tmp_path / "data" / "ipcamera.db")
+        base = datetime(2026, 11, 20, 12, 0, 0, tzinfo=UTC)
+        for i in range(60):
+            clip_file = tmp_path / "recordings" / f"c{i}.mp4"
+            clip_file.parent.mkdir(parents=True, exist_ok=True)
+            clip_file.write_bytes(b"mp4")
+            storage.save(
+                RecordingClip(
+                    id=f"c{i:03d}",
+                    camera_id="rlc520a",
+                    started_at=base + timedelta(minutes=i),
+                    duration_seconds=15.0,
+                    peak_dbfs=-25.0,
+                    file_path=clip_file,
+                )
+            )
+
+        all_clips = client.get("/api/clips").json()
+        assert len(all_clips) == 60
+
+        limited = client.get("/api/clips?limit=5").json()
+        assert len(limited) == 5
