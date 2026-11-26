@@ -8,6 +8,7 @@ import numpy as np
 from ipcamera.domain.audio_classes import AUDIOSET_TO_GROUP, AudioClassGroup
 from ipcamera.infrastructure.yamnet import (
     YamnetOnnxClassifier,
+    is_plausible_speech,
     load_yamnet_class_names,
     pcm16_to_float32_waveform,
     select_best_classification,
@@ -70,3 +71,34 @@ def test_select_best_classification_keeps_silence_or_unrelated_dominant_class() 
     )
     assert bird_res.label == "Bird"
     assert bird_res.category is None
+
+
+def test_select_best_classification_never_promotes_speech_under_room_noise() -> None:
+    names = ["Inside, small room", "Speech", "Dog"]
+    res = select_best_classification(np.array([0.40, 0.30, 0.02], dtype=np.float32), names)
+    assert res.label == "Inside, small room"
+    assert res.category is None
+
+
+def test_is_plausible_speech_filters_low_moan_and_stationary_hiss() -> None:
+    t = np.arange(15600, dtype=np.float32) / 16000.0
+    # 280 Hz tonal moan / hum -> rejected (centroid < 420 Hz, no >=800 Hz formants)
+    low_moan = (0.3 * np.sin(2 * np.pi * 280.0 * t)).astype(np.float32)
+    assert is_plausible_speech(low_moan) is False
+
+    # Stationary broadband hiss -> rejected (flat envelope modulation)
+    rng = np.random.default_rng(42)
+    flat_hiss = rng.uniform(-0.1, 0.1, size=15600).astype(np.float32)
+    assert is_plausible_speech(flat_hiss) is False
+
+    # Syllable-modulated speech-like signal (F0 180 Hz + F1 600 Hz + F2 1600 Hz at 4 Hz syllables)
+    envelope = (0.5 + 0.5 * np.sin(2 * np.pi * 4.0 * t)) ** 2
+    speech_like = (
+        envelope
+        * (
+            0.35 * np.sin(2 * np.pi * 180.0 * t)
+            + 0.40 * np.sin(2 * np.pi * 600.0 * t)
+            + 0.25 * np.sin(2 * np.pi * 1600.0 * t)
+        )
+    ).astype(np.float32)
+    assert is_plausible_speech(speech_like) is True

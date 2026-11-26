@@ -7,7 +7,7 @@ from pathlib import Path
 import numpy as np
 import numpy.typing as npt
 
-from ipcamera.domain.audio_classes import AUDIOSET_TO_GROUP, AudioClassification
+from ipcamera.domain.audio_classes import AUDIOSET_TO_GROUP, AudioClassGroup, AudioClassification
 
 logger = logging.getLogger(__name__)
 
@@ -23,6 +23,19 @@ _MEL_MAX_HZ = 7500.0
 _LOG_OFFSET = 0.001
 _MAPPED_FALLBACK_MIN_SCORE = 0.20
 _MAPPED_FALLBACK_MIN_RATIO = 0.50
+_ANIMAL_PARENT_LABELS = frozenset(
+    {
+        "Animal",
+        "Domestic animals, pets",
+        "Wild animals",
+        "Canidae, dogs, wolves",
+        "Whimper",
+    }
+)
+_ANIMAL_CHILD_GROUPS = frozenset({AudioClassGroup.DOG, AudioClassGroup.CAT})
+_SPEECH_MIN_CENTROID_HZ = 420.0
+_SPEECH_MIN_HF_RATIO = 0.05
+_SPEECH_MIN_MODULATION = 1.25
 
 
 def _hz_to_mel(hz: npt.NDArray[np.float64] | float) -> npt.NDArray[np.float64]:
@@ -52,6 +65,32 @@ def _build_mel_filterbank() -> npt.NDArray[np.float32]:
 
 _MEL_FILTERBANK = _build_mel_filterbank()
 _HANN_WINDOW = np.hanning(_FRAME_LEN + 1)[:-1].astype(np.float32)
+_FULL_HANN = np.hanning(_EXPECTED_SAMPLES).astype(np.float32)
+_FULL_FREQS = np.fft.rfftfreq(_EXPECTED_SAMPLES, 1.0 / _SAMPLE_RATE)
+_SPEECH_BAND_MASK = (_FULL_FREQS >= 85.0) & (_FULL_FREQS <= 4000.0)
+_SPEECH_HF_MASK = (_FULL_FREQS >= 800.0) & (_FULL_FREQS <= 4000.0)
+
+
+def is_plausible_speech(waveform: npt.NDArray[np.float32]) -> bool:
+    """Reject stationary noise, low-frequency hum, and tonal whines lacking speech formants."""
+    if len(waveform) < _EXPECTED_SAMPLES:
+        return False
+    windowed = waveform[-_EXPECTED_SAMPLES:] * _FULL_HANN
+    power = np.abs(np.fft.rfft(windowed)) ** 2
+    band_power = power[_SPEECH_BAND_MASK]
+    e_band = float(np.sum(band_power))
+    if e_band <= 1e-10:
+        return False
+
+    centroid = float(np.sum(_FULL_FREQS[_SPEECH_BAND_MASK] * band_power) / e_band)
+    hf_ratio = float(np.sum(power[_SPEECH_HF_MASK]) / e_band)
+    if centroid < _SPEECH_MIN_CENTROID_HZ or hf_ratio < _SPEECH_MIN_HF_RATIO:
+        return False
+
+    subframes = waveform[-_EXPECTED_SAMPLES:].reshape(20, _EXPECTED_SAMPLES // 20)
+    rms_env = np.sqrt(np.mean(subframes * subframes, axis=1))
+    mod_ratio = float(np.percentile(rms_env, 90) / (float(np.median(rms_env)) + 1e-6))
+    return mod_ratio >= _SPEECH_MIN_MODULATION
 
 
 def pcm16_to_float32_waveform(pcm_bytes: bytes) -> npt.NDArray[np.float32]:
@@ -100,8 +139,8 @@ def select_best_classification(
     top_label = class_names[top_idx] if top_idx < len(class_names) else f"class_{top_idx}"
     top_category = AUDIOSET_TO_GROUP.get(top_label)
 
-    if top_category is None and top_label != "Silence":
-        indices = (
+    if top_category is None and top_label in _ANIMAL_PARENT_LABELS:
+        base_indices = (
             mapped_indices
             if mapped_indices is not None
             else [
@@ -110,8 +149,11 @@ def select_best_classification(
                 if i < len(scores) and name in AUDIOSET_TO_GROUP
             ]
         )
-        if indices:
-            best_mapped_idx = max(indices, key=lambda i: float(scores[i]))
+        animal_indices = [
+            i for i in base_indices if AUDIOSET_TO_GROUP[class_names[i]] in _ANIMAL_CHILD_GROUPS
+        ]
+        if animal_indices:
+            best_mapped_idx = max(animal_indices, key=lambda i: float(scores[i]))
             best_mapped_score = float(scores[best_mapped_idx])
             if (
                 best_mapped_score >= _MAPPED_FALLBACK_MIN_SCORE
@@ -184,4 +226,11 @@ class YamnetOnnxClassifier:
         patch = waveform_to_log_mel_patch(waveform)
         outputs = self._session.run(None, {self._input_name: patch})  # type: ignore[attr-defined]
         scores = np.asarray(outputs[0], dtype=np.float32).squeeze()
-        return select_best_classification(scores, self._class_names, self._mapped_indices)
+        result = select_best_classification(scores, self._class_names, self._mapped_indices)
+        if result.category == AudioClassGroup.SPEECH and not is_plausible_speech(waveform):
+            return AudioClassification(
+                label=result.label,
+                confidence=result.confidence,
+                category=None,
+            )
+        return result

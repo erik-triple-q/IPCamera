@@ -149,3 +149,63 @@ def test_audio_args_respects_camera_audio_mode(tmp_path: Path) -> None:
     rec.set_auto_audio_mode("unknown", "copy")
     assert rec.effective_audio_mode("unknown") == "copy"
     assert rec._audio_args("unknown") == ("-c:a", "copy")
+
+
+async def test_concat_preroll_unifies_timescale_and_duration(tmp_path: Path) -> None:
+    rec = FfmpegClipRecorder(
+        recordings_dir=tmp_path / "recordings",
+        clock=SystemClock(),
+        preroll_dir=tmp_path / "preroll",
+    )
+    snap_dir = tmp_path / "preroll" / ".snap_c1"
+    snap_dir.mkdir(parents=True)
+    pre_seg = snap_dir / "pre_00.mp4"
+    main_clip = tmp_path / "main.mp4"
+    final_clip = tmp_path / "final.mp4"
+
+    p1 = await asyncio.create_subprocess_exec(
+        "ffmpeg",
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-f",
+        "lavfi",
+        "-i",
+        "testsrc=size=160x120:rate=25:duration=1",
+        "-c:v",
+        "libx264",
+        "-pix_fmt",
+        "yuv420p",
+        "-video_track_timescale",
+        "90000",
+        str(pre_seg),
+    )
+    await p1.wait()
+
+    p2 = await asyncio.create_subprocess_exec(
+        "ffmpeg",
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-f",
+        "lavfi",
+        "-i",
+        "testsrc=size=160x120:rate=25:duration=1",
+        "-c:v",
+        "libx264",
+        "-pix_fmt",
+        "yuv420p",
+        "-video_track_timescale",
+        "90000",
+        "-movflags",
+        "+frag_keyframe+empty_moov",
+        "-f",
+        "mp4",
+        str(main_clip),
+    )
+    await p2.wait()
+
+    await rec._concat_preroll([pre_seg], main_clip, final_clip, "c1")
+    assert final_clip.exists()
+    duration = await rec._probe_duration(final_clip)
+    assert 1.8 <= duration <= 2.5

@@ -1,4 +1,7 @@
+const settingsSidebar = document.getElementById("settings-sidebar");
+const settingsDetail = document.getElementById("settings-detail");
 const cameraNavList = document.getElementById("settings-camera-nav");
+const notifNavWrap = document.getElementById("notif-nav-wrap");
 const navNotificationsBtn = document.getElementById("nav-notifications-btn");
 const toggleAddBtn = document.getElementById("toggle-add-camera");
 const cancelAddBtn = document.getElementById("cancel-add-camera");
@@ -10,8 +13,11 @@ const notificationsPanel = document.getElementById("notifications-panel");
 const addForm = document.getElementById("add-camera-form");
 const addMsg = document.getElementById("add-camera-msg");
 
+const mobileSettingsQuery = window.matchMedia("(max-width: 900px)");
+const reducedMotionSettingsQuery = window.matchMedia("(prefers-reduced-motion: reduce)");
+
 let loadedCameras = [];
-let activeView = "camera"; // "camera" | "notifications" | "add"
+let activeView = "camera"; // "camera" | "notifications" | "add" | "none"
 let selectedCameraId = null;
 let activeTab = "audio"; // "audio" | "vision" | "connection"
 let hasAppliedInitialRoute = false;
@@ -37,19 +43,85 @@ function summarizeVision(vision) {
   return count ? `${count} klassen` : "Alle klassen";
 }
 
-function showPanel(view) {
+function parkSettingsPanelsInDesktop() {
+  for (const panel of [cameraDetailPanel, addCameraPanel, notificationsPanel]) {
+    if (!panel) continue;
+    panel.classList.remove("is-inline");
+    if (settingsDetail && panel.parentElement !== settingsDetail) {
+      settingsDetail.appendChild(panel);
+    }
+  }
+}
+
+function syncSettingsPlacement() {
+  const isMobile = mobileSettingsQuery.matches;
+  document.querySelectorAll(".settings-nav-cam").forEach((el) => {
+    const isCurrent = activeView === "camera" && el.dataset.cameraId === selectedCameraId;
+    el.classList.toggle("active", isCurrent);
+    const selectBtn = el.querySelector(".settings-nav-select");
+    if (selectBtn) {
+      selectBtn.setAttribute("aria-expanded", String(isCurrent && isMobile));
+    }
+  });
+  const notifActive = activeView === "notifications";
+  navNotificationsBtn.classList.toggle("active", notifActive);
+  navNotificationsBtn.setAttribute("aria-expanded", String(notifActive && isMobile));
+  if (notifNavWrap) {
+    notifNavWrap.classList.toggle("active", notifActive && isMobile);
+  }
+
+  if (!isMobile) {
+    parkSettingsPanelsInDesktop();
+    return;
+  }
+
+  parkSettingsPanelsInDesktop();
+  if (activeView === "camera" && selectedCameraId) {
+    const targetLi = cameraNavList.querySelector(
+      `.settings-nav-cam[data-camera-id="${CSS.escape(selectedCameraId)}"]`,
+    );
+    if (targetLi) {
+      cameraDetailPanel.classList.add("is-inline");
+      targetLi.appendChild(cameraDetailPanel);
+    }
+  } else if (activeView === "notifications" && notifNavWrap) {
+    notificationsPanel.classList.add("is-inline");
+    notifNavWrap.appendChild(notificationsPanel);
+  } else if (activeView === "add" && settingsSidebar) {
+    addCameraPanel.classList.add("is-inline");
+    settingsSidebar.prepend(addCameraPanel);
+  }
+}
+
+function showPanel(view, { scrollMobile = false } = {}) {
   activeView = view;
   cameraDetailPanel.classList.toggle("hidden", view !== "camera");
   addCameraPanel.classList.toggle("hidden", view !== "add");
   notificationsPanel.classList.toggle("hidden", view !== "notifications");
-  navNotificationsBtn.classList.toggle("active", view === "notifications");
-  document.querySelectorAll(".settings-nav-cam").forEach((el) => {
-    el.classList.toggle("active", view === "camera" && el.dataset.cameraId === selectedCameraId);
-  });
+  syncSettingsPlacement();
+
+  if (scrollMobile && mobileSettingsQuery.matches && view !== "none") {
+    const anchorEl =
+      view === "add"
+        ? addCameraPanel
+        : view === "notifications"
+          ? notifNavWrap
+          : cameraNavList.querySelector(
+              `.settings-nav-cam[data-camera-id="${CSS.escape(selectedCameraId || "")}"]`,
+            );
+    if (anchorEl) {
+      requestAnimationFrame(() => {
+        anchorEl.scrollIntoView({
+          behavior: reducedMotionSettingsQuery.matches ? "auto" : "smooth",
+          block: "nearest",
+        });
+      });
+    }
+  }
 }
 
 async function persistCameraOrder(orderedIds) {
-  await fetch("/api/setup/cameras/order", {
+  await fetch("/api/setup/order", {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ camera_ids: orderedIds }),
@@ -57,17 +129,18 @@ async function persistCameraOrder(orderedIds) {
 }
 
 function renderSidebarNav() {
+  parkSettingsPanelsInDesktop();
   cameraNavList.innerHTML = "";
   if (loadedCameras.length === 0) {
     cameraNavList.innerHTML = `<li class="panel-sub mono" style="padding: 0.5rem;">Geen camera's</li>`;
+    syncSettingsPlacement();
     return;
   }
 
   loadedCameras.forEach((cam, idx) => {
+    const isCurrent = activeView === "camera" && cam.id === selectedCameraId;
     const li = document.createElement("li");
-    li.className = `settings-nav-item settings-nav-cam${
-      activeView === "camera" && cam.id === selectedCameraId ? " active" : ""
-    }`;
+    li.className = `settings-nav-item settings-nav-cam${isCurrent ? " active" : ""}`;
     li.dataset.cameraId = cam.id;
 
     const statusClass = cam.enabled ? "state-badge active-cam" : "state-badge";
@@ -75,23 +148,32 @@ function renderSidebarNav() {
     const displayTitle = cam.title || cam.name;
 
     li.innerHTML = `
-      <button type="button" class="settings-nav-select">
-        <div class="settings-nav-item-main">
-          <span class="settings-nav-title">${displayTitle}</span>
-          <span class="settings-nav-sub mono">${cam.vendor} ${cam.model}</span>
+      <div class="settings-nav-cam-row">
+        <button type="button" class="settings-nav-select" aria-expanded="${isCurrent && mobileSettingsQuery.matches}">
+          <div class="settings-nav-item-main">
+            <span class="settings-nav-title">${displayTitle}</span>
+            <span class="settings-nav-sub mono">${cam.vendor} ${cam.model}</span>
+          </div>
+          <span class="settings-nav-cam-badges">
+            <span class="${statusClass}">${statusText}</span>
+            <span class="settings-inline-chevron" aria-hidden="true">▾</span>
+          </span>
+        </button>
+        <div class="settings-nav-order">
+          <button type="button" class="btn-order-sm" data-move="up" title="Omhoog" aria-label="Omhoog" ${idx === 0 ? "disabled" : ""}>↑</button>
+          <button type="button" class="btn-order-sm" data-move="down" title="Omlaag" aria-label="Omlaag" ${idx === loadedCameras.length - 1 ? "disabled" : ""}>↓</button>
         </div>
-        <span class="${statusClass}">${statusText}</span>
-      </button>
-      <div class="settings-nav-order">
-        <button type="button" class="btn-order-sm" data-move="up" title="Omhoog" aria-label="Omhoog" ${idx === 0 ? "disabled" : ""}>↑</button>
-        <button type="button" class="btn-order-sm" data-move="down" title="Omlaag" aria-label="Omlaag" ${idx === loadedCameras.length - 1 ? "disabled" : ""}>↓</button>
       </div>
     `;
 
     li.querySelector(".settings-nav-select").addEventListener("click", () => {
+      if (mobileSettingsQuery.matches && activeView === "camera" && selectedCameraId === cam.id) {
+        showPanel("none");
+        return;
+      }
       selectedCameraId = cam.id;
-      showPanel("camera");
       renderCameraDetail();
+      showPanel("camera", { scrollMobile: true });
     });
 
     li.querySelectorAll(".btn-order-sm").forEach((btn) => {
@@ -110,6 +192,7 @@ function renderSidebarNav() {
 
     cameraNavList.appendChild(li);
   });
+  syncSettingsPlacement();
 }
 
 function renderCameraDetail() {
@@ -621,10 +704,14 @@ async function loadSetupCameras() {
   const res = await fetch("/api/setup/cameras");
   loadedCameras = await res.json();
 
+  let scrollInitialMobile = false;
   if (!hasAppliedInitialRoute) {
     hasAppliedInitialRoute = true;
     const targetCamId = new URLSearchParams(location.search).get("camera_id");
-    const target = targetCamId ? loadedCameras.find((c) => c.id === targetCamId) : loadedCameras[0];
+    const explicitTarget = targetCamId
+      ? loadedCameras.find((c) => c.id === targetCamId)
+      : null;
+    const target = explicitTarget || (!mobileSettingsQuery.matches ? loadedCameras[0] : null);
     if (target) {
       selectedCameraId = target.id;
       if (
@@ -638,30 +725,63 @@ async function loadSetupCameras() {
         activeTab = "audio";
       }
       activeView = "camera";
+      scrollInitialMobile = Boolean(explicitTarget) && mobileSettingsQuery.matches;
+    } else if (mobileSettingsQuery.matches) {
+      selectedCameraId = loadedCameras[0]?.id ?? null;
+      activeView = "none";
     } else {
       activeView = "notifications";
     }
   } else if (selectedCameraId && !loadedCameras.some((c) => c.id === selectedCameraId)) {
     selectedCameraId = loadedCameras[0]?.id ?? null;
+    if (!selectedCameraId && activeView === "camera") {
+      activeView = mobileSettingsQuery.matches ? "none" : "notifications";
+    }
   }
 
   renderSidebarNav();
   if (activeView === "camera") {
     renderCameraDetail();
   }
-  showPanel(activeView);
+  showPanel(activeView, { scrollMobile: scrollInitialMobile });
 }
 
+mobileSettingsQuery.addEventListener("change", () => {
+  if (!mobileSettingsQuery.matches && activeView === "none") {
+    if (loadedCameras.length > 0) {
+      selectedCameraId = selectedCameraId || loadedCameras[0].id;
+      renderCameraDetail();
+      showPanel("camera");
+    } else {
+      showPanel("notifications");
+    }
+  } else {
+    syncSettingsPlacement();
+  }
+});
+
 toggleAddBtn.addEventListener("click", () => {
-  showPanel("add");
+  if (mobileSettingsQuery.matches && activeView === "add") {
+    showPanel("none");
+    return;
+  }
+  showPanel("add", { scrollMobile: true });
 });
 
 cancelAddBtn.addEventListener("click", () => {
+  if (mobileSettingsQuery.matches) {
+    showPanel("none");
+    return;
+  }
   showPanel(selectedCameraId ? "camera" : "notifications");
 });
 
 navNotificationsBtn.addEventListener("click", () => {
-  showPanel("notifications");
+  if (mobileSettingsQuery.matches && activeView === "notifications") {
+    showPanel("none");
+    return;
+  }
+  showPanel("notifications", { scrollMobile: true });
 });
 
 addForm.addEventListener("submit", async (e) => {

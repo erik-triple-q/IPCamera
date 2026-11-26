@@ -373,3 +373,38 @@ async def test_manual_recording_enables_chunking_and_persists_completed_chunks()
     )
     await cb(chunk_clip)
     assert clip_repo.saved == [chunk_clip]
+
+
+async def test_speech_requires_two_consecutive_windows_to_trigger() -> None:
+    clock = FakeClock(datetime(2026, 11, 24, 20, 0, 0, tzinfo=UTC))
+    recorder = FakeRecorder()
+    classifier = FakeClassifier(
+        AudioClassification(label="Speech", confidence=0.80, category=AudioClassGroup.SPEECH)
+    )
+    service = AudioMonitorService(
+        clock=clock,
+        audio_source=FakeAudioSource(),
+        recorder=recorder,
+        clip_repo=FakeClipRepo(),
+        classifier=classifier,
+    )
+    detector = AudioTriggerDetector(
+        AudioTriggerConfig(
+            mode=TriggerMode.AI,
+            ai_noise_floor_dbfs=-60.0,
+            min_duration_seconds=0.0,
+            record_duration_seconds=30.0,
+            ai_classes=[AudioClassGroup.SPEECH, AudioClassGroup.DOG],
+            ai_min_confidence=0.40,
+        )
+    )
+    loud_pcm = struct.pack("<4h", 8000, -8000, 8000, -8000)
+
+    # Single 0.5s Speech spike does not start recording
+    await service.process_pcm_chunk("rlc520a", loud_pcm, detector)
+    assert recorder.started == []
+
+    # Second consecutive Speech window confirms and starts recording
+    clock.advance(0.6)
+    await service.process_pcm_chunk("rlc520a", loud_pcm, detector)
+    assert recorder.started == ["rlc520a"]

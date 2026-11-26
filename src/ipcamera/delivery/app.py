@@ -230,7 +230,7 @@ def create_app(
 
         path = request.url.path
         if (
-            path in {"/login", "/health", "/favicon.ico"}
+            path in {"/login", "/health", "/favicon.ico", "/manifest.webmanifest"}
             or path.startswith("/apple-touch-icon")
             or path.startswith("/static/")
         ):
@@ -285,9 +285,19 @@ def create_app(
     async def favicon() -> FileResponse:
         return FileResponse(_STATIC_DIR / "favicon.svg", media_type="image/svg+xml")
 
+    @app.get("/manifest.webmanifest")
+    async def web_manifest() -> FileResponse:
+        return FileResponse(
+            _STATIC_DIR / "manifest.webmanifest",
+            media_type="application/manifest+json",
+        )
+
     @app.get("/apple-touch-icon.png")
     @app.get("/apple-touch-icon-precomposed.png")
     async def apple_touch_icon() -> Response:
+        icon_path = _STATIC_DIR / "icon-192.png"
+        if icon_path.exists():
+            return FileResponse(icon_path, media_type="image/png")
         return Response(status_code=204)
 
     @app.get("/")

@@ -15,7 +15,7 @@ from ipcamera.application.ports import (
     Clock,
     Notifier,
 )
-from ipcamera.domain.audio_classes import AudioClassification
+from ipcamera.domain.audio_classes import AudioClassGroup, AudioClassification
 from ipcamera.domain.models import (
     AudioLevelSample,
     AudioTriggerConfig,
@@ -30,7 +30,8 @@ from ipcamera.domain.trigger import AudioTriggerDetector, TriggerAction, Trigger
 logger = logging.getLogger(__name__)
 
 _YAMNET_WINDOW_BYTES = 15600 * 2  # 0.975s of 16 kHz mono int16 PCM
-_CLASSIFY_INTERVAL_SECONDS = 1.0
+_CLASSIFY_INTERVAL_SECONDS = 0.5
+_MIN_SPEECH_STREAK = 2
 
 
 @dataclass(frozen=True, slots=True)
@@ -84,6 +85,7 @@ class AudioMonitorService:
         self._pcm_buffers: dict[str, bytearray] = {}
         self._last_classified_at: dict[str, datetime] = {}
         self._last_classification: dict[str, AudioClassification] = {}
+        self._speech_streak: dict[str, int] = {}
         self._manual_recording: set[str] = set()
         self._manual_started_at: dict[str, datetime] = {}
         self._active_reason: dict[str, str] = {}
@@ -139,6 +141,7 @@ class AudioMonitorService:
         """Stop monitoring a single camera cleanly."""
         self._manual_recording.discard(camera_id)
         self._manual_started_at.pop(camera_id, None)
+        self._speech_streak.pop(camera_id, None)
         task = self._tasks.pop(camera_id, None)
         self._detectors.pop(camera_id, None)
         if task is not None:
@@ -236,6 +239,7 @@ class AudioMonitorService:
             await asyncio.gather(*tasks, return_exceptions=True)
         self._tasks.clear()
         self._detectors.clear()
+        self._speech_streak.clear()
 
     async def _run_camera_loop(self, camera_id: str, detector: AudioTriggerDetector) -> None:
         try:
@@ -284,10 +288,23 @@ class AudioMonitorService:
                 and rms_dbfs >= detector.config.threshold_dbfs
             )
             if rms_dbfs >= gate:
+                speech_confirmed = (
+                    classification is not None
+                    and classification.category == AudioClassGroup.SPEECH
+                    and (
+                        detector.state == TriggerState.RECORDING
+                        or self._speech_streak.get(camera_id, 0) >= _MIN_SPEECH_STREAK
+                    )
+                )
+                non_speech_match = (
+                    classification is not None
+                    and classification.category is not None
+                    and classification.category != AudioClassGroup.SPEECH
+                )
                 confident_match = (
                     classification is not None
                     and classification.confidence >= detector.config.ai_min_confidence
-                    and classification.category is not None
+                    and (speech_confirmed or non_speech_match)
                     and (
                         not detector.config.ai_classes
                         or classification.category in detector.config.ai_classes
@@ -406,10 +423,12 @@ class AudioMonitorService:
             TriggerMode.AI_OR_VOLUME,
         ):
             self._last_classification.pop(camera_id, None)
+            self._speech_streak.pop(camera_id, None)
             return None
 
         if rms_dbfs < detector.config.ai_noise_floor_dbfs:
             self._last_classification.pop(camera_id, None)
+            self._speech_streak[camera_id] = 0
             return None
 
         last_at = self._last_classified_at.get(camera_id)
@@ -418,6 +437,14 @@ class AudioMonitorService:
 
         self._last_classified_at[camera_id] = now
         result = await asyncio.to_thread(self._classifier.classify_pcm16, bytes(buf))
+        if (
+            result is not None
+            and result.category == AudioClassGroup.SPEECH
+            and result.confidence >= detector.config.ai_min_confidence
+        ):
+            self._speech_streak[camera_id] = self._speech_streak.get(camera_id, 0) + 1
+        else:
+            self._speech_streak[camera_id] = 0
         if result is not None:
             self._last_classification[camera_id] = result
         return result

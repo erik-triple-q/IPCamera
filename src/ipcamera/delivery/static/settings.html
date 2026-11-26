@@ -5,15 +5,18 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="mobile-web-app-capable" content="yes" />
   <meta name="theme-color" content="#06335a" />
   <title>Instellingen | IPCamera Monitor</title>
   <link rel="icon" type="image/svg+xml" href="/static/favicon.svg" />
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+  <link rel="manifest" href="/manifest.webmanifest" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link
     href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap"
     rel="stylesheet" />
-  <link rel="stylesheet" href="/static/styles.css?v=35" />
+  <link rel="stylesheet" href="/static/styles.css?v=41" />
 </head>
 
 <body>
@@ -45,7 +48,7 @@
   </header>
 
   <main class="settings-layout">
-    <aside class="card settings-sidebar" aria-label="Instellingen navigatie">
+    <aside id="settings-sidebar" class="card settings-sidebar" aria-label="Instellingen navigatie">
       <div class="settings-nav-section">
         <div class="settings-nav-heading mono">Camera's</div>
         <ul id="settings-camera-nav" class="settings-nav-list">
@@ -55,13 +58,15 @@
 
       <div class="settings-nav-section">
         <div class="settings-nav-heading mono">Systeem</div>
-        <button type="button" id="nav-notifications-btn" class="settings-nav-item">
-          <div class="settings-nav-item-main">
-            <span class="settings-nav-title">Notificaties</span>
-            <span class="settings-nav-sub mono" id="notif-summary">Laden…</span>
-          </div>
-          <span class="state-badge" id="notif-badge">Uit</span>
-        </button>
+        <div id="notif-nav-wrap" class="settings-notif-wrap">
+          <button type="button" id="nav-notifications-btn" class="settings-nav-item" aria-expanded="false">
+            <div class="settings-nav-item-main">
+              <span class="settings-nav-title">Notificaties</span>
+              <span class="settings-nav-sub mono" id="notif-summary">Laden…</span>
+            </div>
+            <span class="state-badge" id="notif-badge">Uit</span>
+          </button>
+        </div>
       </div>
     </aside>
 
@@ -301,7 +306,7 @@
     </section>
   </main>
 
-  <script src="/static/settings.js?v=26" defer></script>
+  <script src="/static/settings.js?v=28" defer></script>
 </body>
 
 </html>

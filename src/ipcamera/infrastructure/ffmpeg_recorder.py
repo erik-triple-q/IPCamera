@@ -17,6 +17,8 @@ from ipcamera.domain.models import RecordingClip
 logger = logging.getLogger(__name__)
 
 _SEGMENT_SECONDS = 2
+_VIDEO_TIMESCALE = "90000"
+_RTSP_INPUT_FLAGS = ("-fflags", "+genpts+discardcorrupt")
 _AUDIO_ENCODE_ARGS = (
     "-af",
     "aresample=async=1:first_pts=0",
@@ -114,6 +116,7 @@ class FfmpegClipRecorder:
             "-hide_banner",
             "-loglevel",
             "error",
+            *_RTSP_INPUT_FLAGS,
             "-rtsp_transport",
             "tcp",
             "-i",
@@ -121,6 +124,8 @@ class FfmpegClipRecorder:
             "-c:v",
             "copy",
             *self._audio_args(camera_id),
+            "-avoid_negative_ts",
+            "make_zero",
             "-f",
             "segment",
             "-segment_time",
@@ -131,6 +136,8 @@ class FfmpegClipRecorder:
             "1",
             "-segment_format",
             "mp4",
+            "-segment_format_options",
+            f"video_track_timescale={_VIDEO_TIMESCALE}",
             str(cam_buf / "seg_%02d.mp4"),
             stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.DEVNULL,
@@ -185,6 +192,7 @@ class FfmpegClipRecorder:
                 "-hide_banner",
                 "-loglevel",
                 "error",
+                *_RTSP_INPUT_FLAGS,
                 "-rtsp_transport",
                 "tcp",
                 "-i",
@@ -192,6 +200,8 @@ class FfmpegClipRecorder:
                 "-c:v",
                 "copy",
                 *self._audio_args(camera_id),
+                "-avoid_negative_ts",
+                "make_zero",
                 "-f",
                 "segment",
                 "-segment_time",
@@ -201,7 +211,7 @@ class FfmpegClipRecorder:
                 "-segment_format",
                 "mp4",
                 "-segment_format_options",
-                "movflags=+faststart",
+                f"movflags=+faststart:video_track_timescale={_VIDEO_TIMESCALE}",
                 str(cam_dir / f"{segment_prefix}%04d.mp4"),
             ]
         else:
@@ -210,6 +220,7 @@ class FfmpegClipRecorder:
                 "-hide_banner",
                 "-loglevel",
                 "error",
+                *_RTSP_INPUT_FLAGS,
                 "-rtsp_transport",
                 "tcp",
                 "-i",
@@ -217,6 +228,10 @@ class FfmpegClipRecorder:
                 "-c:v",
                 "copy",
                 *self._audio_args(camera_id),
+                "-avoid_negative_ts",
+                "make_zero",
+                "-video_track_timescale",
+                _VIDEO_TIMESCALE,
                 "-movflags",
                 "+frag_keyframe+empty_moov",
                 "-f",
@@ -420,7 +435,36 @@ class FfmpegClipRecorder:
 
     async def _assemble_clip(self, active: _ActiveRecording) -> None:
         if not active.preroll_files:
-            active.main_path.replace(active.final_path)
+            proc = await asyncio.create_subprocess_exec(
+                "ffmpeg",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-fflags",
+                "+genpts",
+                "-i",
+                str(active.main_path),
+                "-c",
+                "copy",
+                "-video_track_timescale",
+                _VIDEO_TIMESCALE,
+                "-movflags",
+                "+faststart",
+                str(active.final_path),
+                stdin=asyncio.subprocess.DEVNULL,
+                stdout=asyncio.subprocess.DEVNULL,
+                stderr=asyncio.subprocess.DEVNULL,
+            )
+            await proc.communicate()
+            if (
+                proc.returncode == 0
+                and active.final_path.exists()
+                and active.final_path.stat().st_size > 0
+            ):
+                active.main_path.unlink(missing_ok=True)
+            else:
+                active.final_path.unlink(missing_ok=True)
+                active.main_path.replace(active.final_path)
             return
         await self._concat_preroll(
             active.preroll_files,
@@ -445,6 +489,8 @@ class FfmpegClipRecorder:
             "-hide_banner",
             "-loglevel",
             "error",
+            "-fflags",
+            "+genpts",
             "-f",
             "concat",
             "-safe",
@@ -453,6 +499,8 @@ class FfmpegClipRecorder:
             str(concat_list),
             "-c",
             "copy",
+            "-video_track_timescale",
+            _VIDEO_TIMESCALE,
             "-movflags",
             "+faststart",
             str(final_path),

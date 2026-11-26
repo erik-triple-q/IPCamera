@@ -462,3 +462,14 @@ def test_list_clips_returns_all_clips_when_limit_omitted(tmp_path: Path) -> None
 
         limited = client.get("/api/clips?limit=5").json()
         assert len(limited) == 5
+
+
+def test_pwa_manifest_and_touch_icon_accessible_when_auth_enabled(tmp_path: Path) -> None:
+    with _make_client(tmp_path, auth_enabled=True) as client:
+        manifest_res = client.get("/manifest.webmanifest")
+        assert manifest_res.status_code == 200
+        assert manifest_res.json()["display"] == "standalone"
+
+        icon_res = client.get("/apple-touch-icon.png")
+        assert icon_res.status_code == 200
+        assert icon_res.headers["content-type"] == "image/png"

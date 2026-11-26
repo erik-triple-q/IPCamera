@@ -39,6 +39,30 @@ const MSE_CODECS = [
   "opus",
 ];
 
+function triggerHaptic(ms = 12) {
+  if (typeof navigator.vibrate === "function") {
+    try {
+      navigator.vibrate(ms);
+    } catch {
+      // Ignore if blocked by browser policy
+    }
+  }
+}
+
+let wakeLockSentinel = null;
+
+async function acquireWakeLock() {
+  if (document.hidden || !("wakeLock" in navigator) || wakeLockSentinel) return;
+  try {
+    wakeLockSentinel = await navigator.wakeLock.request("screen");
+    wakeLockSentinel.addEventListener("release", () => {
+      wakeLockSentinel = null;
+    });
+  } catch {
+    wakeLockSentinel = null;
+  }
+}
+
 function muteVideoElement(videoEl) {
   videoEl.defaultMuted = true;
   videoEl.muted = true;
@@ -101,8 +125,11 @@ function startHlsStream(cameraId, videoEl, statusEl, attempt = 0) {
   activeStreams.set(cameraId, {
     stop,
     checkHealth: () => {
-      if (!closed && videoEl.error) {
+      if (closed) return;
+      if (videoEl.error || videoEl.ended) {
         scheduleRetry("Herverbinden");
+      } else if (videoEl.paused) {
+        videoEl.play().catch(() => scheduleRetry("Herverbinden"));
       }
     },
   });
@@ -205,8 +232,15 @@ function startMseStream(cameraId, videoEl, statusEl, attempt = 0) {
   activeStreams.set(cameraId, {
     stop,
     checkHealth: () => {
-      if (!closed && videoEl.error) {
+      if (closed) return;
+      if (
+        videoEl.error ||
+        ms.readyState !== "open" ||
+        (ws && ws.readyState !== WebSocket.OPEN)
+      ) {
         scheduleRetry("Herverbinden");
+      } else if (videoEl.paused && videoEl.readyState >= 2) {
+        videoEl.play().catch(() => {});
       }
     },
   });
@@ -322,13 +356,24 @@ function startMseStream(cameraId, videoEl, statusEl, attempt = 0) {
   });
 }
 
-document.addEventListener("visibilitychange", () => {
-  if (!document.hidden) {
-    for (const stream of activeStreams.values()) {
-      stream.checkHealth();
-    }
+function checkAllStreamsAndWakeLock() {
+  if (document.hidden) return;
+  acquireWakeLock();
+  for (const stream of activeStreams.values()) {
+    stream.checkHealth();
+  }
+}
+
+document.addEventListener("visibilitychange", checkAllStreamsAndWakeLock);
+window.addEventListener("pageshow", (e) => {
+  if (e.persisted) {
+    loadCameras();
+  } else {
+    checkAllStreamsAndWakeLock();
   }
 });
+window.addEventListener("online", checkAllStreamsAndWakeLock);
+acquireWakeLock();
 
 const AI_CLASS_LABELS = {
   speech: "Spraak",
@@ -554,6 +599,7 @@ function renderCameraCard(cam) {
   const trigSwitch = card.querySelector(`#trig-switch-${cam.id}`);
   if (trigSwitch) {
     trigSwitch.addEventListener("change", async () => {
+      triggerHaptic(12);
       const nextEnabled = trigSwitch.checked;
       const current = cameraStateMap.get(cam.id) || cam;
       syncCameraTriggerUi({ ...current, triggers_enabled: nextEnabled });
@@ -605,6 +651,7 @@ function renderCameraCard(cam) {
   const rangeInput = card.querySelector(`#thresh-range-${cam.id}`);
   const recBtn = card.querySelector(`#rec-${cam.id}`);
   recBtn.addEventListener("click", async () => {
+    triggerHaptic(18);
     const isActive = recBtn.classList.contains("active");
     const action = isActive ? "stop" : "start";
     const recLabel = recBtn.querySelector(".rec-label");
@@ -738,8 +785,14 @@ function renderCameraCard(cam) {
   fsBtn.addEventListener("click", () => {
     if (document.fullscreenElement) {
       document.exitFullscreen();
-    } else {
-      videoWrap.requestFullscreen();
+    } else if (typeof videoWrap.requestFullscreen === "function") {
+      videoWrap.requestFullscreen().catch(() => {});
+    } else if (typeof videoEl.webkitEnterFullscreen === "function") {
+      try {
+        videoEl.webkitEnterFullscreen();
+      } catch {
+        // Ignore if iOS video frame is not ready yet
+      }
     }
   });
 
@@ -979,7 +1032,7 @@ function connectAudioWs() {
 
 async function loadCameraClipsTable(cameraId, container) {
   container.textContent = "Laden…";
-  const res = await fetch(`/api/clips?camera_id=${encodeURIComponent(cameraId)}&limit=5`);
+  const res = await fetch(`/api/clips?camera_id=${encodeURIComponent(cameraId)}`);
   if (!res.ok) {
     container.textContent = "Fout bij laden van opnames.";
     return;
@@ -1021,16 +1074,18 @@ async function loadCameraClipsTable(cameraId, container) {
     })
     .join("");
   container.innerHTML = `
-    <table class="mini-clips-table">
-      <thead>
-        <tr>
-          <th>Tijdstip</th>
-          <th>Duur</th>
-          <th>Classificatie</th>
-        </tr>
-      </thead>
-      <tbody>${rows}</tbody>
-    </table>
+    <div class="mini-clips-scroll">
+      <table class="mini-clips-table">
+        <thead>
+          <tr>
+            <th>Tijdstip</th>
+            <th>Duur</th>
+            <th>Classificatie</th>
+          </tr>
+        </thead>
+        <tbody>${rows}</tbody>
+      </table>
+    </div>
     <div class="clips-drawer-footer">
       <a href="/recordings?camera_id=${encodeURIComponent(cameraId)}" class="mini-clips-link">Alle opnames bekijken →</a>
     </div>

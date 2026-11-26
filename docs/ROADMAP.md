@@ -11,7 +11,7 @@ Sprint-based action backlog sorted by priority (`P0` critical, `P1` high, `P2` m
 - [x] `P1` **Local Vision Object Detection (`YOLO11n` ONNX: Person / Cat / Dog)** — Sample `go2rtc` substream snapshots (`/api/frame.jpeg`) at 1–2 FPS, gate with a sub-millisecond NumPy motion-diff check (~0% CPU when still), and run `YOLO11n` ONNX (`320×320`, `onnxruntime` CPU) to detect `person`, `cat`, and `dog` on Raspberry Pi 5.
 - [x] `P1` **Speech Bandpass Filter (`300–3400 Hz`)** — Optional `ffmpeg` `highpass=f=300,lowpass=f=3400` toggle per camera in `AudioTriggerConfig` to ignore low-frequency wind/rumble and focus on speech.
 - [ ] `P2` **Voice Activity Detection (VAD)** — Optional lightweight `webrtcvad` / `silero-vad` filter alongside dBFS threshold so only human speech triggers recording.
-- [ ] `P2` **Touch Reorder Fallback on iOS** — Add compact `↑` / `↓` buttons next to `⋮⋮` on `/settings` for touch devices where HTML5 drag-and-drop is unavailable.
+- [x] `P2` **Touch Reorder Fallback on iOS** — Add compact `↑` / `↓` buttons next to `⋮⋮` on `/settings` for touch devices where HTML5 drag-and-drop is unavailable.
 - [ ] `P2` **Live Audio Test / Calibration View** — Show 30s rolling dBFS history sparkline per camera to make threshold tuning effortless.
 
 ---

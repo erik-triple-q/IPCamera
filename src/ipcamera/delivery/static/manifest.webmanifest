@@ -1,0 +1,25 @@
+{
+  "name": "IPCamera Monitor",
+  "short_name": "IPCamera",
+  "description": "Live IP-camera weergave en slimme audio/beeld-opnames",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#edf2f7",
+  "theme_color": "#06335a",
+  "icons": [
+    {
+      "src": "/static/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    },
+    {
+      "src": "/static/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

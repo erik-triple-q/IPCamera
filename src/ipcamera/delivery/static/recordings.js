@@ -4,12 +4,25 @@ const cameraFilter = document.getElementById("camera-filter");
 const refreshClipsBtn = document.getElementById("refresh-clips");
 const toggleAllBtn = document.getElementById("toggle-all-groups");
 const clipEmpty = document.getElementById("clip-empty");
+const playerPanel = document.getElementById("player-panel");
 const clipPlayerWrap = document.getElementById("clip-player-wrap");
 const clipPlayer = document.getElementById("clip-player");
 const clipPlayerTitle = document.getElementById("clip-player-title");
 const clipPlayerMeta = document.getElementById("clip-player-meta");
 const downloadActiveBtn = document.getElementById("download-active-clip");
+const shareActiveBtn = document.getElementById("share-active-clip");
 const deleteActiveBtn = document.getElementById("delete-active-clip");
+
+const mobilePlayerQuery = window.matchMedia("(max-width: 960px)");
+const reducedMotionQuery = window.matchMedia("(prefers-reduced-motion: reduce)");
+
+if (shareActiveBtn && typeof navigator.share === "function") {
+  shareActiveBtn.classList.remove("hidden");
+}
+
+clipPlayerWrap.addEventListener("click", (e) => {
+  e.stopPropagation();
+});
 
 let activeClipId = null;
 let loadedClips = [];
@@ -143,6 +156,38 @@ async function loadCameraFilter() {
   }
 }
 
+function parkPlayerInDesktopPanel() {
+  clipPlayerWrap.classList.remove("is-inline");
+  if (playerPanel && clipPlayerWrap.parentElement !== playerPanel) {
+    playerPanel.appendChild(clipPlayerWrap);
+  }
+}
+
+function syncPlayerPlacement() {
+  document.querySelectorAll(".clip-item").forEach((el) => {
+    const isCurrent = Boolean(activeClipId) && el.dataset.clipId === activeClipId;
+    el.classList.toggle("active", isCurrent);
+    el.setAttribute("aria-expanded", String(isCurrent && mobilePlayerQuery.matches));
+  });
+
+  if (!mobilePlayerQuery.matches) {
+    parkPlayerInDesktopPanel();
+    return;
+  }
+
+  const activeLi = activeClipId
+    ? clipsList.querySelector(`.clip-item[data-clip-id="${CSS.escape(activeClipId)}"]`)
+    : null;
+  if (activeLi && !clipPlayerWrap.classList.contains("hidden")) {
+    clipPlayerWrap.classList.add("is-inline");
+    if (clipPlayerWrap.parentElement !== activeLi) {
+      activeLi.appendChild(clipPlayerWrap);
+    }
+  } else {
+    parkPlayerInDesktopPanel();
+  }
+}
+
 function clearPlayer() {
   activeClipId = null;
   clipPlayer.pause();
@@ -150,6 +195,7 @@ function clearPlayer() {
   clipPlayer.load();
   clipPlayerWrap.classList.add("hidden");
   clipEmpty.classList.remove("hidden");
+  syncPlayerPlacement();
 }
 
 function selectClip(clip, { autoplay = true } = {}) {
@@ -161,12 +207,9 @@ function selectClip(clip, { autoplay = true } = {}) {
   expandedCameras.add(clip.camera_id);
   expandedDays.add(cameraDayId(clip.camera_id, dayKey(clip.started_at)));
 
-  document.querySelectorAll(".clip-item").forEach((el) => {
-    el.classList.toggle("active", el.dataset.clipId === clip.id);
-  });
-
   clipEmpty.classList.add("hidden");
   clipPlayerWrap.classList.remove("hidden");
+  syncPlayerPlacement();
 
   if (clipPlayer.getAttribute("src") !== clip.video_url) {
     clipPlayer.src = clip.video_url;
@@ -228,7 +271,7 @@ async function deleteClipById(targetId) {
   // Optimistic removal
   loadedClips = loadedClips.filter((c) => c.id !== targetId);
   if (wasActive) {
-    if (nextClip) {
+    if (nextClip && !mobilePlayerQuery.matches) {
       expandedCameras.add(nextClip.camera_id);
       selectClip(nextClip, { autoplay: false });
     } else {
@@ -322,7 +365,25 @@ function buildClipRow(clip, showDateInTime) {
     </div>
   `;
 
-  li.addEventListener("click", () => selectClip(clip, { autoplay: true }));
+  li.addEventListener("click", () => {
+    if (
+      mobilePlayerQuery.matches &&
+      clip.id === activeClipId &&
+      !clipPlayerWrap.classList.contains("hidden")
+    ) {
+      clearPlayer();
+      return;
+    }
+    selectClip(clip, { autoplay: true });
+    if (mobilePlayerQuery.matches) {
+      requestAnimationFrame(() => {
+        li.scrollIntoView({
+          behavior: reducedMotionQuery.matches ? "auto" : "smooth",
+          block: "nearest",
+        });
+      });
+    }
+  });
   li.querySelector(".btn-icon-danger").addEventListener("click", (e) => {
     e.stopPropagation();
     deleteClipById(clip.id);
@@ -331,6 +392,7 @@ function buildClipRow(clip, showDateInTime) {
 }
 
 function renderClips(clips) {
+  parkPlayerInDesktopPanel();
   clipsList.innerHTML = "";
   const groups = groupClipsByCamera(clips);
   const camWord = groups.length === 1 ? "camera" : "camera's";
@@ -448,6 +510,7 @@ function renderClips(clips) {
 
     clipsList.appendChild(groupLi);
   }
+  syncPlayerPlacement();
 }
 
 async function loadClips() {
@@ -464,7 +527,8 @@ async function loadClips() {
   }
 
   const activeStillExists = activeClipId && sorted.some((c) => c.id === activeClipId);
-  if (!hasInitializedSelection || !activeStillExists) {
+  let scrollToRequested = false;
+  if (!hasInitializedSelection || (!activeStillExists && activeClipId !== null)) {
     const requestedClipId = !hasInitializedSelection
       ? new URLSearchParams(location.search).get("clip_id")
       : null;
@@ -472,16 +536,46 @@ async function loadClips() {
     const requestedClip = requestedClipId
       ? sorted.find((c) => c.id === requestedClipId)
       : null;
-    const target = requestedClip || sorted[0];
+    const initialGroupClip = requestedClip || sorted[0];
     expandedCameras.clear();
     expandedDays.clear();
-    expandedCameras.add(target.camera_id);
-    expandedDays.add(cameraDayId(target.camera_id, dayKey(target.started_at)));
-    selectClip(target, { autoplay: Boolean(requestedClip) });
+    expandedCameras.add(initialGroupClip.camera_id);
+    expandedDays.add(
+      cameraDayId(initialGroupClip.camera_id, dayKey(initialGroupClip.started_at)),
+    );
+    if (requestedClip) {
+      selectClip(requestedClip, { autoplay: true });
+      scrollToRequested = mobilePlayerQuery.matches;
+    } else if (!mobilePlayerQuery.matches) {
+      selectClip(sorted[0], { autoplay: false });
+    } else {
+      clearPlayer();
+    }
   }
 
   renderClips(loadedClips);
+  if (scrollToRequested && activeClipId) {
+    const targetLi = clipsList.querySelector(
+      `.clip-item[data-clip-id="${CSS.escape(activeClipId)}"]`,
+    );
+    if (targetLi) {
+      requestAnimationFrame(() => {
+        targetLi.scrollIntoView({
+          behavior: reducedMotionQuery.matches ? "auto" : "smooth",
+          block: "center",
+        });
+      });
+    }
+  }
 }
+
+mobilePlayerQuery.addEventListener("change", () => {
+  if (!mobilePlayerQuery.matches && !activeClipId && loadedClips.length > 0) {
+    selectClip(sortClipsNewestFirst(loadedClips)[0], { autoplay: false });
+  } else {
+    syncPlayerPlacement();
+  }
+});
 
 if (toggleAllBtn) {
   toggleAllBtn.addEventListener("click", () => {
@@ -506,9 +600,49 @@ if (toggleAllBtn) {
   });
 }
 
+if (shareActiveBtn) {
+  shareActiveBtn.addEventListener("click", async () => {
+    const clip = loadedClips.find((c) => c.id === activeClipId);
+    if (!clip || typeof navigator.share !== "function") return;
+    const camLabel = cameraNames.get(clip.camera_id) || clip.camera_id;
+    const filename = `${clip.camera_id}_${clip.id}.mp4`;
+    const shareUrl = `${location.origin}/recordings?camera_id=${encodeURIComponent(clip.camera_id)}&clip_id=${encodeURIComponent(clip.id)}`;
+    shareActiveBtn.disabled = true;
+    try {
+      const res = await fetch(clip.video_url);
+      if (res.ok && typeof navigator.canShare === "function") {
+        const blob = await res.blob();
+        const file = new File([blob], filename, { type: "video/mp4" });
+        if (navigator.canShare({ files: [file] })) {
+          await navigator.share({ title: `${camLabel} opname`, files: [file] });
+          return;
+        }
+      }
+      await navigator.share({ title: `${camLabel} opname`, url: shareUrl });
+    } catch {
+      // User cancelled share sheet or share failed
+    } finally {
+      shareActiveBtn.disabled = false;
+    }
+  });
+}
+
 deleteActiveBtn.addEventListener("click", async () => {
   if (!activeClipId) return;
+  if (typeof navigator.vibrate === "function") {
+    try {
+      navigator.vibrate(15);
+    } catch {
+      // Ignore
+    }
+  }
   await deleteClipById(activeClipId);
+});
+
+window.addEventListener("pageshow", (e) => {
+  if (e.persisted) {
+    loadClips().catch(() => {});
+  }
 });
 
 cameraFilter.addEventListener("change", () => {
