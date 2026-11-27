@@ -1,6 +1,5 @@
 """Domain entities and value objects."""
 
-import re
 from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
@@ -25,15 +24,6 @@ class TriggerMode(StrEnum):
 AudioMode = Literal["auto", "copy", "resample"]
 
 
-_FOLDER_UNSAFE_RE = re.compile(r"[^a-zA-Z0-9._-]+")
-
-
-def safe_camera_folder_name(name: str, fallback_id: str) -> str:
-    """Convert a camera display name into a safe directory name."""
-    cleaned = _FOLDER_UNSAFE_RE.sub("_", name.strip()).strip("._")
-    return cleaned or fallback_id
-
-
 class AudioTriggerConfig(BaseModel):
     """Configurable audio-level trigger parameters for a camera."""
 
@@ -41,6 +31,8 @@ class AudioTriggerConfig(BaseModel):
 
     mode: TriggerMode = TriggerMode.VOLUME
     enabled: bool = True
+    auto_threshold: bool = False
+    sensitivity_pct: int = Field(default=60, ge=0, le=100)
     threshold_dbfs: float = Field(default=-35.0, ge=-90.0, le=0.0)
     min_duration_seconds: float = Field(default=0.5, ge=0.0, le=30.0)
     record_duration_seconds: float = Field(default=30.0, gt=0.0, le=3600.0)

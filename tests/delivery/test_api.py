@@ -473,3 +473,27 @@ def test_pwa_manifest_and_touch_icon_accessible_when_auth_enabled(tmp_path: Path
         icon_res = client.get("/apple-touch-icon.png")
         assert icon_res.status_code == 200
         assert icon_res.headers["content-type"] == "image/png"
+
+
+def test_patch_trigger_auto_sensitivity_and_quick_camera_update(tmp_path: Path) -> None:
+    with _make_client(tmp_path) as client:
+        trig_res = client.patch(
+            "/api/cameras/rlc520a/trigger",
+            json={"auto_threshold": True, "sensitivity_pct": 75},
+        )
+        assert trig_res.status_code == 200
+        trig = trig_res.json()["audio_trigger"]
+        assert trig["auto_threshold"] is True
+        assert trig["sensitivity_pct"] == 75
+
+        quick_res = client.patch(
+            "/api/setup/cameras/rlc520a/quick",
+            json={
+                "title": "Woonkamer, bureau",
+                "notifications_enabled": False,
+            },
+        )
+        assert quick_res.status_code == 200
+        body = quick_res.json()
+        assert body["title"] == "Woonkamer, bureau"
+        assert body["notifications_enabled"] is False

@@ -81,17 +81,29 @@ class ClipRecorder(Protocol):
         self,
         camera_id: str,
         started_at: datetime,
-        folder_name: str | None = None,
         trigger_reason: str = "audio",
         stream_name: str | None = None,
         segment_seconds: float | None = None,
         on_chunk_ready: Callable[[RecordingClip], Awaitable[None]] | None = None,
+        *,
+        holder: str,
     ) -> bool:
-        """Start recording a clip for the given camera. Return True if started."""
+        """Start a clip for ``holder`` or join the running one; False if already holding."""
         ...
 
-    async def stop(self, camera_id: str, peak_dbfs: float) -> RecordingClip | None:
-        """Stop an active recording, finalize the file, and return its metadata."""
+    async def stop(
+        self,
+        camera_id: str,
+        peak_dbfs: float,
+        *,
+        holder: str,
+        cut: bool = False,
+    ) -> RecordingClip | None:
+        """Release ``holder``; return the finalized clip when it was the last holder.
+
+        With ``cut`` the clip so far is finalized for ``holder`` even if other holders remain;
+        their recording continues seamlessly in a new clip.
+        """
         ...
 
 

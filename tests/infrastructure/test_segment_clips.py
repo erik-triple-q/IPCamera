@@ -1,0 +1,253 @@
+"""Tests for buffered clip assembly and shared recording ownership in the clip recorder."""
+
+import asyncio
+import os
+from datetime import UTC, datetime
+from pathlib import Path
+
+from ipcamera.infrastructure.clock import SystemClock
+from ipcamera.infrastructure.ffmpeg_recorder import FfmpegClipRecorder, _PreRollBuffer
+from ipcamera.infrastructure.segment_clips import (
+    BufferedRecording,
+    harvest_segments,
+    preroll_start_index,
+    prune_segments,
+)
+
+_MAX_FRAME_GAP_SECONDS = 0.2
+
+
+async def _run(*args: str) -> bytes:
+    proc = await asyncio.create_subprocess_exec(
+        *args,
+        stdin=asyncio.subprocess.DEVNULL,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.DEVNULL,
+    )
+    stdout, _ = await proc.communicate()
+    return stdout
+
+
+async def _write_camera_like_segments(
+    buffer_dir: Path, seconds: int, start_number: int = 0
+) -> None:
+    """Mimic the pre-roll ffmpeg output: 16 fps, 2.5 s GOP, AAC audio, 2 s segment target."""
+    await asyncio.to_thread(buffer_dir.mkdir, parents=True, exist_ok=True)
+    await _run(
+        "ffmpeg", "-hide_banner", "-loglevel", "error",
+        "-f", "lavfi", "-i", "testsrc2=size=160x120:rate=16",
+        "-f", "lavfi", "-i", "sine=f=440:r=16000",
+        "-t", str(seconds),
+        "-c:v", "libx264", "-pix_fmt", "yuv420p", "-g", "40", "-keyint_min", "40",
+        "-sc_threshold", "0", "-bf", "0",
+        "-c:a", "aac", "-ar", "16000",
+        "-f", "segment", "-segment_time", "2", "-reset_timestamps", "1",
+        "-segment_start_number", str(start_number),
+        "-segment_format", "mp4",
+        "-segment_format_options", "video_track_timescale=90000",
+        str(buffer_dir / "seg_%08d.mp4"),
+    )  # fmt: skip
+
+
+async def _video_pts(path: Path) -> list[float]:
+    out = await _run(
+        "ffprobe", "-v", "error", "-select_streams", "v:0",
+        "-show_entries", "packet=pts_time", "-of", "csv=p=0", str(path),
+    )  # fmt: skip
+    return sorted(float(line) for line in out.decode().split() if line.strip())
+
+
+async def _exited_process() -> asyncio.subprocess.Process:
+    proc = await asyncio.create_subprocess_exec("true")
+    await proc.wait()
+    return proc
+
+
+def _touch_segments(buffer_dir: Path, indices: range) -> None:
+    buffer_dir.mkdir(parents=True, exist_ok=True)
+    for idx in indices:
+        (buffer_dir / f"seg_{idx:08d}.mp4").write_bytes(b"segment")
+
+
+def _recording(tmp_path: Path, next_index: int) -> BufferedRecording:
+    cam_dir = tmp_path / "recordings" / "cam1"
+    parts_dir = cam_dir / ".clip1_parts"
+    parts_dir.mkdir(parents=True)
+    return BufferedRecording(
+        clip_id="clip1",
+        started_at=datetime(2026, 11, 27, 10, 0, 0, tzinfo=UTC),
+        trigger_reason="audio",
+        final_path=cam_dir / "clip1.mp4",
+        parts_dir=parts_dir,
+        next_index=next_index,
+    )
+
+
+async def _buffered_recorder(tmp_path: Path, seconds: int) -> FfmpegClipRecorder:
+    """Recorder whose cam1 pre-roll buffer already holds ``seconds`` of finished segments."""
+    buffer_dir = tmp_path / "preroll" / "cam1"
+    await _write_camera_like_segments(buffer_dir, seconds=seconds)
+    rec = FfmpegClipRecorder(
+        recordings_dir=tmp_path / "recordings",
+        clock=SystemClock(),
+        preroll_dir=tmp_path / "preroll",
+    )
+    rec._buffers["cam1"] = _PreRollBuffer(
+        camera_id="cam1",
+        pre_roll_seconds=5.0,
+        buffer_dir=buffer_dir,
+        process=await _exited_process(),
+    )
+    return rec
+
+
+async def test_buffered_clip_with_preroll_has_no_video_freeze_at_trigger_point(
+    tmp_path: Path,
+) -> None:
+    rec = await _buffered_recorder(tmp_path, seconds=12)
+
+    started = await rec.start("cam1", datetime.now(UTC), trigger_reason="audio", holder="audio")
+    clip = await rec.stop("cam1", -20.0, holder="audio")
+
+    assert started is True
+    assert clip is not None
+    pts = await _video_pts(clip.file_path)
+    largest_gap = max(b - a for a, b in zip(pts, pts[1:], strict=False))
+    assert largest_gap <= _MAX_FRAME_GAP_SECONDS
+    assert pts[-1] - pts[0] >= 9.0
+
+
+def test_preroll_start_index_picks_first_segment_ending_inside_preroll_window(
+    tmp_path: Path,
+) -> None:
+    # 3 s segments (camera GOP) closing at t=1000, 1003, ..., 1015; seg 8 still being written
+    buffer_dir = tmp_path / "buf"
+    _touch_segments(buffer_dir, range(3, 9))
+    for idx in range(3, 9):
+        close_at = 1000 + 3 * (idx - 3)
+        os.utime(buffer_dir / f"seg_{idx:08d}.mp4", (close_at, close_at))
+
+    start = preroll_start_index(buffer_dir, pre_roll_seconds=5.0, now_ts=1016.0)
+
+    # Window starts at 1011: seg 7 (covers 1009-1012) is the first segment overlapping it
+    assert start == 7
+
+
+def test_preroll_start_index_without_completed_segments_starts_at_newest(
+    tmp_path: Path,
+) -> None:
+    buffer_dir = tmp_path / "buf"
+    _touch_segments(buffer_dir, range(4, 5))
+
+    assert preroll_start_index(buffer_dir, pre_roll_seconds=5.0, now_ts=2_000_000_000.0) == 4
+
+
+def test_harvest_moves_completed_segments_from_start_index_and_keeps_in_progress(
+    tmp_path: Path,
+) -> None:
+    buffer_dir = tmp_path / "buf"
+    _touch_segments(buffer_dir, range(0, 5))
+    recording = _recording(tmp_path, next_index=2)
+
+    harvest_segments(buffer_dir, recording, include_newest=False)
+
+    assert [p.name for p in recording.parts] == ["part_000000.mp4", "part_000001.mp4"]
+    assert recording.next_index == 4
+    assert sorted(p.name for p in buffer_dir.iterdir()) == [
+        "seg_00000000.mp4",
+        "seg_00000001.mp4",
+        "seg_00000004.mp4",
+    ]
+
+
+def test_harvest_including_newest_moves_final_segment(tmp_path: Path) -> None:
+    buffer_dir = tmp_path / "buf"
+    _touch_segments(buffer_dir, range(0, 3))
+    recording = _recording(tmp_path, next_index=1)
+
+    harvest_segments(buffer_dir, recording, include_newest=True)
+
+    assert len(recording.parts) == 2
+    assert recording.next_index == 3
+
+
+def test_prune_keeps_only_newest_completed_segments_and_in_progress(tmp_path: Path) -> None:
+    buffer_dir = tmp_path / "buf"
+    _touch_segments(buffer_dir, range(0, 10))
+
+    prune_segments(buffer_dir, keep_completed=3)
+
+    assert sorted(p.name for p in buffer_dir.iterdir()) == [
+        "seg_00000006.mp4",
+        "seg_00000007.mp4",
+        "seg_00000008.mp4",
+        "seg_00000009.mp4",
+    ]
+
+
+async def test_stop_by_non_holder_keeps_other_sources_recording_running(tmp_path: Path) -> None:
+    rec = await _buffered_recorder(tmp_path, seconds=6)
+    await rec.start("cam1", datetime.now(UTC), trigger_reason="person", holder="vision")
+
+    foreign_stop = await rec.stop("cam1", -90.0, holder="audio")
+    clip = await rec.stop("cam1", -90.0, holder="vision")
+
+    assert foreign_stop is None
+    assert clip is not None
+    assert clip.trigger_reason == "person"
+
+
+async def test_second_source_joins_running_recording_and_last_stop_finalizes(
+    tmp_path: Path,
+) -> None:
+    rec = await _buffered_recorder(tmp_path, seconds=6)
+    await rec.start("cam1", datetime.now(UTC), trigger_reason="person", holder="vision")
+
+    joined = await rec.start("cam1", datetime.now(UTC), trigger_reason="speech", holder="audio")
+    first_stop = await rec.stop("cam1", -90.0, holder="vision")
+    last_stop = await rec.stop("cam1", -12.0, holder="audio")
+
+    assert joined is True
+    assert first_stop is None
+    assert last_stop is not None
+    assert last_stop.trigger_reason == "person"
+    assert last_stop.peak_dbfs == -12.0
+
+
+async def test_repeated_start_by_same_holder_is_rejected(tmp_path: Path) -> None:
+    rec = await _buffered_recorder(tmp_path, seconds=6)
+    await rec.start("cam1", datetime.now(UTC), holder="audio")
+
+    again = await rec.start("cam1", datetime.now(UTC), holder="audio")
+
+    assert again is False
+    assert await rec.stop("cam1", -90.0, holder="audio") is not None
+
+
+async def test_cut_by_joined_holder_returns_own_clip_and_others_continue_seamlessly(
+    tmp_path: Path,
+) -> None:
+    rec = await _buffered_recorder(tmp_path, seconds=6)
+    await rec.start("cam1", datetime.now(UTC), trigger_reason="person", holder="vision")
+    await rec.start("cam1", datetime.now(UTC), trigger_reason="manual", holder="audio")
+
+    manual_clip = await rec.stop("cam1", -90.0, holder="audio", cut=True)
+    await _write_camera_like_segments(tmp_path / "preroll" / "cam1", seconds=5, start_number=100)
+    vision_clip = await rec.stop("cam1", -90.0, holder="vision")
+
+    assert manual_clip is not None
+    assert manual_clip.trigger_reason == "manual"
+    assert vision_clip is not None
+    assert vision_clip.trigger_reason == "person"
+    vision_pts = await _video_pts(vision_clip.file_path)
+    assert 4.0 <= vision_pts[-1] - vision_pts[0] <= 5.5  # only the new footage, no pre-roll
+
+
+async def test_clips_are_stored_in_folder_named_after_camera_id(tmp_path: Path) -> None:
+    rec = await _buffered_recorder(tmp_path, seconds=6)
+    await rec.start("cam1", datetime.now(UTC), holder="audio")
+
+    clip = await rec.stop("cam1", -90.0, holder="audio")
+
+    assert clip is not None
+    assert clip.file_path.parent == tmp_path / "recordings" / "cam1"

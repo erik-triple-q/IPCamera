@@ -17,7 +17,7 @@ from ipcamera.application.ports import (
     SnapshotSource,
     VisionDetector,
 )
-from ipcamera.domain.models import Camera, NotificationEvent, safe_camera_folder_name
+from ipcamera.domain.models import Camera, NotificationEvent
 from ipcamera.domain.vision_classes import VisionDetection
 from ipcamera.infrastructure.yolo_vision import compute_motion_score, decode_gray_thumb
 
@@ -25,6 +25,7 @@ logger = logging.getLogger(__name__)
 
 
 _MAX_VISION_RECORDING_SECONDS = 120.0
+_RECORDER_HOLDER = "vision"
 
 
 @dataclass(frozen=True, slots=True)
@@ -103,6 +104,10 @@ class VisionMonitorService:
         if camera_id in self._recording_until:
             await self._finalize_recording(camera_id)
         self._emit_status(camera_id, self._clock.now(), [])
+
+    def update_camera_metadata(self, camera: Camera) -> None:
+        """Update cached camera metadata without restarting active polling."""
+        self._cameras[camera.id] = camera
 
     async def restart_camera(self, camera: Camera) -> None:
         """Restart vision polling with updated camera configuration."""
@@ -234,9 +239,9 @@ class VisionMonitorService:
             started = await self._recorder.start(
                 camera.id,
                 now,
-                folder_name=safe_camera_folder_name(camera.name, camera.id),
                 trigger_reason=reason,
                 stream_name=stream_name,
+                holder=_RECORDER_HOLDER,
             )
             if not started:
                 return
@@ -281,6 +286,6 @@ class VisionMonitorService:
         if self._recorder is None:
             return
         logger.info("Vision trigger STOP for %s", camera_id)
-        clip = await self._recorder.stop(camera_id, -90.0)
+        clip = await self._recorder.stop(camera_id, -90.0, holder=_RECORDER_HOLDER)
         if clip is not None and self._clip_repo is not None:
             self._clip_repo.save(clip)

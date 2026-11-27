@@ -1,12 +1,356 @@
 const cameraGrid = document.getElementById("camera-grid");
 const cameraCount = document.getElementById("camera-count");
 const storageChip = document.getElementById("storage-chip");
+const multiPipBtn = document.getElementById("multi-pip-btn");
+const multiPipLabel = document.getElementById("multi-pip-label");
+const wsStatus = document.getElementById("ws-status");
 const wsDot = document.getElementById("ws-dot");
 const wsLabel = document.getElementById("ws-label");
+
+const isMobileClient =
+  navigator.userAgentData?.mobile === true ||
+  /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || "") ||
+  (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1) ||
+  window.matchMedia("(hover: none) and (pointer: coarse)").matches;
 
 const expandBackdrop = document.createElement("div");
 expandBackdrop.className = "expand-backdrop hidden";
 document.body.appendChild(expandBackdrop);
+
+// --- Parallel Multi-Camera Picture-in-Picture Compositor ---
+let orderedCameraIds = [];
+const pipActiveIds = new Set();
+let pipCanvas = null;
+let pipCtx = null;
+let pipSinkVideo = null;
+let pipWorker = null;
+let pipFallbackTimer = null;
+
+function isSinkInPip() {
+  if (!pipSinkVideo) return false;
+  return (
+    document.pictureInPictureElement === pipSinkVideo ||
+    pipSinkVideo.webkitPresentationMode === "picture-in-picture"
+  );
+}
+
+function canUseCompositePip() {
+  if (isMobileClient) return false;
+  const testCanvas = document.createElement("canvas");
+  if (typeof testCanvas.captureStream !== "function") return false;
+  const testVideo = document.createElement("video");
+  const stdPip = "pictureInPictureEnabled" in document && document.pictureInPictureEnabled;
+  const wkPip = typeof testVideo.webkitSetPresentationMode === "function";
+  return Boolean(stdPip || wkPip);
+}
+
+const supportsCompositePip = canUseCompositePip();
+
+function computePipLayout(count) {
+  if (count <= 1) {
+    return { width: 1280, height: 720, tiles: [{ x: 0, y: 0, w: 1280, h: 720 }] };
+  }
+  if (count === 2) {
+    return {
+      width: 1280,
+      height: 360,
+      tiles: [
+        { x: 0, y: 0, w: 640, h: 360 },
+        { x: 640, y: 0, w: 640, h: 360 },
+      ],
+    };
+  }
+  if (count === 3) {
+    return {
+      width: 1280,
+      height: 720,
+      tiles: [
+        { x: 0, y: 0, w: 640, h: 360 },
+        { x: 640, y: 0, w: 640, h: 360 },
+        { x: 320, y: 360, w: 640, h: 360 },
+      ],
+    };
+  }
+  if (count === 4) {
+    return {
+      width: 1280,
+      height: 720,
+      tiles: [
+        { x: 0, y: 0, w: 640, h: 360 },
+        { x: 640, y: 0, w: 640, h: 360 },
+        { x: 0, y: 360, w: 640, h: 360 },
+        { x: 640, y: 360, w: 640, h: 360 },
+      ],
+    };
+  }
+  const cols = 3;
+  const rows = Math.ceil(count / cols);
+  const tileW = 426;
+  const tileH = 240;
+  const width = cols * tileW;
+  const height = rows * tileH;
+  const tiles = [];
+  for (let i = 0; i < count; i++) {
+    const r = Math.floor(i / cols);
+    const itemsInRow = r === rows - 1 ? count - r * cols : cols;
+    const rowOffset = Math.floor(((cols - itemsInRow) * tileW) / 2);
+    const c = i % cols;
+    tiles.push({ x: rowOffset + c * tileW, y: r * tileH, w: tileW, h: tileH });
+  }
+  return { width, height, tiles };
+}
+
+function drawPipComposite() {
+  if (!pipCanvas || !pipCtx) return;
+  const activeOrdered = orderedCameraIds.filter((id) => pipActiveIds.has(id));
+  if (activeOrdered.length === 0) {
+    pipCtx.fillStyle = "#07131f";
+    pipCtx.fillRect(0, 0, pipCanvas.width, pipCanvas.height);
+    return;
+  }
+
+  const layout = computePipLayout(activeOrdered.length);
+  if (pipCanvas.width !== layout.width || pipCanvas.height !== layout.height) {
+    pipCanvas.width = layout.width;
+    pipCanvas.height = layout.height;
+  }
+
+  pipCtx.fillStyle = "#07131f";
+  pipCtx.fillRect(0, 0, layout.width, layout.height);
+
+  activeOrdered.forEach((camId, idx) => {
+    const tile = layout.tiles[idx];
+    const videoEl = document.getElementById(`video-${camId}`);
+    const cam = cameraStateMap.get(camId);
+    const title = cam ? cam.title || cam.name : camId;
+
+    if (videoEl && videoEl.readyState >= 2 && videoEl.videoWidth > 0 && videoEl.videoHeight > 0) {
+      const scale = Math.min(tile.w / videoEl.videoWidth, tile.h / videoEl.videoHeight);
+      const dw = Math.round(videoEl.videoWidth * scale);
+      const dh = Math.round(videoEl.videoHeight * scale);
+      const dx = tile.x + Math.round((tile.w - dw) / 2);
+      const dy = tile.y + Math.round((tile.h - dh) / 2);
+      pipCtx.drawImage(videoEl, dx, dy, dw, dh);
+    } else {
+      pipCtx.fillStyle = "#94a3b8";
+      pipCtx.font = "600 15px system-ui, -apple-system, sans-serif";
+      pipCtx.textAlign = "center";
+      pipCtx.textBaseline = "middle";
+      pipCtx.fillText("Verbinden…", tile.x + tile.w / 2, tile.y + tile.h / 2);
+    }
+
+    if (activeOrdered.length > 1) {
+      pipCtx.strokeStyle = "rgba(217, 226, 236, 0.22)";
+      pipCtx.lineWidth = 1;
+      pipCtx.strokeRect(tile.x + 0.5, tile.y + 0.5, tile.w - 1, tile.h - 1);
+    }
+
+    const isRec = videoEl?.dataset.recording === "true";
+    const visTag = document.getElementById(`vision-${camId}`);
+    const aiTag = document.getElementById(`ai-${camId}`);
+    const detText =
+      visTag && !visTag.classList.contains("hidden")
+        ? visTag.textContent
+        : aiTag && !aiTag.classList.contains("hidden")
+          ? aiTag.textContent
+          : "";
+    const labelText = detText ? `${title} · ${detText}` : title;
+
+    pipCtx.font = "600 14px system-ui, -apple-system, sans-serif";
+    pipCtx.textAlign = "left";
+    pipCtx.textBaseline = "middle";
+    const textWidth = Math.min(tile.w - 44, Math.ceil(pipCtx.measureText(labelText).width));
+    const pillW = textWidth + 30;
+    const pillH = 26;
+    const px = tile.x + 8;
+    const py = tile.y + 8;
+
+    pipCtx.fillStyle = "rgba(6, 51, 90, 0.82)";
+    pipCtx.fillRect(px, py, pillW, pillH);
+
+    pipCtx.fillStyle = isRec ? "#ef4444" : "#10b981";
+    pipCtx.fillRect(px + 9, py + 9, 8, 8);
+
+    pipCtx.fillStyle = "#ffffff";
+    pipCtx.save();
+    pipCtx.beginPath();
+    pipCtx.rect(px + 22, py, pillW - 28, pillH);
+    pipCtx.clip();
+    pipCtx.fillText(labelText, px + 23, py + pillH / 2 + 0.5);
+    pipCtx.restore();
+  });
+}
+
+function startPipTicker() {
+  if (pipWorker || pipFallbackTimer) return;
+  try {
+    const blob = new Blob(
+      ["const id = setInterval(() => postMessage(0), 66); onmessage = () => clearInterval(id);"],
+      { type: "application/javascript" },
+    );
+    const url = URL.createObjectURL(blob);
+    pipWorker = new Worker(url);
+    URL.revokeObjectURL(url);
+    pipWorker.onmessage = drawPipComposite;
+  } catch {
+    pipFallbackTimer = window.setInterval(drawPipComposite, 66);
+  }
+}
+
+function stopPipTicker() {
+  if (pipWorker) {
+    try {
+      pipWorker.postMessage("stop");
+      pipWorker.terminate();
+    } catch {
+      // Ignore worker cleanup errors
+    }
+    pipWorker = null;
+  }
+  if (pipFallbackTimer) {
+    clearInterval(pipFallbackTimer);
+    pipFallbackTimer = null;
+  }
+}
+
+function syncPipButtons() {
+  const inPip = isSinkInPip() && pipActiveIds.size > 0;
+  orderedCameraIds.forEach((camId) => {
+    const btn = document.getElementById(`pip-${camId}`);
+    if (!btn) return;
+    const active = inPip && pipActiveIds.has(camId);
+    btn.classList.toggle("active", active);
+    btn.setAttribute("aria-pressed", String(active));
+    btn.textContent = active ? "PiP aan" : "PiP";
+  });
+
+  if (multiPipBtn && multiPipLabel) {
+    multiPipBtn.classList.toggle("hidden", !supportsCompositePip || orderedCameraIds.length === 0);
+    const allInPip = inPip && pipActiveIds.size === orderedCameraIds.length;
+    multiPipBtn.classList.toggle("active", inPip);
+    multiPipBtn.setAttribute("aria-pressed", String(inPip));
+    if (allInPip) {
+      multiPipLabel.textContent = `Sluit PiP (${pipActiveIds.size})`;
+    } else if (inPip) {
+      multiPipLabel.textContent = `PiP alle (${pipActiveIds.size}/${orderedCameraIds.length})`;
+    } else {
+      multiPipLabel.textContent = "PiP alle";
+    }
+  }
+}
+
+function handleCompositePipClosed() {
+  stopPipTicker();
+  pipActiveIds.clear();
+  syncPipButtons();
+}
+
+function ensurePipCompositorReady() {
+  if (!supportsCompositePip || pipSinkVideo) return;
+  pipCanvas = document.createElement("canvas");
+  pipCanvas.width = 1280;
+  pipCanvas.height = 720;
+  pipCtx = pipCanvas.getContext("2d", { alpha: false });
+  pipCtx.fillStyle = "#07131f";
+  pipCtx.fillRect(0, 0, 1280, 720);
+
+  pipSinkVideo = document.createElement("video");
+  pipSinkVideo.className = "multipip-video-sink";
+  pipSinkVideo.muted = true;
+  pipSinkVideo.autoplay = true;
+  pipSinkVideo.playsInline = true;
+  document.body.appendChild(pipSinkVideo);
+
+  const stream = pipCanvas.captureStream(15);
+  pipSinkVideo.srcObject = stream;
+  pipSinkVideo.play().catch(() => {});
+
+  pipSinkVideo.addEventListener("leavepictureinpicture", handleCompositePipClosed);
+  pipSinkVideo.addEventListener("webkitpresentationmodechanged", () => {
+    if (pipSinkVideo.webkitPresentationMode !== "picture-in-picture") {
+      handleCompositePipClosed();
+    } else {
+      syncPipButtons();
+    }
+  });
+}
+
+async function enterCompositePip() {
+  ensurePipCompositorReady();
+  if (!pipSinkVideo) return;
+  drawPipComposite();
+  startPipTicker();
+  if (pipSinkVideo.paused) {
+    pipSinkVideo.play().catch(() => {});
+  }
+  if (!isSinkInPip()) {
+    if ("pictureInPictureEnabled" in document && document.pictureInPictureEnabled) {
+      await pipSinkVideo.requestPictureInPicture();
+    } else if (typeof pipSinkVideo.webkitSetPresentationMode === "function") {
+      pipSinkVideo.webkitSetPresentationMode("picture-in-picture");
+    }
+  }
+  syncPipButtons();
+}
+
+async function exitCompositePip() {
+  stopPipTicker();
+  pipActiveIds.clear();
+  try {
+    if (document.pictureInPictureElement === pipSinkVideo) {
+      await document.exitPictureInPicture();
+    } else if (
+      pipSinkVideo &&
+      typeof pipSinkVideo.webkitSetPresentationMode === "function" &&
+      pipSinkVideo.webkitPresentationMode === "picture-in-picture"
+    ) {
+      pipSinkVideo.webkitSetPresentationMode("inline");
+    }
+  } catch {
+    // Ignore exit errors
+  }
+  syncPipButtons();
+}
+
+async function toggleCameraInPip(cameraId) {
+  if (!supportsCompositePip) return;
+  const currentlyOpen = isSinkInPip();
+  if (currentlyOpen && pipActiveIds.has(cameraId)) {
+    if (pipActiveIds.size <= 1) {
+      await exitCompositePip();
+      return;
+    }
+    pipActiveIds.delete(cameraId);
+    drawPipComposite();
+    syncPipButtons();
+    return;
+  }
+  if (!currentlyOpen) {
+    pipActiveIds.clear();
+  }
+  pipActiveIds.add(cameraId);
+  try {
+    await enterCompositePip();
+  } catch {
+    handleCompositePipClosed();
+  }
+}
+
+if (multiPipBtn) {
+  multiPipBtn.addEventListener("click", async () => {
+    if (!supportsCompositePip || orderedCameraIds.length === 0) return;
+    if (isSinkInPip() && pipActiveIds.size === orderedCameraIds.length) {
+      await exitCompositePip();
+      return;
+    }
+    orderedCameraIds.forEach((id) => pipActiveIds.add(id));
+    try {
+      await enterCompositePip();
+    } catch {
+      handleCompositePipClosed();
+    }
+  });
+}
 
 function collapseExpandedCard() {
   document.querySelectorAll(".camera-card.expanded").forEach((el) => el.classList.remove("expanded"));
@@ -393,14 +737,17 @@ const VISION_CLASS_LABELS = {
 const cameraStateMap = new Map();
 
 function formatAudioSummary(trig) {
-  if (trig.mode === "off" || !trig.enabled) return "Audio: Uit";
-  if (trig.mode === "volume") return `Volume: ${trig.threshold_dbfs} dBFS`;
+  if (trig.mode === "off" || !trig.enabled) return "Geluid: Uit";
+  const sensPart = trig.auto_threshold
+    ? `Auto (${trig.sensitivity_pct ?? 60}%)`
+    : `${trig.threshold_dbfs} dBFS`;
+  if (trig.mode === "volume") return `Geluid: ${sensPart}`;
   const classes = (trig.ai_classes || []).map((c) => AI_CLASS_LABELS[c] || c);
   const label = classes.length ? classes.join(", ") : "Alle";
   if (trig.mode === "ai_or_volume") {
-    return `Audio: ${label} · Vangnet ${trig.threshold_dbfs} dBFS`;
+    return `Geluid: ${label} · ${sensPart}`;
   }
-  return `Audio: ${label} (≥ ${trig.ai_noise_floor_dbfs ?? -60} dBFS)`;
+  return `Geluid: ${label} (${trig.auto_threshold ? `Auto ${trig.sensitivity_pct ?? 60}%` : `≥ ${trig.ai_noise_floor_dbfs ?? -60} dBFS`})`;
 }
 
 function formatVisionSummary(vision) {
@@ -495,23 +842,24 @@ function renderCameraCard(cam) {
 
   const displayTitle = cam.title || cam.name;
 
+  const chevronSvg = `<svg class="drawer-chevron" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>`;
+
   card.innerHTML = `
     <div class="camera-header">
       <div class="camera-header-left">
-        <span class="camera-sub mono">${displayTitle}</span>
+        <h2 class="camera-title">${displayTitle}</h2>
       </div>
       <div class="camera-header-right">
-        <label class="trigger-switch" title="Opnametriggers voor deze camera aan/uit">
+        <label class="trigger-switch">
           <input type="checkbox" id="trig-switch-${cam.id}" ${triggersOn ? "checked" : ""} aria-label="Triggers voor ${displayTitle}" />
           <span class="trigger-switch-track" aria-hidden="true"></span>
-          <span class="trigger-switch-label mono">Triggers</span>
+          <span class="trigger-switch-label">Triggers</span>
         </label>
         <button
           class="btn-rec"
           type="button"
           id="rec-${cam.id}"
           aria-pressed="false"
-          title="Handmatige opname starten/stoppen"
         >
           <span class="rec-dot" aria-hidden="true"></span>
           <span class="rec-label">Rec</span>
@@ -523,31 +871,40 @@ function renderCameraCard(cam) {
           id="close-expand-${cam.id}"
           aria-label="Vergroting sluiten"
           title="Sluiten (Esc)"
-        >✕</button>
+        >
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>
+          </svg>
+        </button>
       </div>
     </div>
     <div class="video-wrap" id="wrap-${cam.id}">
-      <video id="video-${cam.id}" autoplay muted playsinline></video>
+      <video id="video-${cam.id}" autoplay muted playsinline${isMobileClient ? " disablepictureinpicture" : ""}></video>
       <div class="detection-overlay mono" id="det-strip-${cam.id}">
         <span class="ai-tag hidden" id="ai-${cam.id}"></span>
         <span class="ai-tag vision-tag hidden" id="vision-${cam.id}"></span>
       </div>
       <div class="video-controls-bar">
-        <button class="vc-btn" type="button" id="mute-${cam.id}" title="Geluid aan/uit">Geluid uit</button>
+        <button class="vc-btn" type="button" id="mute-${cam.id}">Geluid uit</button>
         <div class="vc-right">
-          <button class="vc-btn hidden" type="button" id="pip-${cam.id}" title="Picture-in-Picture">PiP</button>
-          <button class="vc-btn" type="button" id="fs-${cam.id}" title="Volledig scherm">Volledig scherm</button>
+          ${isMobileClient ? "" : `<button class="vc-btn vc-btn-pip hidden" type="button" id="pip-${cam.id}">PiP</button>`}
+          <button class="vc-btn" type="button" id="fs-${cam.id}">Volledig scherm</button>
         </div>
       </div>
       <div class="video-status mono" id="vstatus-${cam.id}">Verbinden…</div>
     </div>
     <div class="card-footer-bar">
-      <button type="button" class="btn-tools-toggle mono${triggersOn ? "" : " is-paused"}" id="tools-toggle-${cam.id}" aria-expanded="false">
-        Triggers voor opname ▾
+      <button type="button" class="btn-tools-toggle${triggersOn ? "" : " is-paused"}" id="tools-toggle-${cam.id}" aria-expanded="false">
+        <span class="tools-toggle-full">Triggers voor opname</span>
+        <span class="tools-toggle-short">Triggers</span>
+        ${chevronSvg}
       </button>
       <div class="footer-right-actions">
-        <button type="button" class="btn-clips-toggle mono" id="clips-toggle-${cam.id}" aria-expanded="false">0 opnames ▾</button>
-        <a href="${settingsUrl}" class="btn-icon-settings" title="Trigger-instellingen openen" aria-label="Trigger-instellingen voor ${cam.name}">
+        <button type="button" class="btn-clips-toggle mono" id="clips-toggle-${cam.id}" aria-expanded="false">
+          <span class="clips-count-label">0 opnames</span>
+          ${chevronSvg}
+        </button>
+        <a href="${settingsUrl}" class="btn-icon-settings" title="Trigger-instellingen" aria-label="Trigger-instellingen voor ${cam.name}">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <circle cx="12" cy="12" r="3"/>
             <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
@@ -628,7 +985,6 @@ function renderCameraCard(cam) {
     toolsToggle.addEventListener("click", () => {
       const open = toolsDrawer.classList.toggle("hidden") === false;
       toolsToggle.setAttribute("aria-expanded", String(open));
-      toolsToggle.textContent = open ? "Triggers voor opname ▴" : "Triggers voor opname ▾";
     });
   }
 
@@ -639,9 +995,6 @@ function renderCameraCard(cam) {
     clipsToggle.addEventListener("click", async () => {
       const open = clipsDrawer.classList.toggle("hidden") === false;
       clipsToggle.setAttribute("aria-expanded", String(open));
-      const count = clipsToggle.dataset.count || "0";
-      const noun = count === "1" ? "opname" : "opnames";
-      clipsToggle.textContent = open ? `${count} ${noun} ▴` : `${count} ${noun} ▾`;
       if (open) {
         await loadCameraClipsTable(cam.id, clipsBody);
       }
@@ -756,29 +1109,15 @@ function renderCameraCard(cam) {
     syncMuteLabel();
   });
 
-  const supportsStandardPip =
-    "pictureInPictureEnabled" in document && document.pictureInPictureEnabled;
-  const supportsWebkitPip = typeof videoEl.webkitSetPresentationMode === "function";
-  if (supportsStandardPip || supportsWebkitPip) {
+  if (isMobileClient) {
+    videoEl.disablePictureInPicture = true;
+  }
+
+  if (!isMobileClient && pipBtn && supportsCompositePip) {
     pipBtn.classList.remove("hidden");
-    pipBtn.addEventListener("click", async () => {
-      try {
-        if (supportsStandardPip) {
-          if (document.pictureInPictureElement === videoEl) {
-            await document.exitPictureInPicture();
-          } else {
-            await videoEl.requestPictureInPicture();
-          }
-        } else {
-          const nextMode =
-            videoEl.webkitPresentationMode === "picture-in-picture"
-              ? "inline"
-              : "picture-in-picture";
-          videoEl.webkitSetPresentationMode(nextMode);
-        }
-      } catch {
-        // Ignore if stream has no video frames yet
-      }
+    pipBtn.title = "Voeg toe aan of verwijder uit zwevend PiP-venster";
+    pipBtn.addEventListener("click", () => {
+      toggleCameraInPip(cam.id);
     });
   }
 
@@ -818,10 +1157,15 @@ function renderCameraCard(cam) {
 async function loadCameras() {
   const res = await fetch("/api/cameras");
   const cameras = await res.json();
+  orderedCameraIds = cameras.map((c) => c.id);
   cameraGrid.innerHTML = "";
   cameraGrid.classList.toggle("single-camera", cameras.length === 1);
   cameras.forEach(renderCameraCard);
   cameraCount.textContent = `${cameras.length} ${cameras.length === 1 ? "camera" : "camera's"}`;
+  if (supportsCompositePip && cameras.length > 0) {
+    ensurePipCompositorReady();
+  }
+  syncPipButtons();
 
   if (location.hash.startsWith("#camera=")) {
     const targetId = decodeURIComponent(location.hash.slice("#camera=".length));
@@ -861,17 +1205,28 @@ function formatReasonTag(reason) {
   return TRIGGER_REASON_LABELS[reason] || reason || "";
 }
 
+let wsOfflineTimer = null;
+
 function connectAudioWs() {
   const uiThrottle = new Map();
   const proto = location.protocol === "https:" ? "wss" : "ws";
   const ws = new WebSocket(`${proto}://${location.host}/ws/audio-levels`);
   ws.onopen = () => {
-    wsDot.classList.add("connected");
-    wsLabel.textContent = "Live audio";
+    if (wsOfflineTimer) {
+      clearTimeout(wsOfflineTimer);
+      wsOfflineTimer = null;
+    }
+    wsDot?.classList.add("connected");
+    wsStatus?.classList.add("hidden");
   };
   ws.onclose = () => {
-    wsDot.classList.remove("connected");
-    wsLabel.textContent = "Herverbinden…";
+    wsDot?.classList.remove("connected");
+    if (wsLabel) wsLabel.textContent = "Offline · herverbinden…";
+    if (!wsOfflineTimer) {
+      wsOfflineTimer = setTimeout(() => {
+        wsStatus?.classList.remove("hidden");
+      }, 1500);
+    }
     setTimeout(connectAudioWs, 2000);
   };
   ws.onmessage = (event) => {
@@ -949,6 +1304,12 @@ function connectAudioWs() {
     if (fillEl && nowMs - camUi.lastFillAt >= 120) {
       camUi.lastFillAt = nowMs;
       fillEl.style.width = `${dbfsToPercent(camUi.smoothedRms)}%`;
+      if (msg.threshold_dbfs != null) {
+        const threshLineEl = document.getElementById(`thresh-line-${msg.camera_id}`);
+        const threshLblEl = document.getElementById(`thresh-label-${msg.camera_id}`);
+        if (threshLineEl) threshLineEl.style.left = `${dbfsToPercent(msg.threshold_dbfs)}%`;
+        if (threshLblEl) threshLblEl.textContent = Number(msg.threshold_dbfs).toFixed(1);
+      }
     }
     if (aiEl) {
       const audioAllowed =
@@ -1120,9 +1481,13 @@ async function loadStorageSummary() {
       const camId = btn.id.replace("clips-toggle-", "");
       const count = counts[camId] || 0;
       btn.dataset.count = String(count);
-      const open = btn.getAttribute("aria-expanded") === "true";
       const noun = count === 1 ? "opname" : "opnames";
-      btn.textContent = open ? `${count} ${noun} ▴` : `${count} ${noun} ▾`;
+      const labelEl = btn.querySelector(".clips-count-label");
+      if (labelEl) {
+        labelEl.textContent = `${count} ${noun}`;
+      } else {
+        btn.textContent = `${count} ${noun}`;
+      }
     });
   } catch {
     // Ignore transient network errors during poll

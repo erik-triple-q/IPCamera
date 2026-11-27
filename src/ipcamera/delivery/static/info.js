@@ -41,18 +41,18 @@ async function loadInfo() {
         ? `<div class="setup-msg warn">${escapeHtml(cam.audio_warning)}</div>`
         : "";
       return `
-        <article class="setup-item">
-          <div class="setup-item-head">
-            <div>
-              <strong>${escapeHtml(cam.name)}</strong>
-              <span class="muted">(${escapeHtml(cam.vendor)} ${escapeHtml(cam.model)})</span>
+        <article class="info-cam-item">
+          <div class="info-cam-head">
+            <div class="info-cam-title-group">
+              <strong class="info-cam-title">${escapeHtml(cam.name)}</strong>
+              <span class="info-cam-vendor mono">${escapeHtml(cam.vendor)} ${escapeHtml(cam.model)}</span>
             </div>
-            <span class="badge">${escapeHtml(cam.transcode_h264 ? "H.265 → H.264" : "H.264 native")}</span>
+            <span class="state-badge active-cam">${escapeHtml(cam.transcode_h264 ? "H.265 → H.264" : "H.264 native")}</span>
           </div>
           <div class="info-cam-meta">
-            <div><span class="muted">Bron-audio:</span> <code>${escapeHtml(audioSrc)}</code></div>
-            <div><span class="muted">Opname-modus:</span> <code>${escapeHtml(modeLabel(cam.audio_mode, cam.effective_audio_mode))}</code></div>
-            ${cam.probe_detail ? `<div><span class="muted">Stream:</span> ${escapeHtml(cam.probe_detail)}</div>` : ""}
+            <div class="info-meta-kv"><span class="info-meta-k">Bron-audio</span><code>${escapeHtml(audioSrc)}</code></div>
+            <div class="info-meta-kv"><span class="info-meta-k">Opname-modus</span><code>${escapeHtml(modeLabel(cam.audio_mode, cam.effective_audio_mode))}</code></div>
+            ${cam.probe_detail ? `<div class="info-meta-kv"><span class="info-meta-k">Stream</span><span class="mono">${escapeHtml(cam.probe_detail)}</span></div>` : ""}
           </div>
           ${warningHtml}
         </article>

@@ -15,6 +15,16 @@ const deleteActiveBtn = document.getElementById("delete-active-clip");
 
 const mobilePlayerQuery = window.matchMedia("(max-width: 960px)");
 const reducedMotionQuery = window.matchMedia("(prefers-reduced-motion: reduce)");
+const isMobileClient =
+  navigator.userAgentData?.mobile === true ||
+  /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || "") ||
+  (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1) ||
+  window.matchMedia("(hover: none) and (pointer: coarse)").matches;
+
+if (isMobileClient && clipPlayer) {
+  clipPlayer.disablePictureInPicture = true;
+  clipPlayer.setAttribute("disablepictureinpicture", "");
+}
 
 if (shareActiveBtn && typeof navigator.share === "function") {
   shareActiveBtn.classList.remove("hidden");
@@ -27,9 +37,45 @@ clipPlayerWrap.addEventListener("click", (e) => {
 let activeClipId = null;
 let loadedClips = [];
 let hasInitializedSelection = false;
+let autoScrollGuardUntil = 0;
 const cameraNames = new Map();
 const expandedCameras = new Set();
 const expandedDays = new Set();
+
+function isVideoInFullscreen() {
+  return Boolean(document.fullscreenElement || clipPlayer?.webkitDisplayingFullscreen);
+}
+
+if (clipPlayer && "IntersectionObserver" in window) {
+  let wasMostlyVisible = false;
+  const visibilityObserver = new IntersectionObserver(
+    (entries) => {
+      const entry = entries[entries.length - 1];
+      if (!entry || clipPlayerWrap.classList.contains("hidden")) {
+        wasMostlyVisible = false;
+        return;
+      }
+      if (entry.isIntersecting && entry.intersectionRatio >= 0.15) {
+        wasMostlyVisible = true;
+        return;
+      }
+      const completelyOut = !entry.isIntersecting || entry.intersectionRatio === 0;
+      if (
+        (wasMostlyVisible || completelyOut) &&
+        performance.now() > autoScrollGuardUntil &&
+        !clipPlayer.paused &&
+        !isVideoInFullscreen()
+      ) {
+        clipPlayer.pause();
+      }
+      if (completelyOut) {
+        wasMostlyVisible = false;
+      }
+    },
+    { threshold: [0, 0.15] },
+  );
+  visibilityObserver.observe(clipPlayer);
+}
 
 function cameraDayId(cameraId, dateKey) {
   return `${cameraId}|${dateKey}`;
@@ -215,6 +261,9 @@ function selectClip(clip, { autoplay = true } = {}) {
     clipPlayer.src = clip.video_url;
   }
   if (autoplay) {
+    if (mobilePlayerQuery.matches) {
+      autoScrollGuardUntil = performance.now() + 650;
+    }
     clipPlayer.play().catch(() => {});
   } else {
     clipPlayer.pause();
@@ -362,6 +411,10 @@ function buildClipRow(clip, showDateInTime) {
           <path d="M14 11v6"/>
         </svg>
       </button>
+      <span class="clip-inline-close mono" aria-hidden="true">
+        Sluiten
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><polyline points="18 15 12 9 6 15"/></svg>
+      </span>
     </div>
   `;
 
@@ -475,6 +528,9 @@ function renderClips(clips) {
           expandedDays.add(cdId);
         } else {
           expandedDays.delete(cdId);
+          if (day.items.some((c) => c.id === activeClipId) && !clipPlayer.paused) {
+            clipPlayer.pause();
+          }
         }
         dayLi.classList.toggle("is-open", nowOpen);
         dayBtn.setAttribute("aria-expanded", String(nowOpen));
@@ -502,6 +558,9 @@ function renderClips(clips) {
         }
       } else {
         expandedCameras.delete(group.cameraId);
+        if (group.items.some((c) => c.id === activeClipId) && !clipPlayer.paused) {
+          clipPlayer.pause();
+        }
       }
       groupLi.classList.toggle("is-open", nowOpen);
       headerBtn.setAttribute("aria-expanded", String(nowOpen));
@@ -513,11 +572,23 @@ function renderClips(clips) {
   syncPlayerPlacement();
 }
 
+let clipsRequestSeq = 0;
+
 async function loadClips() {
+  // Refresh, filter changes and WebSocket pushes overlap; only the newest response may render.
+  const seq = ++clipsRequestSeq;
   const camId = cameraFilter.value;
   const query = camId ? `?camera_id=${encodeURIComponent(camId)}` : "";
   const res = await fetch(`/api/clips${query}`);
-  loadedClips = await res.json();
+  if (!res.ok) {
+    if (seq === clipsRequestSeq) {
+      clipsSummary.textContent = "Opnames laden mislukt";
+    }
+    return;
+  }
+  const clips = await res.json();
+  if (seq !== clipsRequestSeq) return;
+  loadedClips = clips;
   const sorted = sortClipsNewestFirst(loadedClips);
 
   if (sorted.length === 0) {
@@ -588,6 +659,9 @@ if (toggleAllBtn) {
     if (allExpanded) {
       expandedCameras.clear();
       expandedDays.clear();
+      if (!clipPlayer.paused) {
+        clipPlayer.pause();
+      }
     } else {
       for (const g of groups) {
         expandedCameras.add(g.cameraId);

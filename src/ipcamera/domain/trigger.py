@@ -47,6 +47,7 @@ class AudioTriggerDetector:
         self._record_until: datetime | None = None
         self._cooldown_since: datetime | None = None
         self._peak_dbfs: float = -90.0
+        self._ambient_dbfs: float | None = None
 
     @property
     def state(self) -> TriggerState:
@@ -58,6 +59,32 @@ class AudioTriggerDetector:
         """Return the active trigger configuration."""
         return self._config
 
+    @property
+    def ambient_noise_dbfs(self) -> float | None:
+        """Return the estimated background room noise level in dBFS, if measured."""
+        return round(self._ambient_dbfs, 1) if self._ambient_dbfs is not None else None
+
+    @property
+    def effective_volume_threshold_dbfs(self) -> float:
+        """Return the active volume threshold (adaptive when auto_threshold is on)."""
+        if not self._config.auto_threshold or self._ambient_dbfs is None:
+            return self._config.threshold_dbfs
+        margin_db = 22.0 - 0.18 * self._config.sensitivity_pct
+        return round(max(-65.0, min(-8.0, self._ambient_dbfs + margin_db)), 1)
+
+    @property
+    def effective_ai_gate_dbfs(self) -> float:
+        """Return the active AI noise-floor gate (adaptive when auto_threshold is on)."""
+        if not self._config.auto_threshold or self._ambient_dbfs is None:
+            return self._config.ai_noise_floor_dbfs
+        margin_db = 12.0 - 0.09 * self._config.sensitivity_pct
+        return round(max(-75.0, min(-20.0, self._ambient_dbfs + margin_db)), 1)
+
+    @property
+    def effective_threshold_dbfs(self) -> float:
+        """Return the primary active dBFS threshold for UI display and gating."""
+        return self._active_threshold()
+
     def update_config(self, config: AudioTriggerConfig) -> None:
         """Apply updated trigger configuration without losing active state."""
         self._config = config
@@ -65,6 +92,9 @@ class AudioTriggerDetector:
     def process(self, sample: AudioLevelSample) -> TriggerDecision:
         """Evaluate an audio sample and return the resulting state and action."""
         ts = sample.timestamp
+        if self._ambient_dbfs is None and sample.rms_dbfs > -89.5:
+            self._ambient_dbfs = max(-78.0, min(-25.0, sample.rms_dbfs))
+
         if not self._config.enabled:
             return self._handle_disabled()
 
@@ -85,12 +115,29 @@ class AudioTriggerDetector:
         return TriggerDecision(TriggerAction.NONE, TriggerState.IDLE, -90.0)
 
     def _active_threshold(self) -> float:
-        if self._config.mode in (TriggerMode.AI, TriggerMode.AI_OR_VOLUME):
-            return self._config.ai_noise_floor_dbfs
-        return self._config.threshold_dbfs
+        if self._config.mode == TriggerMode.AI:
+            return self.effective_ai_gate_dbfs
+        if self._config.mode == TriggerMode.AI_OR_VOLUME:
+            return min(self.effective_ai_gate_dbfs, self.effective_volume_threshold_dbfs)
+        return self.effective_volume_threshold_dbfs
+
+    def _update_ambient_floor(self, rms_dbfs: float) -> None:
+        if rms_dbfs <= -89.5:
+            return
+        clamped = max(-78.0, min(-25.0, rms_dbfs))
+        if self._ambient_dbfs is None:
+            self._ambient_dbfs = clamped
+            return
+        if clamped < self._ambient_dbfs:
+            self._ambient_dbfs += 0.22 * (clamped - self._ambient_dbfs)
+        else:
+            step = min(1.5, clamped - self._ambient_dbfs)
+            self._ambient_dbfs += 0.04 * step
+        self._ambient_dbfs = max(-78.0, min(-25.0, self._ambient_dbfs))
 
     def _handle_idle(self, sample: AudioLevelSample, ts: datetime) -> TriggerDecision:
         if sample.rms_dbfs < self._active_threshold():
+            self._update_ambient_floor(sample.rms_dbfs)
             return TriggerDecision(TriggerAction.NONE, TriggerState.IDLE, sample.peak_dbfs)
 
         if self._config.min_duration_seconds <= 0.0:

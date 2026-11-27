@@ -45,6 +45,8 @@ class FakeRecorder:
         self.started: list[str] = []
         self.stopped: list[str] = []
         self.active: set[str] = set()
+        self.holders: list[str] = []
+        self.cuts: list[bool] = []
         self.start_kwargs: list[dict[str, object]] = []
 
     async def start_buffer(self, camera_id: str, pre_roll_seconds: float) -> None:
@@ -57,12 +59,14 @@ class FakeRecorder:
         self,
         camera_id: str,
         started_at: datetime,
-        folder_name: str | None = None,
         trigger_reason: str = "audio",
         stream_name: str | None = None,
         segment_seconds: float | None = None,
         on_chunk_ready: Callable[[RecordingClip], Awaitable[None]] | None = None,
+        *,
+        holder: str,
     ) -> bool:
+        self.holders.append(holder)
         if camera_id in self.active:
             return False
         self.active.add(camera_id)
@@ -75,7 +79,11 @@ class FakeRecorder:
         )
         return True
 
-    async def stop(self, camera_id: str, peak_dbfs: float) -> RecordingClip | None:
+    async def stop(
+        self, camera_id: str, peak_dbfs: float, *, holder: str, cut: bool = False
+    ) -> RecordingClip | None:
+        self.holders.append(holder)
+        self.cuts.append(cut)
         self.active.discard(camera_id)
         self.stopped.append(camera_id)
         return RecordingClip(
@@ -154,6 +162,7 @@ async def test_monitor_starts_and_stops_recording_and_persists_clip() -> None:
     assert recorder.stopped == ["rlc520a"]
     assert len(clip_repo.saved) == 1
     assert clip_repo.saved[0].id == "clip-1"
+    assert recorder.holders == ["audio", "audio"]
 
 
 class FakeClassifier:
@@ -373,6 +382,26 @@ async def test_manual_recording_enables_chunking_and_persists_completed_chunks()
     )
     await cb(chunk_clip)
     assert clip_repo.saved == [chunk_clip]
+
+
+async def test_manual_stop_cuts_shared_recording_so_manual_gets_own_clip() -> None:
+    clock = FakeClock(datetime(2026, 11, 27, 20, 0, 0, tzinfo=UTC))
+    recorder = FakeRecorder()
+    clip_repo = FakeClipRepo()
+    service = AudioMonitorService(
+        clock=clock,
+        audio_source=FakeAudioSource(),
+        recorder=recorder,
+        clip_repo=clip_repo,
+    )
+    cam = Camera(id="cam1", name="Tuin", vendor="generic", model="RTSP", rtsp_url="rtsp://x")
+    await service.start_manual_recording(cam)
+
+    clip = await service.stop_manual_recording("cam1")
+
+    assert clip is not None
+    assert recorder.cuts == [True]
+    assert clip_repo.saved == [clip]
 
 
 async def test_speech_requires_two_consecutive_windows_to_trigger() -> None:

@@ -16,7 +16,7 @@
   <link
     href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap"
     rel="stylesheet" />
-  <link rel="stylesheet" href="/static/styles.css?v=41" />
+  <link rel="stylesheet" href="/static/styles.css?v=49" />
 </head>
 
 <body>
@@ -39,33 +39,39 @@
         <a href="/info" class="nav-pill active">Info</a>
       </nav>
     </div>
+    <div class="topbar-right">
+      <form method="post" action="/logout">
+        <button class="btn-secondary" type="submit">Uitloggen</button>
+      </form>
+    </div>
   </header>
 
   <main class="settings-shell">
     <header class="settings-header">
       <div>
-        <h1>Technische Info &amp; Begrippen</h1>
-        <p class="subtitle">Overzicht van de actieve camera-instellingen, gebruikte technieken en uitleg van audio- en videotermen.</p>
+        <h1>Technische info &amp; begrippen</h1>
+        <p class="subtitle">Actieve cameraprofielen, gebruikte componenten en toelichting op audio- en videotermen.</p>
       </div>
     </header>
 
     <section class="settings-card">
       <div class="settings-card-head">
         <div>
-          <h2>Actieve Camera's &amp; Audio-profielen</h2>
-          <p class="subtitle">Wat het systeem per camera heeft gedetecteerd en welke opname-instelling actief is.</p>
+          <h2>Actieve camera's &amp; audioprofielen</h2>
+          <p class="subtitle">Gedetecteerde stream-eigenschappen en actieve opnameverwerking per camera.</p>
         </div>
       </div>
-      <div id="info-cameras" class="setup-list">
-        <p class="empty-note">Laden…</p>
+      <div id="info-cameras" class="info-cam-list">
+        <div class="skeleton-card" aria-hidden="true"></div>
+        <div class="skeleton-card" aria-hidden="true"></div>
       </div>
     </section>
 
     <section class="settings-card">
       <div class="settings-card-head">
         <div>
-          <h2>Gebruikte Technieken</h2>
-          <p class="subtitle">Onderdelen waaruit IPCamera Monitor is opgebouwd.</p>
+          <h2>Onderdelen</h2>
+          <p class="subtitle">Lokale verwerkingsketen zonder cloud-afhankelijkheid.</p>
         </div>
       </div>
       <dl class="info-glossary">
@@ -89,8 +95,8 @@
     <section class="settings-card">
       <div class="settings-card-head">
         <div>
-          <h2>Technische Begrippen Uitgelegd</h2>
-          <p class="subtitle">Waar staan al die afkortingen en opties voor?</p>
+          <h2>Technische begrippen</h2>
+          <p class="subtitle">Toelichting bij codecs, drempels en verwerkingsopties.</p>
         </div>
       </div>
       <dl class="info-glossary">
@@ -121,7 +127,7 @@
     </section>
   </main>
 
-  <script src="/static/info.js?v=1"></script>
+  <script src="/static/info.js?v=2" defer></script>
 </body>
 
 </html>

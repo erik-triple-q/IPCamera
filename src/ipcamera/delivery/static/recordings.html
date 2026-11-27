@@ -13,7 +13,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/styles.css?v=41" />
+  <link rel="stylesheet" href="/static/styles.css?v=49" />
 </head>
 <body>
   <header class="topbar">
@@ -38,7 +38,13 @@
       <select id="camera-filter" class="select-input" aria-label="Filter op camera">
         <option value="">Alle camera's</option>
       </select>
-      <button id="refresh-clips" class="btn-secondary" type="button">Vernieuwen</button>
+      <button id="refresh-clips" class="btn-secondary btn-icon-refresh" type="button" title="Opnames vernieuwen" aria-label="Opnames vernieuwen">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <polyline points="23 4 23 10 17 10"/>
+          <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/>
+        </svg>
+        <span class="refresh-label">Vernieuwen</span>
+      </button>
       <form method="post" action="/logout">
         <button class="btn-secondary" type="submit">Uitloggen</button>
       </form>
@@ -106,6 +112,6 @@
     </section>
   </main>
 
-  <script src="/static/recordings.js?v=20" defer></script>
+  <script src="/static/recordings.js?v=23" defer></script>
 </body>
 </html>

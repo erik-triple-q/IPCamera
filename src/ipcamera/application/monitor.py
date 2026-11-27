@@ -23,7 +23,6 @@ from ipcamera.domain.models import (
     NotificationEvent,
     RecordingClip,
     TriggerMode,
-    safe_camera_folder_name,
 )
 from ipcamera.domain.trigger import AudioTriggerDetector, TriggerAction, TriggerState
 
@@ -32,6 +31,8 @@ logger = logging.getLogger(__name__)
 _YAMNET_WINDOW_BYTES = 15600 * 2  # 0.975s of 16 kHz mono int16 PCM
 _CLASSIFY_INTERVAL_SECONDS = 0.5
 _MIN_SPEECH_STREAK = 2
+# Audio triggers and manual recordings are coordinated here, so they share one recorder holder.
+_RECORDER_HOLDER = "audio"
 
 
 @dataclass(frozen=True, slots=True)
@@ -53,6 +54,8 @@ class AudioStatusEvent:
     ai_label: str | None = None
     ai_confidence: float | None = None
     trigger_reason: str | None = None
+    ambient_dbfs: float | None = None
+    auto_threshold: bool = False
 
 
 class AudioMonitorService:
@@ -79,7 +82,6 @@ class AudioMonitorService:
         self._manual_chunk_seconds = manual_chunk_seconds
         self._cameras: dict[str, Camera] = {}
         self._detectors: dict[str, AudioTriggerDetector] = {}
-        self._folder_names: dict[str, str] = {}
         self._record_streams: dict[str, str] = {}
         self._preroll_enabled: dict[str, bool] = {}
         self._pcm_buffers: dict[str, bytearray] = {}
@@ -103,7 +105,6 @@ class AudioMonitorService:
         )
         detector = AudioTriggerDetector(effective_trigger)
         self._detectors[camera.id] = detector
-        self._folder_names[camera.id] = safe_camera_folder_name(camera.name, camera.id)
         self._record_streams[camera.id] = (
             f"{camera.id}_h264" if camera.transcode_h264 else camera.id
         )
@@ -155,10 +156,6 @@ class AudioMonitorService:
         now = self._clock.now()
         self._manual_recording.add(camera.id)
         self._manual_started_at[camera.id] = now
-        folder = self._folder_names.setdefault(
-            camera.id,
-            safe_camera_folder_name(camera.name, camera.id),
-        )
         detector = self._detectors.get(camera.id)
         if detector is None or detector.state != TriggerState.RECORDING:
             stream_name = f"{camera.id}_h264" if camera.transcode_h264 else camera.id
@@ -166,11 +163,11 @@ class AudioMonitorService:
             await self._recorder.start(
                 camera.id,
                 now,
-                folder_name=folder,
                 trigger_reason="manual",
                 stream_name=stream_name,
                 segment_seconds=chunk_secs,
                 on_chunk_ready=self._save_chunk,
+                holder=_RECORDER_HOLDER,
             )
         self._emit_manual_status(camera.id, is_manual=True)
 
@@ -184,7 +181,8 @@ class AudioMonitorService:
         self._manual_recording.discard(camera_id)
         self._manual_started_at.pop(camera_id, None)
         self._emit_manual_status(camera_id, is_manual=False)
-        clip = await self._recorder.stop(camera_id, -90.0)
+        # Cut: a manual stop always yields its own clip, even while vision keeps recording.
+        clip = await self._recorder.stop(camera_id, -90.0, holder=_RECORDER_HOLDER, cut=True)
         if clip is not None:
             await asyncio.to_thread(self._clip_repo.save, clip)
         return clip
@@ -198,9 +196,9 @@ class AudioMonitorService:
         trigger_enabled = detector.config.enabled if detector is not None else False
         trigger_mode = detector.config.mode.value if detector is not None else TriggerMode.OFF.value
         threshold = (
-            detector.config.ai_noise_floor_dbfs
+            detector.effective_ai_gate_dbfs
             if detector is not None and detector.config.mode == TriggerMode.AI
-            else (detector.config.threshold_dbfs if detector is not None else -35.0)
+            else (detector.effective_volume_threshold_dbfs if detector is not None else -35.0)
         )
         state = (
             TriggerState.RECORDING
@@ -222,6 +220,8 @@ class AudioMonitorService:
                 remaining_seconds=None,
                 max_remaining_seconds=None,
                 trigger_reason="manual" if is_manual else None,
+                ambient_dbfs=detector.ambient_noise_dbfs if detector is not None else None,
+                auto_threshold=detector.config.auto_threshold if detector is not None else False,
             )
         )
 
@@ -282,10 +282,10 @@ class AudioMonitorService:
         effective_rms = rms_dbfs
         trigger_reason = "audio"
         if detector.config.mode in (TriggerMode.AI, TriggerMode.AI_OR_VOLUME):
-            gate = detector.config.ai_noise_floor_dbfs
+            gate = detector.effective_ai_gate_dbfs
             is_volume_fallback = (
                 detector.config.mode == TriggerMode.AI_OR_VOLUME
-                and rms_dbfs >= detector.config.threshold_dbfs
+                and rms_dbfs >= detector.effective_volume_threshold_dbfs
             )
             if rms_dbfs >= gate:
                 speech_confirmed = (
@@ -333,9 +333,9 @@ class AudioMonitorService:
                 recording_started = await self._recorder.start(
                     camera_id,
                     now,
-                    folder_name=self._folder_names.get(camera_id),
                     trigger_reason=trigger_reason,
                     stream_name=self._record_streams.get(camera_id),
+                    holder=_RECORDER_HOLDER,
                 )
                 if recording_started:
                     self._active_reason[camera_id] = trigger_reason
@@ -371,9 +371,9 @@ class AudioMonitorService:
             if is_manual and (started := self._manual_started_at.get(camera_id)) is not None:
                 manual_elapsed = max(0.0, round((now - started).total_seconds(), 1))
             active_threshold = (
-                detector.config.ai_noise_floor_dbfs
+                detector.effective_ai_gate_dbfs
                 if detector.config.mode == TriggerMode.AI
-                else detector.config.threshold_dbfs
+                else detector.effective_volume_threshold_dbfs
             )
             self._on_status(
                 AudioStatusEvent(
@@ -402,6 +402,8 @@ class AudioMonitorService:
                             else None
                         )
                     ),
+                    ambient_dbfs=detector.ambient_noise_dbfs,
+                    auto_threshold=detector.config.auto_threshold,
                 )
             )
 
@@ -426,7 +428,7 @@ class AudioMonitorService:
             self._speech_streak.pop(camera_id, None)
             return None
 
-        if rms_dbfs < detector.config.ai_noise_floor_dbfs:
+        if rms_dbfs < detector.effective_ai_gate_dbfs:
             self._last_classification.pop(camera_id, None)
             self._speech_streak[camera_id] = 0
             return None
@@ -450,6 +452,6 @@ class AudioMonitorService:
         return result
 
     async def _finalize_recording(self, camera_id: str, peak_dbfs: float) -> None:
-        clip = await self._recorder.stop(camera_id, peak_dbfs)
+        clip = await self._recorder.stop(camera_id, peak_dbfs, holder=_RECORDER_HOLDER)
         if clip is not None:
             self._clip_repo.save(clip)

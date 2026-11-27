@@ -51,6 +51,8 @@ class FakeRecorder:
         self.started: list[tuple[str, str]] = []
         self.stopped: list[str] = []
         self.active: set[str] = set()
+        self.holders: list[str] = []
+        self.cuts: list[bool] = []
 
     async def start_buffer(self, camera_id: str, pre_roll_seconds: float) -> None:
         pass
@@ -62,19 +64,25 @@ class FakeRecorder:
         self,
         camera_id: str,
         started_at: datetime,
-        folder_name: str | None = None,
         trigger_reason: str = "audio",
         stream_name: str | None = None,
         segment_seconds: float | None = None,
         on_chunk_ready: Callable[[RecordingClip], Awaitable[None]] | None = None,
+        *,
+        holder: str,
     ) -> bool:
+        self.holders.append(holder)
         if camera_id in self.active:
             return False
         self.active.add(camera_id)
         self.started.append((camera_id, trigger_reason))
         return True
 
-    async def stop(self, camera_id: str, peak_dbfs: float) -> RecordingClip | None:
+    async def stop(
+        self, camera_id: str, peak_dbfs: float, *, holder: str, cut: bool = False
+    ) -> RecordingClip | None:
+        self.holders.append(holder)
+        self.cuts.append(cut)
         self.active.discard(camera_id)
         self.stopped.append(camera_id)
         return RecordingClip(
@@ -181,6 +189,7 @@ async def test_vision_motion_gate_skips_yolo_on_still_frames_and_triggers_on_mat
     assert detector.calls == 2
     assert recorder.stopped == ["cam1"]
     assert len(clip_repo.saved) == 1
+    assert recorder.holders == ["vision", "vision"]
 
 
 async def test_vision_notifies_only_when_recording_actually_starts() -> None:

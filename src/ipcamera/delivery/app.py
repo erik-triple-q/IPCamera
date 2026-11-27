@@ -33,6 +33,7 @@ from ipcamera.delivery.schemas import (
     NotificationSettingsUpdateIn,
     SetupCameraCreateIn,
     SetupCameraOut,
+    SetupCameraQuickPatchIn,
     SetupCameraUpdateIn,
     SetupOrderIn,
     SetupTestIn,
@@ -86,7 +87,7 @@ async def _auto_detect_hevc_cameras(
         if not res.ok:
             return False
         probe_cache[cam.id] = res
-        recorder.set_auto_audio_mode(cam.id, res.recommended_audio_mode)
+        await recorder.apply_auto_audio_mode(cam.id, res.recommended_audio_mode)
         logger.info(
             "Probed %s: %s (auto audio=%s)",
             cam.id,
@@ -408,10 +409,60 @@ def create_app(
             }
         )
         await asyncio.to_thread(camera_repo.upsert, updated)
+        stream_changed = (
+            updated.rtsp_url != cam.rtsp_url
+            or updated.sub_rtsp_url != cam.sub_rtsp_url
+            or updated.enabled != cam.enabled
+            or updated.transcode_h264 != cam.transcode_h264
+            or updated.audio_mode != cam.audio_mode
+        )
         if start_monitor:
-            await go2rtc.sync_streams(camera_repo.list_all())
-            await monitor.restart_camera(updated)
-            await vision_monitor.restart_camera(updated)
+            if stream_changed:
+                await go2rtc.sync_streams(camera_repo.list_all())
+                await monitor.restart_camera(updated)
+                await vision_monitor.restart_camera(updated)
+            else:
+                monitor.update_camera(updated)
+                vision_monitor.update_camera_metadata(updated)
+        return SetupCameraOut.from_domain(updated)
+
+    @app.patch("/api/setup/cameras/{camera_id}/quick", response_model=SetupCameraOut)
+    async def quick_update_setup_camera(
+        camera_id: str,
+        payload: SetupCameraQuickPatchIn,
+    ) -> SetupCameraOut:
+        cam = camera_repo.get(camera_id)
+        if cam is None:
+            raise HTTPException(status_code=404, detail="Camera not found")
+
+        updates: dict[str, object] = {}
+        if payload.name is not None:
+            clean_name = payload.name.strip()
+            if not clean_name:
+                raise HTTPException(status_code=422, detail="Cameranaam mag niet leeg zijn")
+            if any(
+                c.id != camera_id and c.name.strip().lower() == clean_name.lower()
+                for c in camera_repo.list_all()
+            ):
+                raise HTTPException(status_code=409, detail="Cameranaam moet uniek zijn")
+            updates["name"] = clean_name
+        if payload.title is not None:
+            updates["title"] = payload.title.strip()
+        if payload.enabled is not None:
+            updates["enabled"] = payload.enabled
+        if payload.notifications_enabled is not None:
+            updates["notifications_enabled"] = payload.notifications_enabled
+
+        updated = cam.model_copy(update=updates)
+        await asyncio.to_thread(camera_repo.upsert, updated)
+        if start_monitor:
+            if updated.enabled != cam.enabled:
+                await go2rtc.sync_streams(camera_repo.list_all())
+                await monitor.restart_camera(updated)
+                await vision_monitor.restart_camera(updated)
+            else:
+                monitor.update_camera(updated)
+                vision_monitor.update_camera_metadata(updated)
         return SetupCameraOut.from_domain(updated)
 
     @app.post("/api/setup/cameras", status_code=201)
@@ -542,7 +593,7 @@ def create_app(
         result = await probe_rtsp_stream(rtsp_url)
         if result.ok:
             probe_cache[camera_id] = result
-            recorder.set_auto_audio_mode(camera_id, result.recommended_audio_mode)
+            await recorder.apply_auto_audio_mode(camera_id, result.recommended_audio_mode)
         return SetupTestOut(
             ok=result.ok,
             detail=result.detail,

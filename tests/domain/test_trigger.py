@@ -158,3 +158,65 @@ def test_cooldown_prevents_immediate_retrigger() -> None:
     assert d_after.state == TriggerState.IDLE
     d_retrigger = detector.process(_sample(t0 + timedelta(seconds=16), -20.0))
     assert d_retrigger.action == TriggerAction.START_RECORDING
+
+
+def test_auto_threshold_adapts_to_quiet_and_noisy_rooms() -> None:
+    t0 = datetime(2026, 11, 16, 18, 0, 0, tzinfo=UTC)
+    cfg = AudioTriggerConfig(
+        auto_threshold=True,
+        sensitivity_pct=60,
+        min_duration_seconds=0.0,
+    )
+
+    quiet_detector = AudioTriggerDetector(cfg)
+    for i in range(10):
+        quiet_detector.process(_sample(t0 + timedelta(seconds=i), -62.0))
+    assert quiet_detector.ambient_noise_dbfs is not None
+    assert -63.0 <= quiet_detector.ambient_noise_dbfs <= -61.0
+    # -45 dBFS speech easily exceeds adaptive threshold (~ -50.8 dBFS) in quiet room
+    d_quiet = quiet_detector.process(_sample(t0 + timedelta(seconds=11), -45.0))
+    assert d_quiet.action == TriggerAction.START_RECORDING
+
+    noisy_detector = AudioTriggerDetector(cfg)
+    for i in range(10):
+        noisy_detector.process(_sample(t0 + timedelta(seconds=i), -44.0))
+    # Same -41 dBFS background hum stays IDLE in noisier room (threshold ~ -32.8 dBFS)
+    d_hum = noisy_detector.process(_sample(t0 + timedelta(seconds=11), -41.0))
+    assert d_hum.action == TriggerAction.NONE
+    assert d_hum.state == TriggerState.IDLE
+    # Loud event (-28 dBFS) still triggers cleanly
+    d_loud = noisy_detector.process(_sample(t0 + timedelta(seconds=12), -28.0))
+    assert d_loud.action == TriggerAction.START_RECORDING
+
+
+def test_auto_threshold_does_not_drift_upward_during_recording() -> None:
+    t0 = datetime(2026, 11, 16, 18, 0, 0, tzinfo=UTC)
+    cfg = AudioTriggerConfig(
+        auto_threshold=True,
+        sensitivity_pct=60,
+        min_duration_seconds=0.0,
+        record_duration_seconds=20.0,
+    )
+    detector = AudioTriggerDetector(cfg)
+    detector.process(_sample(t0, -60.0))
+    baseline = detector.ambient_noise_dbfs
+    assert baseline == -60.0
+
+    # Start recording on loud -18 dBFS sound and sustain it for 15 seconds
+    d_start = detector.process(_sample(t0 + timedelta(seconds=1), -18.0))
+    assert d_start.action == TriggerAction.START_RECORDING
+    for s in range(2, 16):
+        detector.process(_sample(t0 + timedelta(seconds=s), -15.0))
+
+    assert detector.ambient_noise_dbfs == baseline
+
+
+def test_auto_threshold_sensitivity_slider_scales_headroom() -> None:
+    t0 = datetime(2026, 11, 16, 18, 0, 0, tzinfo=UTC)
+    low_sens = AudioTriggerDetector(AudioTriggerConfig(auto_threshold=True, sensitivity_pct=20))
+    high_sens = AudioTriggerDetector(AudioTriggerConfig(auto_threshold=True, sensitivity_pct=90))
+
+    low_sens.process(_sample(t0, -58.0))
+    high_sens.process(_sample(t0, -58.0))
+
+    assert high_sens.effective_threshold_dbfs < low_sens.effective_threshold_dbfs

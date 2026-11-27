@@ -151,6 +151,82 @@ def test_audio_args_respects_camera_audio_mode(tmp_path: Path) -> None:
     assert rec._audio_args("unknown") == ("-c:a", "copy")
 
 
+async def test_snapshot_preroll_skips_segments_when_audio_mode_mismatches(
+    tmp_path: Path,
+) -> None:
+    preroll_dir = tmp_path / "preroll"
+    rec = FfmpegClipRecorder(
+        recordings_dir=tmp_path / "recordings",
+        clock=SystemClock(),
+        preroll_dir=preroll_dir,
+    )
+    cam_buf = preroll_dir / "rlc520a"
+    cam_buf.mkdir(parents=True)
+
+    for idx in range(3):
+        seg = cam_buf / f"seg_{idx:02d}.mp4"
+        seg.write_bytes(b"mp4data")
+        os.utime(seg, (1000 + idx, 1000 + idx))
+
+    proc = await _dummy_proc()
+    await proc.wait()
+    rec._buffers["rlc520a"] = _PreRollBuffer(
+        camera_id="rlc520a",
+        pre_roll_seconds=4.0,
+        buffer_dir=cam_buf,
+        process=proc,
+        audio_mode="resample",
+    )
+    rec.set_auto_audio_mode("rlc520a", "copy")
+
+    snapped = rec._snapshot_preroll("rlc520a", "clip_mismatch")
+    assert snapped == []
+
+
+async def test_apply_auto_audio_mode_restarts_stale_preroll_buffer(
+    tmp_path: Path,
+) -> None:
+    preroll_dir = tmp_path / "preroll"
+    rec = FfmpegClipRecorder(
+        recordings_dir=tmp_path / "recordings",
+        clock=SystemClock(),
+        preroll_dir=preroll_dir,
+    )
+    cam_buf = preroll_dir / "rlc520a"
+    cam_buf.mkdir(parents=True)
+    proc = await _dummy_proc()
+    await proc.wait()
+    rec._buffers["rlc520a"] = _PreRollBuffer(
+        camera_id="rlc520a",
+        pre_roll_seconds=5.0,
+        buffer_dir=cam_buf,
+        process=proc,
+        audio_mode="resample",
+    )
+
+    restarted: list[tuple[str, float]] = []
+
+    async def fake_start_buffer(camera_id: str, pre_roll_seconds: float) -> None:
+        restarted.append((camera_id, pre_roll_seconds))
+        rec._buffers[camera_id] = _PreRollBuffer(
+            camera_id=camera_id,
+            pre_roll_seconds=pre_roll_seconds,
+            buffer_dir=cam_buf,
+            process=proc,
+            audio_mode=rec.effective_audio_mode(camera_id),
+        )
+
+    rec.start_buffer = fake_start_buffer  # type: ignore[method-assign]
+
+    await rec.apply_auto_audio_mode("rlc520a", "copy")
+    assert restarted == [("rlc520a", 5.0)]
+    assert rec._buffers["rlc520a"].audio_mode == "copy"
+
+    # Calling again with the same mode should be a no-op
+    await rec.apply_auto_audio_mode("rlc520a", "copy")
+    assert restarted == [("rlc520a", 5.0)]
+
+
 async def test_concat_preroll_unifies_timescale_and_duration(tmp_path: Path) -> None:
     rec = FfmpegClipRecorder(
         recordings_dir=tmp_path / "recordings",

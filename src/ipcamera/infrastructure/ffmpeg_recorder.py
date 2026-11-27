@@ -7,16 +7,28 @@ import math
 import shutil
 import uuid
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
 
 from ipcamera.application.ports import Clock
 from ipcamera.domain.models import RecordingClip
+from ipcamera.infrastructure.segment_clips import (
+    SEGMENT_PATTERN,
+    BufferedRecording,
+    concat_parts,
+    harvest_segments,
+    list_segments,
+    preroll_start_index,
+    prune_segments,
+)
 
 logger = logging.getLogger(__name__)
 
 _SEGMENT_SECONDS = 2
+_JANITOR_INTERVAL_SECONDS = 1.0
+_SEGMENT_CLOSE_TIMEOUT_SECONDS = 8.0
+_SEGMENT_CLOSE_POLL_SECONDS = 0.25
 _VIDEO_TIMESCALE = "90000"
 _RTSP_INPUT_FLAGS = ("-fflags", "+genpts+discardcorrupt")
 _AUDIO_ENCODE_ARGS = (
@@ -39,6 +51,25 @@ class _PreRollBuffer:
     pre_roll_seconds: float
     buffer_dir: Path
     process: asyncio.subprocess.Process
+    audio_mode: str = "resample"
+    recording: BufferedRecording | None = None
+    janitor_task: asyncio.Task[None] | None = None
+    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+
+    @property
+    def keep_completed(self) -> int:
+        """Completed segments kept while idle: the pre-roll plus one spare."""
+        return max(2, math.ceil(self.pre_roll_seconds / _SEGMENT_SECONDS)) + 1
+
+
+@dataclass(frozen=True, slots=True)
+class _HolderRequest:
+    """How one trigger source asked to record; reused to continue the clip after a cut."""
+
+    trigger_reason: str
+    stream_name: str | None
+    segment_seconds: float | None
+    on_chunk_ready: Callable[[RecordingClip], Awaitable[None]] | None
 
 
 @dataclass
@@ -80,10 +111,29 @@ class FfmpegClipRecorder:
         self._auto_modes: dict[str, str] = {}
         self._buffers: dict[str, _PreRollBuffer] = {}
         self._active: dict[str, _ActiveRecording] = {}
+        self._buffered: dict[str, BufferedRecording] = {}
+        # Trigger sources sharing a camera's single recording; it ends when the last one stops.
+        self._holders: dict[str, dict[str, _HolderRequest]] = {}
 
     def set_auto_audio_mode(self, camera_id: str, mode: str) -> None:
         """Store the probed optimal audio mode used when camera audio_mode is 'auto'."""
         self._auto_modes[camera_id] = mode
+
+    async def apply_auto_audio_mode(self, camera_id: str, mode: str) -> None:
+        """Store probed audio mode and restart any running pre-roll buffer if mode changed."""
+        self.set_auto_audio_mode(camera_id, mode)
+        buf = self._buffers.get(camera_id)
+        if buf is None:
+            return
+        new_mode = self.effective_audio_mode(camera_id)
+        if buf.audio_mode != new_mode:
+            logger.info(
+                "Restarting pre-roll buffer for %s after audio mode change (%s -> %s)",
+                camera_id,
+                buf.audio_mode,
+                new_mode,
+            )
+            await self.start_buffer(camera_id, buf.pre_roll_seconds)
 
     def effective_audio_mode(self, camera_id: str) -> str:
         """Resolve the active recording audio mode ('copy' or 'resample') for a camera."""
@@ -107,10 +157,9 @@ class FfmpegClipRecorder:
         shutil.rmtree(cam_buf, ignore_errors=True)
         cam_buf.mkdir(parents=True, exist_ok=True)
 
-        keep_segments = max(2, math.ceil(pre_roll_seconds / _SEGMENT_SECONDS))
-        wrap_count = keep_segments + 2
         rtsp_url = f"rtsp://{self._rtsp_host}:{self._rtsp_port}/{camera_id}"
 
+        active_audio_mode = self.effective_audio_mode(camera_id)
         proc = await asyncio.create_subprocess_exec(
             "ffmpeg",
             "-hide_banner",
@@ -130,60 +179,120 @@ class FfmpegClipRecorder:
             "segment",
             "-segment_time",
             str(_SEGMENT_SECONDS),
-            "-segment_wrap",
-            str(wrap_count),
             "-reset_timestamps",
             "1",
             "-segment_format",
             "mp4",
             "-segment_format_options",
             f"video_track_timescale={_VIDEO_TIMESCALE}",
-            str(cam_buf / "seg_%02d.mp4"),
+            str(cam_buf / SEGMENT_PATTERN),
             stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.DEVNULL,
             stderr=asyncio.subprocess.PIPE,
         )
-        self._buffers[camera_id] = _PreRollBuffer(
+        buf = _PreRollBuffer(
             camera_id=camera_id,
             pre_roll_seconds=pre_roll_seconds,
             buffer_dir=cam_buf,
             process=proc,
+            audio_mode=active_audio_mode,
         )
+        # A recording that survived a buffer restart continues from the new buffer.
+        if (recording := self._buffered.get(camera_id)) is not None:
+            recording.next_index = 0
+            buf.recording = recording
+        buf.janitor_task = asyncio.create_task(
+            self._run_janitor(buf),
+            name=f"preroll-janitor-{camera_id}",
+        )
+        self._buffers[camera_id] = buf
 
     async def stop_buffer(self, camera_id: str) -> None:
         """Stop the rolling pre-roll buffer and remove temporary segment files."""
         buf = self._buffers.pop(camera_id, None)
         if buf is None:
             return
+        if buf.janitor_task is not None:
+            buf.janitor_task.cancel()
+            await asyncio.gather(buf.janitor_task, return_exceptions=True)
         if buf.process.returncode is None:
             buf.process.terminate()
             with contextlib.suppress(ProcessLookupError, TimeoutError):
                 await asyncio.wait_for(buf.process.wait(), timeout=3.0)
+        if buf.recording is not None:
+            # ffmpeg finalizes its last segment on SIGTERM; keep it for the running clip.
+            await self._harvest(buf, include_newest=buf.process.returncode is not None)
+            buf.recording = None
         shutil.rmtree(buf.buffer_dir, ignore_errors=True)
 
     async def start(
         self,
         camera_id: str,
         started_at: datetime,
-        folder_name: str | None = None,
         trigger_reason: str = "audio",
         stream_name: str | None = None,
         segment_seconds: float | None = None,
         on_chunk_ready: Callable[[RecordingClip], Awaitable[None]] | None = None,
+        *,
+        holder: str,
     ) -> bool:
-        """Snapshot pre-roll segments and start recording the main MP4 clip(s)."""
-        if camera_id in self._active:
-            return False
+        """Start a clip for ``holder``, or join the camera's running clip as an extra holder.
 
-        cam_dir = self._recordings_dir / (folder_name or camera_id)
+        Returns False only when ``holder`` already holds the running clip.
+        """
+        request = _HolderRequest(trigger_reason, stream_name, segment_seconds, on_chunk_ready)
+        holders = self._holders.get(camera_id)
+        if holders is not None:
+            if holder in holders:
+                return False
+            holders[holder] = request
+            logger.info("%s joined running recording for %s", holder, camera_id)
+            return True
+        # Claim before the first await so a concurrent start joins instead of spawning twice.
+        self._holders[camera_id] = {holder: request}
+        try:
+            await self._begin(camera_id, started_at, request)
+        except BaseException:
+            self._holders.pop(camera_id, None)
+            raise
+        return True
+
+    async def _begin(
+        self,
+        camera_id: str,
+        started_at: datetime,
+        request: _HolderRequest,
+        *,
+        resume_index: int | None = None,
+        with_preroll: bool = True,
+    ) -> None:
+        """Start the camera's recording; ``resume_index`` continues a cut buffered clip."""
+        trigger_reason = request.trigger_reason
+        stream_name = request.stream_name
+        segment_seconds = request.segment_seconds
+        on_chunk_ready = request.on_chunk_ready
+        # camera_id is validated as [a-zA-Z0-9_-]+ and, unlike the display name, never changes.
+        cam_dir = self._recordings_dir / camera_id
         cam_dir.mkdir(parents=True, exist_ok=True)
         clip_id = f"{started_at.strftime('%Y%m%d_%H%M%S')}_{trigger_reason}_{uuid.uuid4().hex[:8]}"
+        segmented = segment_seconds is not None and segment_seconds > 0
+        buf = self._buffers.get(camera_id)
+        if (
+            not segmented
+            and buf is not None
+            and buf.recording is None
+            and (stream_name or camera_id) == camera_id
+        ):
+            await self._start_from_buffer(
+                buf, clip_id, started_at, trigger_reason, cam_dir, resume_index=resume_index
+            )
+            return
+
         main_path = cam_dir / f".{clip_id}_main.mp4"
         final_path = cam_dir / f"{clip_id}.mp4"
-        preroll_files = self._snapshot_preroll(camera_id, clip_id)
+        preroll_files = self._snapshot_preroll(camera_id, clip_id) if with_preroll else []
         rtsp_url = f"rtsp://{self._rtsp_host}:{self._rtsp_port}/{stream_name or camera_id}"
 
-        segmented = segment_seconds is not None and segment_seconds > 0
         segment_prefix = f".{clip_id}_part_"
         if segmented:
             assert segment_seconds is not None
@@ -265,10 +374,63 @@ class FfmpegClipRecorder:
                 name=f"segment-watcher-{camera_id}",
             )
         self._active[camera_id] = active
-        return True
 
-    async def stop(self, camera_id: str, peak_dbfs: float) -> RecordingClip | None:
-        """Finalize the active recording, prepend pre-roll if available, and return metadata."""
+    async def stop(
+        self,
+        camera_id: str,
+        peak_dbfs: float,
+        *,
+        holder: str,
+        cut: bool = False,
+    ) -> RecordingClip | None:
+        """Release ``holder``; finalize and return the clip once no holder remains.
+
+        With ``cut`` the clip so far is finalized for ``holder`` (labelled with its trigger
+        reason) and the remaining holders continue in a new clip without pre-roll overlap.
+        """
+        holders = self._holders.get(camera_id)
+        if holders is None or holder not in holders:
+            return None
+        request = holders.pop(holder)
+        if not holders:
+            del self._holders[camera_id]
+            return await self._finalize(camera_id, peak_dbfs)
+        if not cut:
+            logger.info("%s left recording for %s; still held by %s", holder, camera_id, holders)
+            return None
+        return await self._cut(camera_id, peak_dbfs, request, holders)
+
+    async def _cut(
+        self,
+        camera_id: str,
+        peak_dbfs: float,
+        request: _HolderRequest,
+        remaining: dict[str, _HolderRequest],
+    ) -> RecordingClip | None:
+        buffered = self._buffered.get(camera_id)
+        if buffered is not None:
+            buffered.trigger_reason = request.trigger_reason
+        if (active := self._active.get(camera_id)) is not None:
+            active.trigger_reason = request.trigger_reason
+        clip = await self._finalize(camera_id, peak_dbfs)
+        # The remaining holders may all have stopped while the clip was being finalized.
+        if self._holders.get(camera_id) is not remaining or not remaining:
+            return clip
+        logger.info("Recording for %s cut by holder; continuing for %s", camera_id, remaining)
+        await self._begin(
+            camera_id,
+            self._clock.now(),
+            next(iter(remaining.values())),
+            resume_index=buffered.next_index if buffered is not None else None,
+            with_preroll=False,
+        )
+        return clip
+
+    async def _finalize(self, camera_id: str, peak_dbfs: float) -> RecordingClip | None:
+        buffered = self._buffered.pop(camera_id, None)
+        if buffered is not None:
+            return await self._stop_from_buffer(camera_id, buffered, peak_dbfs)
+
         active = self._active.pop(camera_id, None)
         if active is None:
             return None
@@ -308,9 +470,117 @@ class FfmpegClipRecorder:
             trigger_reason=active.trigger_reason,
         )
 
+    async def _start_from_buffer(
+        self,
+        buf: _PreRollBuffer,
+        clip_id: str,
+        started_at: datetime,
+        trigger_reason: str,
+        cam_dir: Path,
+        *,
+        resume_index: int | None = None,
+    ) -> None:
+        parts_dir = cam_dir / f".{clip_id}_parts"
+        parts_dir.mkdir(parents=True, exist_ok=True)
+        async with buf.lock:
+            recording = BufferedRecording(
+                clip_id=clip_id,
+                started_at=started_at,
+                trigger_reason=trigger_reason,
+                final_path=cam_dir / f"{clip_id}.mp4",
+                parts_dir=parts_dir,
+                next_index=(
+                    resume_index
+                    if resume_index is not None
+                    else preroll_start_index(
+                        buf.buffer_dir, buf.pre_roll_seconds, now_ts=started_at.timestamp()
+                    )
+                ),
+            )
+            buf.recording = recording
+            self._buffered[buf.camera_id] = recording
+        await self._harvest(buf, include_newest=False)
+
+    async def _stop_from_buffer(
+        self,
+        camera_id: str,
+        recording: BufferedRecording,
+        peak_dbfs: float,
+    ) -> RecordingClip | None:
+        buf = self._buffers.get(camera_id)
+        if buf is not None and buf.recording is recording:
+            await self._await_segment_close(buf)
+            await self._harvest(buf, include_newest=buf.process.returncode is not None)
+            buf.recording = None
+
+        ok = await concat_parts(recording.parts, recording.final_path)
+        shutil.rmtree(recording.parts_dir, ignore_errors=True)
+        if not ok:
+            logger.warning("Buffered recording discarded for %s (no usable segments)", camera_id)
+            return None
+
+        duration = max(0.0, (self._clock.now() - recording.started_at).total_seconds())
+        return RecordingClip(
+            id=recording.clip_id,
+            camera_id=camera_id,
+            started_at=recording.started_at,
+            duration_seconds=round(duration, 2),
+            peak_dbfs=peak_dbfs,
+            file_path=recording.final_path,
+            trigger_reason=recording.trigger_reason,
+        )
+
+    async def _await_segment_close(self, buf: _PreRollBuffer) -> None:
+        """Wait until the segment being written at stop time is finalized by ffmpeg."""
+        segments = await asyncio.to_thread(list_segments, buf.buffer_dir)
+        if not segments:
+            return
+        writing = segments[-1][0]
+
+        async def _closed() -> None:
+            while buf.process.returncode is None:
+                current = await asyncio.to_thread(list_segments, buf.buffer_dir)
+                if current and current[-1][0] > writing:
+                    return
+                await asyncio.sleep(_SEGMENT_CLOSE_POLL_SECONDS)
+
+        try:
+            await asyncio.wait_for(_closed(), timeout=_SEGMENT_CLOSE_TIMEOUT_SECONDS)
+        except TimeoutError:
+            logger.warning("Pre-roll segment for %s did not close in time", buf.camera_id)
+
+    async def _harvest(self, buf: _PreRollBuffer, *, include_newest: bool) -> None:
+        async with buf.lock:
+            await asyncio.to_thread(self._harvest_sync, buf, include_newest)
+
+    @staticmethod
+    def _harvest_sync(buf: _PreRollBuffer, include_newest: bool) -> None:
+        if buf.recording is not None:
+            harvest_segments(buf.buffer_dir, buf.recording, include_newest=include_newest)
+        prune_segments(buf.buffer_dir, keep_completed=buf.keep_completed)
+
+    async def _run_janitor(self, buf: _PreRollBuffer) -> None:
+        while True:
+            await asyncio.sleep(_JANITOR_INTERVAL_SECONDS)
+            try:
+                await self._harvest(buf, include_newest=False)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.exception("Pre-roll janitor error for camera %s", buf.camera_id)
+
     def _snapshot_preroll(self, camera_id: str, clip_id: str) -> list[Path]:
         buf = self._buffers.get(camera_id)
         if buf is None or not buf.buffer_dir.exists():
+            return []
+        current_mode = self.effective_audio_mode(camera_id)
+        if buf.audio_mode != current_mode:
+            logger.warning(
+                "Skipping pre-roll for %s: buffer audio mode (%s) != recording mode (%s)",
+                camera_id,
+                buf.audio_mode,
+                current_mode,
+            )
             return []
 
         segments = sorted(

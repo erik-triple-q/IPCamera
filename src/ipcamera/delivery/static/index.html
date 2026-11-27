@@ -17,7 +17,7 @@
   <link
     href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap"
     rel="stylesheet" />
-  <link rel="stylesheet" href="/static/styles.css?v=41" />
+  <link rel="stylesheet" href="/static/styles.css?v=49" />
 </head>
 
 <body>
@@ -41,11 +41,18 @@
       </nav>
     </div>
     <div class="topbar-right">
-      <div class="status-chip">
-        <span class="status-dot" id="ws-dot" title="WebSocket status"></span>
-        <span id="ws-label" class="mono">Verbinden…</span>
+      <div class="status-chip status-chip-offline hidden" id="ws-status" role="status">
+        <span class="status-dot" id="ws-dot" aria-hidden="true"></span>
+        <span id="ws-label" class="mono">Offline · herverbinden…</span>
       </div>
-      <span id="storage-chip" class="count-chip mono" title="Opnames & vrije schijfruimte">Opslag…</span>
+      <button id="multi-pip-btn" class="btn-secondary btn-multipip hidden" type="button" title="Toon alle camera's tegelijk in één zwevend PiP-venster">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <rect x="2" y="4" width="20" height="16" rx="1"/>
+          <rect x="12" y="11" width="8" height="7" fill="currentColor" fill-opacity="0.22"/>
+        </svg>
+        <span id="multi-pip-label">PiP alle</span>
+      </button>
+      <span id="storage-chip" class="count-chip mono">Opslag…</span>
       <span id="camera-count" class="count-chip mono">0 camera's</span>
       <form method="post" action="/logout">
         <button class="btn-secondary" type="submit">Uitloggen</button>
@@ -54,10 +61,13 @@
   </header>
 
   <main class="live-main">
-    <div id="camera-grid" class="camera-grid"></div>
+    <div id="camera-grid" class="camera-grid">
+      <div class="skeleton-camera-card" aria-hidden="true"></div>
+      <div class="skeleton-camera-card" aria-hidden="true"></div>
+    </div>
   </main>
 
-  <script src="/static/app.js?v=51" defer></script>
+  <script src="/static/app.js?v=56" defer></script>
 </body>
 
 </html>

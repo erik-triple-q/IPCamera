@@ -49,6 +49,8 @@ class AudioStatusBroadcaster:
                 "ai_label": event.ai_label,
                 "ai_confidence": event.ai_confidence,
                 "trigger_reason": event.trigger_reason,
+                "ambient_dbfs": event.ambient_dbfs,
+                "auto_threshold": event.auto_threshold,
             }
         )
         self._loop.create_task(self._broadcast(payload))

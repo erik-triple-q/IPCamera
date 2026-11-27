@@ -148,6 +148,15 @@ class SetupCameraUpdateIn(BaseModel):
     password: str | None = None
 
 
+class SetupCameraQuickPatchIn(BaseModel):
+    """Lightweight partial update for non-stream camera metadata and toggles."""
+
+    name: str | None = Field(default=None, min_length=1)
+    title: str | None = None
+    enabled: bool | None = None
+    notifications_enabled: bool | None = None
+
+
 class SetupCameraCreateIn(SetupCameraUpdateIn):
     """Request payload to register a new IP camera."""
 
@@ -189,6 +198,8 @@ class TriggerUpdateIn(BaseModel):
 
     mode: TriggerMode | None = None
     enabled: bool | None = None
+    auto_threshold: bool | None = None
+    sensitivity_pct: int | None = Field(default=None, ge=0, le=100)
     threshold_dbfs: float | None = Field(default=None, ge=-90.0, le=0.0)
     min_duration_seconds: float | None = Field(default=None, ge=0.0, le=30.0)
     record_duration_seconds: float | None = Field(default=None, gt=0.0, le=3600.0)

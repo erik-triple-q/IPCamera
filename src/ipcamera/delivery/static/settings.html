@@ -6,7 +6,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="mobile-web-app-capable" content="yes" />
-  <meta name="theme-color" content="#06335a" />
+  <meta name="theme-color" content="#edf2f7" />
   <title>Instellingen | IPCamera Monitor</title>
   <link rel="icon" type="image/svg+xml" href="/static/favicon.svg" />
   <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
@@ -16,13 +16,13 @@
   <link
     href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap"
     rel="stylesheet" />
-  <link rel="stylesheet" href="/static/styles.css?v=41" />
+  <link rel="stylesheet" href="/static/styles.css?v=49" />
 </head>
 
 <body>
   <header class="topbar">
     <div class="topbar-left">
-      <a href="/" class="brand">
+      <a href="/" class="brand" translate="no">
         <span class="brand-icon" aria-hidden="true">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
             stroke-linecap="round" stroke-linejoin="round">
@@ -48,23 +48,28 @@
   </header>
 
   <main class="settings-layout">
-    <aside id="settings-sidebar" class="card settings-sidebar" aria-label="Instellingen navigatie">
+    <aside id="settings-sidebar" class="card settings-sidebar" aria-label="Camera's en meldingen">
       <div class="settings-nav-section">
-        <div class="settings-nav-heading mono">Camera's</div>
+        <span class="sidebar-section-label">Camera's</span>
         <ul id="settings-camera-nav" class="settings-nav-list">
           <li class="skeleton-card"></li>
         </ul>
       </div>
 
-      <div class="settings-nav-section">
-        <div class="settings-nav-heading mono">Systeem</div>
+      <div class="settings-nav-section settings-nav-divider">
+        <span class="sidebar-section-label">Systeem</span>
         <div id="notif-nav-wrap" class="settings-notif-wrap">
           <button type="button" id="nav-notifications-btn" class="settings-nav-item" aria-expanded="false">
             <div class="settings-nav-item-main">
-              <span class="settings-nav-title">Notificaties</span>
-              <span class="settings-nav-sub mono" id="notif-summary">Laden…</span>
+              <span class="settings-nav-title">Meldingen op je telefoon</span>
+              <span class="settings-nav-sub" id="notif-summary">Laden…</span>
             </div>
-            <span class="state-badge" id="notif-badge">Uit</span>
+            <span class="settings-nav-cam-badges">
+              <span class="cam-status-dot" id="notif-dot" title="Uit" aria-hidden="true"></span>
+              <svg class="settings-inline-chevron" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polyline points="6 9 12 15 18 9" />
+              </svg>
+            </span>
           </button>
         </div>
       </div>
@@ -77,77 +82,89 @@
         <div class="settings-detail-header">
           <div>
             <h2>Nieuwe camera toevoegen</h2>
-            <p class="panel-sub">Voeg een RTSP-camera toe (opgeslagen in SQLite en direct gesynchroniseerd met go2rtc).</p>
+            <p class="panel-sub">Vul de naam en het IP-adres van de camera in om te koppelen.</p>
           </div>
-          <button type="button" id="cancel-add-camera" class="btn-secondary">Annuleren</button>
+          <button type="button" id="cancel-add-camera" class="btn-secondary">Sluiten</button>
         </div>
 
-        <form id="add-camera-form" class="settings-form-stack">
-          <fieldset class="form-section">
-            <legend>1. Identiteit</legend>
-            <p class="form-section-help">Unieke slug voor URL's en mappen, plus merk/model voor herkenning.</p>
+        <form id="add-camera-form" class="settings-form-stack" autocomplete="off">
+          <section class="settings-group">
+            <div class="settings-group-head">
+              <h3 class="settings-group-title">Naam &amp; locatie</h3>
+              <p class="form-section-help">Kies een herkenbare naam voor in het overzicht, bijvoorbeeld ‘Woonkamer, bureau’.</p>
+            </div>
             <div class="setup-form">
-              <div class="field">
-                <label>Camera ID (slug, bijv. voordeur)</label>
-                <input type="text" name="id" required pattern="[a-zA-Z0-9_-]+" placeholder="voordeur" />
+              <div class="field wide">
+                <label for="add-cam-title">Weergavenaam / locatie</label>
+                <input id="add-cam-title" type="text" name="title" placeholder="Bijv. Woonkamer, bureau…" autocomplete="off" />
               </div>
               <div class="field">
-                <label>Naam</label>
-                <input type="text" name="name" required placeholder="Voordeur Camera" />
+                <label for="add-cam-name">Systeemnaam</label>
+                <input id="add-cam-name" type="text" name="name" required placeholder="Bijv. Woonkamer…" autocomplete="off" />
               </div>
               <div class="field">
-                <label>Titel / locatie (optioneel)</label>
-                <input type="text" name="title" placeholder="bv. Woonkamer, Tuin voor" />
-              </div>
-              <div class="field">
-                <label>Merk (vendor)</label>
-                <input type="text" name="vendor" required placeholder="bv. generic / hikvision / reolink" />
-              </div>
-              <div class="field">
-                <label>Model</label>
-                <input type="text" name="model" required placeholder="bv. RTSP-cam" />
+                <label for="add-cam-id">Korte ID (zonder spaties)</label>
+                <input id="add-cam-id" type="text" name="id" required pattern="[a-zA-Z0-9_-]+" placeholder="Bijv. woonkamer…" autocomplete="off" spellcheck="false" />
               </div>
             </div>
-          </fieldset>
+          </section>
 
-          <fieldset class="form-section">
-            <legend>2. RTSP-stream &amp; Toegang</legend>
-            <p class="form-section-help">Verbindingsgegevens van je camera. De substream is optioneel voor lichtgewicht beeldherkenning.</p>
+          <section class="settings-group">
+            <div class="settings-group-head">
+              <h3 class="settings-group-title">Netwerk &amp; stream</h3>
+              <p class="form-section-help">Verbindingsgegevens van de RTSP-videostream op je lokale netwerk.</p>
+            </div>
             <div class="setup-form">
               <div class="field">
-                <label>Host / IP-adres</label>
-                <input type="text" name="host" required placeholder="192.168.1.100" />
+                <label for="add-cam-host">IP-adres of hostnaam</label>
+                <input id="add-cam-host" type="text" name="host" required placeholder="192.168.1.100…" autocomplete="off" spellcheck="false" />
               </div>
               <div class="field">
-                <label>RTSP Poort</label>
-                <input type="number" name="port" required min="1" max="65535" value="554" />
+                <label for="add-cam-path">Hoofdstream pad</label>
+                <input id="add-cam-path" type="text" name="path" required placeholder="/h264Preview_01_main…" autocomplete="off" spellcheck="false" />
               </div>
               <div class="field">
-                <label>Hoofdstream pad</label>
-                <input type="text" name="path" required placeholder="/h264Preview_01_main" />
+                <label for="add-cam-user">Gebruikersnaam</label>
+                <input id="add-cam-user" type="text" name="username" placeholder="admin…" autocomplete="off" spellcheck="false" />
               </div>
               <div class="field">
-                <label>Substream pad (optioneel)</label>
-                <input type="text" name="sub_path" placeholder="/h264Preview_01_sub" />
-              </div>
-              <div class="field">
-                <label>Gebruikersnaam</label>
-                <input type="text" name="username" placeholder="admin" />
-              </div>
-              <div class="field">
-                <label>Wachtwoord</label>
-                <input type="password" name="password" placeholder="Wachtwoord" />
+                <label for="add-cam-pass">Camera-wachtwoord</label>
+                <input id="add-cam-pass" type="password" name="password" placeholder="Wachtwoord…" autocomplete="new-password" />
               </div>
               <label class="checkbox-row wide">
                 <input type="checkbox" name="enabled" checked />
-                Camera direct actief (tonen &amp; opnemen)
+                <span>Camera direct activeren na toevoegen</span>
               </label>
             </div>
-          </fieldset>
+
+            <details class="advanced-details">
+              <summary>Geavanceerde netwerkvelden (merk, poort &amp; substream)</summary>
+              <div class="advanced-details-body setup-form">
+                <div class="field">
+                  <label for="add-cam-vendor">Merk</label>
+                  <input id="add-cam-vendor" type="text" name="vendor" value="reolink" required placeholder="reolink…" autocomplete="off" spellcheck="false" />
+                </div>
+                <div class="field">
+                  <label for="add-cam-model">Model</label>
+                  <input id="add-cam-model" type="text" name="model" value="IP-Cam" required placeholder="RLC-520A…" autocomplete="off" spellcheck="false" />
+                </div>
+                <div class="field">
+                  <label for="add-cam-port">RTSP poort</label>
+                  <input id="add-cam-port" type="number" name="port" required min="1" max="65535" value="554" inputmode="numeric" />
+                </div>
+                <div class="field">
+                  <label for="add-cam-subpath">Substream pad (optioneel)</label>
+                  <input id="add-cam-subpath" type="text" name="sub_path" placeholder="/h264Preview_01_sub…" autocomplete="off" spellcheck="false" />
+                </div>
+              </div>
+            </details>
+          </section>
 
           <div class="settings-form-footer">
-            <span class="mono camera-sub" id="add-camera-msg"></span>
-            <button type="submit" class="btn-primary">Camera toevoegen</button>
+            <span class="mono camera-sub" id="add-camera-msg" role="status" aria-live="polite"></span>
+            <div class="form-actions">
+              <button type="submit" class="btn-primary">Camera toevoegen</button>
+            </div>
           </div>
         </form>
       </div>
@@ -155,150 +172,156 @@
       <div id="notifications-panel" class="settings-panel hidden">
         <div class="settings-detail-header">
           <div>
-            <h2>Notificaties</h2>
-            <p class="panel-sub">Ontvang een melding (optioneel met snapshot) zodra een camera een opname start.</p>
+            <h2>Meldingen op je telefoon</h2>
+            <p class="panel-sub">Ontvang direct een bericht met foto zodra een camera start met opnemen.</p>
           </div>
+          <span class="autosave-pill mono" id="notif-autosave-pill" role="status" aria-live="polite">Klaar</span>
         </div>
 
-        <form class="notif-form settings-form-stack" id="notifications-form" novalidate>
-          <fieldset class="form-section">
-            <legend>1. Algemene instellingen</legend>
-            <p class="form-section-help">Globaal aan/uit, de link naar je web-interface en de minimale pauze tussen meldingen per camera.</p>
+        <form class="notif-form settings-form-stack" id="notifications-form" novalidate autocomplete="off">
+          <section class="settings-group">
+            <div class="settings-group-head">
+              <h3 class="settings-group-title">Algemeen</h3>
+              <p class="form-section-help">Schakel meldingen in en kies hoe vaak een camera achter elkaar een melding mag sturen.</p>
+            </div>
             <div class="notif-global-grid">
               <label class="checkbox-row">
                 <input type="checkbox" name="enabled" />
-                Notificaties actief bij opnamestart
+                <span>Meldingen actief</span>
               </label>
               <label class="checkbox-row">
                 <input type="checkbox" name="include_snapshot" />
-                Snapshot meesturen (indien ondersteund)
+                <span>Foto meesturen bij melding</span>
               </label>
-              <div class="field">
-                <label>Publieke URL (voor directe cameralink)</label>
-                <input type="text" name="public_base_url" placeholder="https://cameras.example.ts.net" />
+              <div class="field wide">
+                <label>Minimale pauze tussen meldingen per camera</label>
+                <div class="preset-pills" id="notif-cooldown-presets">
+                  <button type="button" class="preset-pill" data-sec="30">30 sec</button>
+                  <button type="button" class="preset-pill" data-sec="60">1 minuut</button>
+                  <button type="button" class="preset-pill" data-sec="300">5 minuten</button>
+                </div>
+                <input type="hidden" name="cooldown_seconds" value="60" />
               </div>
-              <div class="field">
-                <label>Cooldown per camera (sec)</label>
-                <input type="number" name="cooldown_seconds" min="0" max="3600" step="5" value="60" />
+              <div class="field wide">
+                <label for="notif-public-url">Webadres van deze monitor (optioneel, voor klikbare link in bericht)</label>
+                <input id="notif-public-url" type="url" name="public_base_url" placeholder="https://cameras.voorbeeld.nl…" autocomplete="off" spellcheck="false" />
               </div>
             </div>
-          </fieldset>
+          </section>
 
-          <fieldset class="form-section">
-            <legend>2. Kanalen</legend>
-            <p class="form-section-help">Schakel een of meer meldingskanalen in en vul de gegevens in.</p>
+          <section class="settings-group">
+            <div class="settings-group-head">
+              <h3 class="settings-group-title">Kies je meldingskanaal</h3>
+              <p class="form-section-help">Zet een kanaal aan om de instellingen ervan te openen.</p>
+            </div>
             <div class="notif-channels-grid">
               <section class="notif-channel-card">
                 <div class="notif-channel-head">
-                  <label class="checkbox-row">
+                  <label class="checkbox-row notif-channel-toggle">
                     <input type="checkbox" name="ntfy_enabled" />
-                    <strong>ntfy (iOS &amp; Android Push)</strong>
+                    <span><strong>ntfy</strong> · gratis app voor iPhone &amp; Android</span>
                   </label>
-                  <span class="notif-hint mono">Gratis push-app</span>
                 </div>
                 <div class="notif-channel-fields">
                   <div class="field">
-                    <label>Server URL</label>
-                    <input type="text" name="ntfy_url" placeholder="https://ntfy.sh" />
+                    <label for="ntfy-url">Server URL</label>
+                    <input id="ntfy-url" type="url" name="ntfy_url" placeholder="https://ntfy.sh…" autocomplete="off" spellcheck="false" />
                   </div>
                   <div class="field">
-                    <label>Topic</label>
-                    <input type="text" name="ntfy_topic" placeholder="mijn-ipcam-alerts" />
+                    <label for="ntfy-topic">Onderwerp (topic)</label>
+                    <input id="ntfy-topic" type="text" name="ntfy_topic" placeholder="mijn-ipcam-alerts…" autocomplete="off" spellcheck="false" />
                   </div>
                   <div class="field wide">
-                    <label>Access Token (optioneel)</label>
-                    <input type="password" name="ntfy_token" placeholder="Ongewijzigd" autocomplete="new-password" />
+                    <label for="ntfy-token">Toegangstoken (optioneel)</label>
+                    <input id="ntfy-token" type="password" name="ntfy_token" placeholder="Ongewijzigd…" autocomplete="new-password" />
                   </div>
                 </div>
               </section>
 
               <section class="notif-channel-card">
                 <div class="notif-channel-head">
-                  <label class="checkbox-row">
+                  <label class="checkbox-row notif-channel-toggle">
                     <input type="checkbox" name="telegram_enabled" />
-                    <strong>Telegram Bot</strong>
+                    <span><strong>Telegram</strong> · bericht met foto</span>
                   </label>
-                  <span class="notif-hint mono">Direct foto + link</span>
                 </div>
                 <div class="notif-channel-fields">
                   <div class="field">
-                    <label id="lbl-telegram-token">Bot Token</label>
-                    <input type="password" name="telegram_bot_token" placeholder="123456:ABC..." autocomplete="new-password" />
+                    <label id="lbl-telegram-token" for="tg-token">Bot Token</label>
+                    <input id="tg-token" type="password" name="telegram_bot_token" placeholder="123456:ABC…" autocomplete="new-password" />
                   </div>
                   <div class="field">
-                    <label>Chat ID</label>
-                    <input type="text" name="telegram_chat_id" placeholder="123456789" />
+                    <label for="tg-chat">Chat ID</label>
+                    <input id="tg-chat" type="text" name="telegram_chat_id" placeholder="123456789…" autocomplete="off" spellcheck="false" />
                   </div>
                 </div>
               </section>
 
               <section class="notif-channel-card">
                 <div class="notif-channel-head">
-                  <label class="checkbox-row">
+                  <label class="checkbox-row notif-channel-toggle">
                     <input type="checkbox" name="email_enabled" />
-                    <strong>E-mail (SMTP)</strong>
+                    <span><strong>E-mail</strong> · met fotobijlage</span>
                   </label>
-                  <span class="notif-hint mono">Met snapshot-bijlage</span>
                 </div>
                 <div class="notif-channel-fields">
                   <div class="field">
-                    <label>SMTP Host</label>
-                    <input type="text" name="smtp_host" placeholder="smtp.gmail.com" />
+                    <label for="smtp-host">SMTP-server</label>
+                    <input id="smtp-host" type="text" name="smtp_host" placeholder="smtp.gmail.com…" autocomplete="off" spellcheck="false" />
                   </div>
                   <div class="field">
-                    <label>Poort</label>
-                    <input type="number" name="smtp_port" min="1" max="65535" value="587" />
+                    <label for="smtp-port">Poort</label>
+                    <input id="smtp-port" type="number" name="smtp_port" min="1" max="65535" value="587" inputmode="numeric" />
                   </div>
                   <div class="field">
-                    <label>Gebruikersnaam</label>
-                    <input type="text" name="smtp_username" placeholder="jij@gmail.com" />
+                    <label for="smtp-user">Gebruikersnaam</label>
+                    <input id="smtp-user" type="text" name="smtp_username" placeholder="naam@voorbeeld.nl…" autocomplete="off" spellcheck="false" />
                   </div>
                   <div class="field">
-                    <label>Wachtwoord / App-wachtwoord</label>
-                    <input type="password" name="smtp_password" placeholder="Ongewijzigd" autocomplete="new-password" />
+                    <label for="smtp-pass">Wachtwoord / app-wachtwoord</label>
+                    <input id="smtp-pass" type="password" name="smtp_password" placeholder="Ongewijzigd…" autocomplete="new-password" />
                   </div>
                   <div class="field">
-                    <label>Afzender (From)</label>
-                    <input type="text" name="smtp_from" placeholder="ipcamera@domein.nl" />
+                    <label for="smtp-from">Afzenderadres</label>
+                    <input id="smtp-from" type="email" name="smtp_from" placeholder="camera@voorbeeld.nl…" autocomplete="off" spellcheck="false" />
                   </div>
                   <div class="field">
-                    <label>Ontvanger(s) (komma-gescheiden)</label>
-                    <input type="text" name="smtp_to" placeholder="jij@domein.nl" />
+                    <label for="smtp-to">Ontvanger(s)</label>
+                    <input id="smtp-to" type="text" name="smtp_to" placeholder="naam@voorbeeld.nl…" autocomplete="off" spellcheck="false" />
                   </div>
                   <label class="checkbox-row wide">
                     <input type="checkbox" name="smtp_use_tls" checked />
-                    Gebruik STARTTLS
+                    <span>Beveiligde STARTTLS-verbinding gebruiken</span>
                   </label>
                 </div>
               </section>
 
               <section class="notif-channel-card">
                 <div class="notif-channel-head">
-                  <label class="checkbox-row">
+                  <label class="checkbox-row notif-channel-toggle">
                     <input type="checkbox" name="webhook_enabled" />
-                    <strong>Generieke Webhook</strong>
+                    <span><strong>Webhook</strong> · Home Assistant of eigen koppeling</span>
                   </label>
-                  <span class="notif-hint mono">HA / Signal / WhatsApp-bridge</span>
                 </div>
                 <div class="notif-channel-fields">
                   <div class="field wide">
-                    <label>Webhook URL</label>
-                    <input type="text" name="webhook_url" placeholder="https://..." />
+                    <label for="wh-url">Webhook URL</label>
+                    <input id="wh-url" type="url" name="webhook_url" placeholder="https://…" autocomplete="off" spellcheck="false" />
                   </div>
                   <div class="field wide">
-                    <label>Webhook Secret (X-Webhook-Secret)</label>
-                    <input type="password" name="webhook_secret" placeholder="Ongewijzigd" autocomplete="new-password" />
+                    <label for="wh-secret">Geheime sleutel (optioneel)</label>
+                    <input id="wh-secret" type="password" name="webhook_secret" placeholder="Ongewijzigd…" autocomplete="new-password" />
                   </div>
                 </div>
               </section>
             </div>
-          </fieldset>
+          </section>
 
           <div class="settings-form-footer">
-            <div class="setup-status-banner mono hidden" id="notifications-msg"></div>
+            <div class="setup-status-banner mono hidden" id="notifications-msg" role="status" aria-live="polite"></div>
             <div class="form-actions">
-              <button type="button" id="test-notifications-btn" class="btn-secondary">Testmelding versturen</button>
-              <button type="submit" class="btn-primary">Notificaties opslaan</button>
+              <button type="button" id="test-notifications-btn" class="btn-secondary">Stuur testmelding</button>
+              <button type="submit" class="btn-primary">Meldingen opslaan</button>
             </div>
           </div>
         </form>
@@ -306,7 +329,7 @@
     </section>
   </main>
 
-  <script src="/static/settings.js?v=28" defer></script>
+  <script src="/static/settings.js?v=30" defer></script>
 </body>
 
 </html>
