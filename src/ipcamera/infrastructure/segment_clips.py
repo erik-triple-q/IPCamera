@@ -13,6 +13,8 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
+from ipcamera.infrastructure.ffmpeg_process import hevc_tag_args
+
 logger = logging.getLogger(__name__)
 
 SEGMENT_PATTERN = "seg_%08d.mp4"
@@ -111,6 +113,7 @@ async def _concat(parts: list[Path], final_path: Path) -> bool:
     concat_list = parts[0].parent / "concat.txt"
     lines = [f"file '{_escape_concat_path(p.resolve())}'" for p in parts]
     concat_list.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    tag_args = await hevc_tag_args(parts[0])
     proc = await asyncio.create_subprocess_exec(
         "ffmpeg",
         "-hide_banner",
@@ -127,6 +130,7 @@ async def _concat(parts: list[Path], final_path: Path) -> bool:
         str(concat_list),
         "-c",
         "copy",
+        *tag_args,
         "-video_track_timescale",
         _VIDEO_TIMESCALE,
         "-movflags",

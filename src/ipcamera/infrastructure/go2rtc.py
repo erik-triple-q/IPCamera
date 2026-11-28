@@ -2,7 +2,7 @@
 
 import logging
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import httpx
 import yaml
@@ -11,18 +11,75 @@ from ipcamera.domain.models import Camera
 
 logger = logging.getLogger(__name__)
 
+# Plain alias (not PEP 695 `type`): FastAPI must unwrap it to validate query parameters.
+StreamQuality = Literal["main", "sub"]
 
-def build_go2rtc_config_yaml(cameras: list[Camera], rtsp_port: int = 8554) -> str:
+_H264_SUFFIX = "_h264"
+
+
+def browser_stream_name(cam: Camera, quality: StreamQuality = "main") -> str:
+    """Return the go2rtc stream a browser viewer should consume.
+
+    Cameras flagged ``transcode_h264`` always get the software H.264 transcode, because their
+    native stream (e.g. some HEVC) fails in hardware decoders such as Apple VideoToolbox.
+    """
+    base = f"{cam.id}_sub" if quality == "sub" and cam.sub_rtsp_url else cam.id
+    return f"{base}{_H264_SUFFIX}" if cam.transcode_h264 else base
+
+
+def _forced_h264_streams(cam: Camera) -> dict[str, list[str]]:
+    """Software-only H.264 browser streams; #hardware would also hardware-decode the source."""
+    bases = [cam.id] + ([f"{cam.id}_sub"] if cam.sub_rtsp_url else [])
+    return {
+        f"{base}{_H264_SUFFIX}": [f"ffmpeg:{base}#video=h264", f"ffmpeg:{base}#audio=aac"]
+        for base in bases
+    }
+
+
+def _camera_streams(cam: Camera, hardware_encoding: bool) -> dict[str, list[str]]:
+    """Return go2rtc sources per stream name for one camera.
+
+    go2rtc gives every consumer the first source whose codecs it accepts: RTSP consumers
+    (recorder, audio) always get the native main stream, a HEVC-capable browser gets HEVC,
+    and only a browser without HEVC falls through to the sub stream or, as a last resort,
+    an on-demand H.264 transcode (preferably of the small sub stream).
+
+    go2rtc keeps probing sources until every browser track is matched, starting a transcode
+    just to inspect it. The audio-only AAC source therefore precedes the video transcode:
+    otherwise every connect to a G.711 camera launches the (slow) video transcode first.
+    """
+    h264 = "#video=h264#hardware" if hardware_encoding else "#video=h264"
+    sub_name = f"{cam.id}_sub"
+    streams: dict[str, list[str]] = {}
+    if cam.sub_rtsp_url:
+        main_sources = [
+            cam.rtsp_url,
+            cam.sub_rtsp_url,
+            f"ffmpeg:{cam.id}#audio=aac",
+            f"ffmpeg:{sub_name}{h264}",
+        ]
+        streams[sub_name] = [
+            cam.sub_rtsp_url,
+            f"ffmpeg:{sub_name}#audio=aac",
+            f"ffmpeg:{sub_name}{h264}",
+        ]
+    else:
+        main_sources = [cam.rtsp_url, f"ffmpeg:{cam.id}#audio=aac", f"ffmpeg:{cam.id}{h264}"]
+    if cam.transcode_h264:
+        streams.update(_forced_h264_streams(cam))
+    return {cam.id: main_sources, **streams}
+
+
+def build_go2rtc_config_yaml(
+    cameras: list[Camera],
+    rtsp_port: int = 8554,
+    hardware_encoding: bool = False,
+) -> str:
     """Render go2rtc YAML configuration for all enabled camera streams."""
-    streams: dict[str, str] = {}
+    streams: dict[str, list[str]] = {}
     for cam in cameras:
-        if not cam.enabled:
-            continue
-        streams[cam.id] = cam.rtsp_url
-        if cam.transcode_h264:
-            streams[f"{cam.id}_h264"] = f"ffmpeg:{cam.id}#video=h264#audio=aac"
-        if cam.sub_rtsp_url:
-            streams[f"{cam.id}_sub"] = cam.sub_rtsp_url
+        if cam.enabled:
+            streams.update(_camera_streams(cam, hardware_encoding))
 
     payload: dict[str, Any] = {
         "api": {"listen": ":1984"},
@@ -37,9 +94,10 @@ def write_go2rtc_config(
     cameras: list[Camera],
     config_path: Path,
     rtsp_port: int = 8554,
+    hardware_encoding: bool = False,
 ) -> bool:
     """Write go2rtc.yaml if changed; return True when the file was updated."""
-    rendered = build_go2rtc_config_yaml(cameras, rtsp_port)
+    rendered = build_go2rtc_config_yaml(cameras, rtsp_port, hardware_encoding)
     existing = config_path.read_text(encoding="utf-8") if config_path.exists() else ""
     if rendered == existing:
         return False
@@ -50,14 +108,27 @@ def write_go2rtc_config(
 class Go2RtcClient:
     """Async client for go2rtc stream registration and WebRTC signaling."""
 
-    def __init__(self, base_url: str, config_path: Path, rtsp_port: int = 8554) -> None:
+    def __init__(
+        self,
+        base_url: str,
+        config_path: Path,
+        rtsp_port: int = 8554,
+        hardware_encoding: bool = False,
+    ) -> None:
         self._base_url = base_url.rstrip("/")
         self._config_path = config_path
         self._rtsp_port = rtsp_port
+        self._hardware_encoding = hardware_encoding
+
+    def set_hardware_encoding(self, enabled: bool) -> None:
+        """Use a hardware H.264 encoder for browser transcode fallbacks."""
+        self._hardware_encoding = enabled
 
     async def sync_streams(self, cameras: list[Camera]) -> None:
         """Write go2rtc.yaml and restart go2rtc if streams changed."""
-        changed = write_go2rtc_config(cameras, self._config_path, self._rtsp_port)
+        changed = write_go2rtc_config(
+            cameras, self._config_path, self._rtsp_port, self._hardware_encoding
+        )
         if not changed:
             return
         async with httpx.AsyncClient(base_url=self._base_url, timeout=5.0) as client:

@@ -235,12 +235,10 @@ class VisionMonitorService:
         assert self._recorder is not None
         is_new = camera.id not in self._recording_until
         if is_new:
-            stream_name = f"{camera.id}_h264" if camera.transcode_h264 else camera.id
             started = await self._recorder.start(
                 camera.id,
                 now,
                 trigger_reason=reason,
-                stream_name=stream_name,
                 holder=_RECORDER_HOLDER,
             )
             if not started:

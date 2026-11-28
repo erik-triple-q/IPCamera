@@ -6,7 +6,7 @@ from pathlib import Path
 import yaml
 
 from ipcamera.domain.models import AudioTriggerConfig, Camera, RecordingClip
-from ipcamera.infrastructure.go2rtc import write_go2rtc_config
+from ipcamera.infrastructure.go2rtc import browser_stream_name, write_go2rtc_config
 from ipcamera.infrastructure.sqlite_repo import SqliteStorage
 
 
@@ -60,13 +60,23 @@ def test_write_go2rtc_config_includes_only_enabled_cameras(tmp_path: Path) -> No
     write_go2rtc_config(cameras, out, rtsp_port=8554)
 
     parsed = yaml.safe_load(out.read_text(encoding="utf-8"))
+    # Native first (recorder/RTSP and capable browsers), then AAC audio, then video transcode.
     assert parsed["streams"] == {
-        "rlc520a": "rtsp://cam1/main",
-        "rlc520a_sub": "rtsp://cam1/sub",
+        "rlc520a": [
+            "rtsp://cam1/main",
+            "rtsp://cam1/sub",
+            "ffmpeg:rlc520a#audio=aac",
+            "ffmpeg:rlc520a_sub#video=h264",
+        ],
+        "rlc520a_sub": [
+            "rtsp://cam1/sub",
+            "ffmpeg:rlc520a_sub#audio=aac",
+            "ffmpeg:rlc520a_sub#video=h264",
+        ],
     }
 
 
-def test_write_go2rtc_config_adds_h264_transcode_when_enabled(tmp_path: Path) -> None:
+def test_go2rtc_config_without_sub_stream_falls_back_to_main_transcode(tmp_path: Path) -> None:
     cameras = [
         Camera(
             id="mps5020",
@@ -74,17 +84,103 @@ def test_write_go2rtc_config_adds_h264_transcode_when_enabled(tmp_path: Path) ->
             vendor="foscam",
             model="MPS5020",
             rtsp_url="rtsp://cam3/main",
-            enabled=True,
-            transcode_h264=True,
         ),
     ]
     out = tmp_path / "go2rtc.yaml"
+
     write_go2rtc_config(cameras, out)
+
     parsed = yaml.safe_load(out.read_text(encoding="utf-8"))
     assert parsed["streams"] == {
-        "mps5020": "rtsp://cam3/main",
-        "mps5020_h264": "ffmpeg:mps5020#video=h264#audio=aac",
+        "mps5020": [
+            "rtsp://cam3/main",
+            "ffmpeg:mps5020#audio=aac",
+            "ffmpeg:mps5020#video=h264",
+        ],
     }
+
+
+def test_go2rtc_config_when_camera_audio_is_not_aac_offers_audio_before_video_transcode(
+    tmp_path: Path,
+) -> None:
+    # go2rtc probes sources in order until every browser track is matched. For G.711 cameras
+    # the audio track only matches the AAC source, so a video transcode listed before it gets
+    # launched (seconds) on every connect just to be inspected.
+    cameras = [
+        Camera(
+            id="foscam_x5",
+            name="Foscam X5",
+            vendor="foscam",
+            model="X5",
+            rtsp_url="rtsp://cam2/main",
+            sub_rtsp_url="rtsp://cam2/sub",
+        ),
+    ]
+    out = tmp_path / "go2rtc.yaml"
+
+    write_go2rtc_config(cameras, out)
+
+    streams = yaml.safe_load(out.read_text(encoding="utf-8"))["streams"]
+    for name in ("foscam_x5", "foscam_x5_sub"):
+        sources = streams[name]
+        audio_idx = next(i for i, s in enumerate(sources) if "#audio=aac" in s)
+        video_idx = next(i for i, s in enumerate(sources) if "#video=h264" in s)
+        assert audio_idx < video_idx, f"{name}: {sources}"
+
+
+def _hevc_camera_needing_transcode() -> Camera:
+    return Camera(
+        id="mps5020",
+        name="Foscam X5",
+        vendor="foscam",
+        model="MPS5020",
+        rtsp_url="rtsp://cam3/main",
+        sub_rtsp_url="rtsp://cam3/sub",
+        transcode_h264=True,
+    )
+
+
+def test_go2rtc_config_when_transcode_h264_adds_software_h264_browser_streams(
+    tmp_path: Path,
+) -> None:
+    # Apple VideoToolbox cannot decode some cameras' HEVC (Chrome: PIPELINE_ERROR_DECODE),
+    # so the transcode must also decode in software: no #hardware even when available.
+    out = tmp_path / "go2rtc.yaml"
+
+    write_go2rtc_config([_hevc_camera_needing_transcode()], out, hardware_encoding=True)
+
+    streams = yaml.safe_load(out.read_text(encoding="utf-8"))["streams"]
+    assert streams["mps5020_h264"] == ["ffmpeg:mps5020#video=h264", "ffmpeg:mps5020#audio=aac"]
+    assert streams["mps5020_sub_h264"] == [
+        "ffmpeg:mps5020_sub#video=h264",
+        "ffmpeg:mps5020_sub#audio=aac",
+    ]
+
+
+def test_browser_stream_name_when_transcode_h264_routes_to_h264_stream() -> None:
+    cam = _hevc_camera_needing_transcode()
+
+    assert browser_stream_name(cam, "main") == "mps5020_h264"
+    assert browser_stream_name(cam, "sub") == "mps5020_sub_h264"
+
+
+def test_browser_stream_name_without_transcode_routes_to_native_streams() -> None:
+    cam = _hevc_camera_needing_transcode().model_copy(update={"transcode_h264": False})
+
+    assert browser_stream_name(cam, "main") == "mps5020"
+    assert browser_stream_name(cam, "sub") == "mps5020_sub"
+
+
+def test_go2rtc_config_requests_hardware_encoder_when_available(tmp_path: Path) -> None:
+    cameras = [
+        Camera(id="c1", name="C1", vendor="x", model="y", rtsp_url="rtsp://c1/main"),
+    ]
+    out = tmp_path / "go2rtc.yaml"
+
+    write_go2rtc_config(cameras, out, hardware_encoding=True)
+
+    parsed = yaml.safe_load(out.read_text(encoding="utf-8"))
+    assert parsed["streams"]["c1"][-1] == "ffmpeg:c1#video=h264#hardware"
 
 
 def test_sqlite_prune_old_clips_removes_expired_files(tmp_path: Path) -> None:
@@ -117,11 +213,71 @@ def test_sqlite_prune_old_clips_removes_expired_files(tmp_path: Path) -> None:
         )
     )
 
-    deleted = store.prune_old_clips(now=now, retention_days=14, max_recordings_gb=20.0)
+    expired = store.expired_clip_ids(now=now, retention_days=14, max_recordings_gb=20.0)
+    deleted = store.delete_many(expired)
+    assert expired == ["old"]
     assert deleted == 1
     assert not old_file.exists()
     assert new_file.exists()
     assert [c.id for c in store.list_recent()] == ["new"]
+
+
+def _saved_clip(
+    store: SqliteStorage, tmp_path: Path, clip_id: str, age_days: int, size: int
+) -> Path:
+    path = tmp_path / f"{clip_id}.mp4"
+    path.write_bytes(b"x" * size)
+    store.save(
+        RecordingClip(
+            id=clip_id,
+            camera_id="rlc520a",
+            started_at=datetime(2026, 11, 16, 18, 0, 0, tzinfo=UTC) - timedelta(days=age_days),
+            duration_seconds=30.0,
+            peak_dbfs=-20.0,
+            file_path=path,
+        )
+    )
+    return path
+
+
+def test_sqlite_expired_clip_ids_selects_oldest_clips_over_size_quota(tmp_path: Path) -> None:
+    store = SqliteStorage(tmp_path / "quota.db")
+    one_gb = 1024**3
+    _saved_clip(store, tmp_path, "oldest", age_days=3, size=10)
+    _saved_clip(store, tmp_path, "middle", age_days=2, size=10)
+    _saved_clip(store, tmp_path, "newest", age_days=1, size=10)
+
+    expired = store.expired_clip_ids(
+        now=datetime(2026, 11, 16, 18, 0, 0, tzinfo=UTC),
+        retention_days=0,
+        max_recordings_gb=15 / one_gb,
+    )
+
+    assert expired == ["oldest", "middle"]
+
+
+def test_sqlite_delete_many_notifies_once_and_tolerates_missing_files(tmp_path: Path) -> None:
+    events: list[str | None] = []
+    store = SqliteStorage(tmp_path / "batch.db", on_clips_changed=events.append)
+    gone = _saved_clip(store, tmp_path, "gone", age_days=1, size=1)
+    kept_on_disk = _saved_clip(store, tmp_path, "present", age_days=1, size=1)
+    gone.unlink()
+    events.clear()
+
+    deleted = store.delete_many(["gone", "present", "unknown"])
+
+    assert deleted == 2
+    assert events == [None]
+    assert not kept_on_disk.exists()
+    assert store.list_recent() == []
+
+
+def test_sqlite_delete_many_with_no_ids_does_not_notify(tmp_path: Path) -> None:
+    events: list[str | None] = []
+    store = SqliteStorage(tmp_path / "empty.db", on_clips_changed=events.append)
+
+    assert store.delete_many([]) == 0
+    assert events == []
 
 
 def test_sqlite_storage_notifies_on_clip_save_and_delete(tmp_path: Path) -> None:

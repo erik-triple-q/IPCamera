@@ -1,5 +1,6 @@
 """SQLite persistence for recording clips and trigger configuration overrides."""
 
+import json
 import sqlite3
 from collections.abc import Callable
 from datetime import datetime, timedelta
@@ -140,43 +141,69 @@ class SqliteStorage:
             self._on_clips_changed(clip.camera_id)
         return clip
 
-    def prune_old_clips(
+    def expired_clip_ids(
         self,
         now: datetime,
         retention_days: int,
         max_recordings_gb: float,
-    ) -> int:
-        """Delete clips exceeding retention_days or max_recordings_gb; return count deleted."""
-        deleted = 0
+    ) -> list[str]:
+        """Return IDs of clips past retention_days or, oldest first, over max_recordings_gb."""
+        expired: list[str] = []
         if retention_days > 0:
             cutoff = (now - timedelta(days=retention_days)).isoformat()
             with self._connect() as conn:
                 rows = conn.execute(
-                    "SELECT * FROM clips WHERE started_at < ?",
+                    "SELECT id FROM clips WHERE started_at < ? ORDER BY started_at ASC",
                     (cutoff,),
                 ).fetchall()
-            for row in rows:
-                clip = self._row_to_clip(row)
-                if self.delete(clip.id) is not None:
-                    deleted += 1
+            expired = [str(row["id"]) for row in rows]
 
         if max_recordings_gb > 0.0:
             max_bytes = int(max_recordings_gb * (1024**3))
+            already = set(expired)
             with self._connect() as conn:
                 rows = conn.execute(
-                    "SELECT * FROM clips ORDER BY started_at ASC",
+                    "SELECT id, file_path FROM clips ORDER BY started_at ASC",
                 ).fetchall()
-            clips = [self._row_to_clip(r) for r in rows]
-            total_bytes = sum(c.file_path.stat().st_size for c in clips if c.file_path.exists())
-            for clip in clips:
+            sized = [
+                (str(row["id"]), self._file_size(Path(str(row["file_path"]))))
+                for row in rows
+                if str(row["id"]) not in already
+            ]
+            total_bytes = sum(size for _, size in sized)
+            for clip_id, size in sized:
                 if total_bytes <= max_bytes:
                     break
-                size = clip.file_path.stat().st_size if clip.file_path.exists() else 0
-                if self.delete(clip.id) is not None:
-                    total_bytes -= size
-                    deleted += 1
+                expired.append(clip_id)
+                total_bytes -= size
+        return expired
 
-        return deleted
+    def delete_many(self, clip_ids: list[str]) -> int:
+        """Delete clip records and their files in one batch; notify listeners once."""
+        if not clip_ids:
+            return 0
+        ids_json = json.dumps(clip_ids)
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT file_path FROM clips WHERE id IN (SELECT value FROM json_each(?))",
+                (ids_json,),
+            ).fetchall()
+            conn.execute(
+                "DELETE FROM clips WHERE id IN (SELECT value FROM json_each(?))",
+                (ids_json,),
+            )
+        for row in rows:
+            Path(str(row["file_path"])).unlink(missing_ok=True)
+        if rows and self._on_clips_changed is not None:
+            self._on_clips_changed(None)
+        return len(rows)
+
+    @staticmethod
+    def _file_size(path: Path) -> int:
+        try:
+            return path.stat().st_size
+        except FileNotFoundError:
+            return 0
 
     def get_clip_counts(self) -> dict[str, int]:
         """Return total persisted clip count grouped by camera_id."""

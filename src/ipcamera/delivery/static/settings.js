@@ -243,6 +243,8 @@ function updateSidebarCameraRow(cam) {
   const subEl = li.querySelector(".settings-nav-sub");
   const dotEl = li.querySelector(".cam-status-dot");
   if (titleEl) titleEl.textContent = cam.title || cam.name;
+  const tagEl = li.querySelector(".cam-id-tag");
+  if (tagEl) tagEl.textContent = cameraDeviceLabel(cam);
   if (subEl) subEl.textContent = summarizeCameraSubline(cam);
   if (dotEl) {
     dotEl.classList.toggle("on", Boolean(cam.enabled));
@@ -271,7 +273,10 @@ function renderSidebarNav() {
       <div class="settings-nav-cam-row">
         <button type="button" class="settings-nav-select" aria-expanded="${isCurrent && mobileSettingsQuery.matches}">
           <div class="settings-nav-item-main">
-            <span class="settings-nav-title">${escapeHtml(displayTitle)}</span>
+            <span class="settings-nav-title-row">
+              <span class="settings-nav-title">${escapeHtml(displayTitle)}</span>
+              ${cameraDeviceTagHtml(cam)}
+            </span>
             <span class="settings-nav-sub">${escapeHtml(summarizeCameraSubline(cam))}</span>
           </div>
           <span class="settings-nav-cam-badges">
@@ -347,6 +352,7 @@ function renderCameraDetail() {
       <div class="settings-detail-meta">
         <div class="settings-detail-title-row">
           <h2 id="detail-heading-${escapeHtml(cam.id)}">${escapeHtml(displayTitle)}</h2>
+          ${cameraDeviceTagHtml(cam, `detail-tag-${cam.id}`)}
         </div>
         <p class="panel-sub">Wijzigingen in schakelaars en schuifregelaars worden direct opgeslagen.</p>
       </div>
@@ -725,10 +731,6 @@ function renderCameraDetail() {
               <label for="conn-model-${escapeHtml(cam.id)}">Model</label>
               <input id="conn-model-${escapeHtml(cam.id)}" type="text" name="model" required value="${escapeHtml(cam.model)}" autocomplete="off" />
             </div>
-            <label class="checkbox-row wide">
-              <input type="checkbox" name="transcode_h264" ${cam.transcode_h264 ? "checked" : ""} />
-              <span>Zet H.265-video om naar H.264 voor webbrowsers</span>
-            </label>
           </div>
         </details>
       </section>
@@ -786,6 +788,8 @@ function bindCameraInteractiveControls(cam) {
       const idx = loadedCameras.findIndex((c) => c.id === camId);
       if (idx !== -1) loadedCameras[idx] = updated;
       if (detailHeading) detailHeading.textContent = updated.title || updated.name;
+      const detailTag = document.getElementById(`detail-tag-${camId}`);
+      if (detailTag) detailTag.textContent = cameraDeviceLabel(updated);
       updateSidebarCameraRow(updated);
       setAutosaveState(camId, "saved");
     } catch {
@@ -1099,10 +1103,8 @@ function bindCameraInteractiveControls(cam) {
     }
     const result = await res.json();
     if (result.ok) {
-      if (result.is_hevc) {
-        connForm.querySelector('input[name="transcode_h264"]').checked = true;
-      }
-      setBanner(connMsg, `Verbinding geslaagd (${result.detail})`, "ok");
+      const advice = result.keyframe_warning ? ` — ${result.keyframe_warning}` : "";
+      setBanner(connMsg, `Verbinding geslaagd (${result.detail})${advice}`, "ok");
     } else {
       setBanner(connMsg, result.detail || "Geen verbinding met camera", "error");
     }
@@ -1120,7 +1122,6 @@ function bindCameraInteractiveControls(cam) {
       vendor: connForm.querySelector('input[name="vendor"]').value.trim(),
       model: connForm.querySelector('input[name="model"]').value.trim(),
       enabled: quickEnabled.checked,
-      transcode_h264: connForm.querySelector('input[name="transcode_h264"]').checked,
       audio_mode: connForm.querySelector('select[name="audio_mode"]').value,
       notifications_enabled: quickNotif.checked,
       sort_order: cur.sort_order,

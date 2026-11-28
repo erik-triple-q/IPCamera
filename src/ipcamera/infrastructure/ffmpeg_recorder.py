@@ -13,6 +13,7 @@ from pathlib import Path
 
 from ipcamera.application.ports import Clock
 from ipcamera.domain.models import RecordingClip
+from ipcamera.infrastructure.ffmpeg_process import StderrTail, hevc_tag_args, rtsp_input_args
 from ipcamera.infrastructure.segment_clips import (
     SEGMENT_PATTERN,
     BufferedRecording,
@@ -30,7 +31,8 @@ _JANITOR_INTERVAL_SECONDS = 1.0
 _SEGMENT_CLOSE_TIMEOUT_SECONDS = 8.0
 _SEGMENT_CLOSE_POLL_SECONDS = 0.25
 _VIDEO_TIMESCALE = "90000"
-_RTSP_INPUT_FLAGS = ("-fflags", "+genpts+discardcorrupt")
+_BUFFER_RESTART_MAX_BACKOFF_SECONDS = 60.0
+_BUFFER_HEALTHY_AFTER_SECONDS = 60.0
 _AUDIO_ENCODE_ARGS = (
     "-af",
     "aresample=async=1:first_pts=0",
@@ -55,6 +57,10 @@ class _PreRollBuffer:
     recording: BufferedRecording | None = None
     janitor_task: asyncio.Task[None] | None = None
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    stderr: StderrTail | None = None
+    restart_attempts: int = 0
+    next_restart_at: float = 0.0
+    spawned_at: float = 0.0
 
     @property
     def keep_completed(self) -> int:
@@ -88,6 +94,7 @@ class _ActiveRecording:
     next_chunk_start: datetime | None = None
     on_chunk_ready: Callable[[RecordingClip], Awaitable[None]] | None = None
     watcher_task: asyncio.Task[None] | None = None
+    stderr: StderrTail | None = None
 
 
 class FfmpegClipRecorder:
@@ -109,11 +116,24 @@ class FfmpegClipRecorder:
         self._rtsp_port = rtsp_port
         self._audio_mode_for = audio_mode_for
         self._auto_modes: dict[str, str] = {}
+        self._video_codecs: dict[str, str] = {}
         self._buffers: dict[str, _PreRollBuffer] = {}
         self._active: dict[str, _ActiveRecording] = {}
         self._buffered: dict[str, BufferedRecording] = {}
         # Trigger sources sharing a camera's single recording; it ends when the last one stops.
         self._holders: dict[str, dict[str, _HolderRequest]] = {}
+
+    def set_video_codec(self, camera_id: str, codec: str | None) -> None:
+        """Store the probed video codec so direct-to-final writers can tag HEVC as hvc1."""
+        if codec:
+            self._video_codecs[camera_id] = codec.lower()
+        else:
+            self._video_codecs.pop(camera_id, None)
+
+    def _video_copy_args(self, camera_id: str) -> list[str]:
+        if self._video_codecs.get(camera_id) in {"hevc", "h265"}:
+            return ["-c:v", "copy", "-tag:v", "hvc1"]
+        return ["-c:v", "copy"]
 
     def set_auto_audio_mode(self, camera_id: str, mode: str) -> None:
         """Store the probed optimal audio mode used when camera audio_mode is 'auto'."""
@@ -134,6 +154,16 @@ class FfmpegClipRecorder:
                 new_mode,
             )
             await self.start_buffer(camera_id, buf.pre_roll_seconds)
+
+    def active_clip_ids(self) -> set[str]:
+        """Return IDs of clips being recorded right now (their temp files must survive)."""
+        return {a.clip_id for a in self._active.values()} | {
+            b.clip_id for b in self._buffered.values()
+        }
+
+    def buffered_camera_ids(self) -> set[str]:
+        """Return camera IDs with a running pre-roll buffer."""
+        return set(self._buffers)
 
     def effective_audio_mode(self, camera_id: str) -> str:
         """Resolve the active recording audio mode ('copy' or 'resample') for a camera."""
@@ -157,45 +187,16 @@ class FfmpegClipRecorder:
         shutil.rmtree(cam_buf, ignore_errors=True)
         cam_buf.mkdir(parents=True, exist_ok=True)
 
-        rtsp_url = f"rtsp://{self._rtsp_host}:{self._rtsp_port}/{camera_id}"
-
         active_audio_mode = self.effective_audio_mode(camera_id)
-        proc = await asyncio.create_subprocess_exec(
-            "ffmpeg",
-            "-hide_banner",
-            "-loglevel",
-            "error",
-            *_RTSP_INPUT_FLAGS,
-            "-rtsp_transport",
-            "tcp",
-            "-i",
-            rtsp_url,
-            "-c:v",
-            "copy",
-            *self._audio_args(camera_id),
-            "-avoid_negative_ts",
-            "make_zero",
-            "-f",
-            "segment",
-            "-segment_time",
-            str(_SEGMENT_SECONDS),
-            "-reset_timestamps",
-            "1",
-            "-segment_format",
-            "mp4",
-            "-segment_format_options",
-            f"video_track_timescale={_VIDEO_TIMESCALE}",
-            str(cam_buf / SEGMENT_PATTERN),
-            stdin=asyncio.subprocess.DEVNULL,
-            stdout=asyncio.subprocess.DEVNULL,
-            stderr=asyncio.subprocess.PIPE,
-        )
+        proc = await self._spawn_buffer_process(camera_id, cam_buf, 0)
         buf = _PreRollBuffer(
             camera_id=camera_id,
             pre_roll_seconds=pre_roll_seconds,
             buffer_dir=cam_buf,
             process=proc,
             audio_mode=active_audio_mode,
+            stderr=StderrTail(proc, f"preroll-{camera_id}"),
+            spawned_at=asyncio.get_running_loop().time(),
         )
         # A recording that survived a buffer restart continues from the new buffer.
         if (recording := self._buffered.get(camera_id)) is not None:
@@ -206,6 +207,75 @@ class FfmpegClipRecorder:
             name=f"preroll-janitor-{camera_id}",
         )
         self._buffers[camera_id] = buf
+
+    async def _spawn_buffer_process(
+        self,
+        camera_id: str,
+        buffer_dir: Path,
+        start_number: int,
+    ) -> asyncio.subprocess.Process:
+        rtsp_url = f"rtsp://{self._rtsp_host}:{self._rtsp_port}/{camera_id}"
+        return await asyncio.create_subprocess_exec(
+            "ffmpeg",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            *rtsp_input_args(rtsp_url),
+            "-c:v",
+            "copy",
+            *self._audio_args(camera_id),
+            "-avoid_negative_ts",
+            "make_zero",
+            "-f",
+            "segment",
+            "-segment_time",
+            str(_SEGMENT_SECONDS),
+            "-segment_start_number",
+            str(start_number),
+            "-reset_timestamps",
+            "1",
+            "-segment_format",
+            "mp4",
+            "-segment_format_options",
+            f"video_track_timescale={_VIDEO_TIMESCALE}",
+            str(buffer_dir / SEGMENT_PATTERN),
+            stdin=asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.DEVNULL,
+            stderr=asyncio.subprocess.PIPE,
+        )
+
+    async def _ensure_buffer_alive(self, buf: _PreRollBuffer) -> None:
+        """Restart a dead buffer process with backoff, continuing its segment numbering.
+
+        A running buffered recording stays attached and simply resumes after the gap.
+        """
+        now = asyncio.get_running_loop().time()
+        if buf.process.returncode is None:
+            if now - buf.spawned_at >= _BUFFER_HEALTHY_AFTER_SECONDS:
+                buf.restart_attempts = 0
+            return
+        if now < buf.next_restart_at:
+            return
+        logger.warning(
+            "Pre-roll buffer for %s exited (code %s): %s; restarting",
+            buf.camera_id,
+            buf.process.returncode,
+            buf.stderr.summary() if buf.stderr is not None else "(no output)",
+        )
+        # The exited process finalized its last segment; hand it to a running clip first.
+        await self._harvest(buf, include_newest=True)
+        segments = await asyncio.to_thread(list_segments, buf.buffer_dir)
+        start_number = segments[-1][0] + 1 if segments else 0
+        if buf.recording is not None:
+            buf.recording.next_index = max(buf.recording.next_index, start_number)
+        await asyncio.to_thread(buf.buffer_dir.mkdir, parents=True, exist_ok=True)
+        buf.process = await self._spawn_buffer_process(buf.camera_id, buf.buffer_dir, start_number)
+        buf.stderr = StderrTail(buf.process, f"preroll-{buf.camera_id}")
+        buf.spawned_at = now
+        buf.restart_attempts += 1
+        buf.next_restart_at = now + min(
+            _BUFFER_RESTART_MAX_BACKOFF_SECONDS, 2.0**buf.restart_attempts
+        )
 
     async def stop_buffer(self, camera_id: str) -> None:
         """Stop the rolling pre-roll buffer and remove temporary segment files."""
@@ -219,6 +289,8 @@ class FfmpegClipRecorder:
             buf.process.terminate()
             with contextlib.suppress(ProcessLookupError, TimeoutError):
                 await asyncio.wait_for(buf.process.wait(), timeout=3.0)
+        if buf.stderr is not None:
+            await buf.stderr.close()
         if buf.recording is not None:
             # ffmpeg finalizes its last segment on SIGTERM; keep it for the running clip.
             await self._harvest(buf, include_newest=buf.process.returncode is not None)
@@ -301,13 +373,8 @@ class FfmpegClipRecorder:
                 "-hide_banner",
                 "-loglevel",
                 "error",
-                *_RTSP_INPUT_FLAGS,
-                "-rtsp_transport",
-                "tcp",
-                "-i",
-                rtsp_url,
-                "-c:v",
-                "copy",
+                *rtsp_input_args(rtsp_url),
+                *self._video_copy_args(camera_id),
                 *self._audio_args(camera_id),
                 "-avoid_negative_ts",
                 "make_zero",
@@ -329,11 +396,7 @@ class FfmpegClipRecorder:
                 "-hide_banner",
                 "-loglevel",
                 "error",
-                *_RTSP_INPUT_FLAGS,
-                "-rtsp_transport",
-                "tcp",
-                "-i",
-                rtsp_url,
+                *rtsp_input_args(rtsp_url),
                 "-c:v",
                 "copy",
                 *self._audio_args(camera_id),
@@ -355,6 +418,7 @@ class FfmpegClipRecorder:
             stderr=asyncio.subprocess.PIPE,
         )
         active = _ActiveRecording(
+            stderr=StderrTail(proc, f"record-{camera_id}"),
             clip_id=clip_id,
             started_at=started_at,
             trigger_reason=trigger_reason,
@@ -440,6 +504,8 @@ class FfmpegClipRecorder:
             await asyncio.gather(active.watcher_task, return_exceptions=True)
 
         await self._stop_process(active.process, camera_id)
+        if active.stderr is not None:
+            await active.stderr.close()
 
         if active.segment_seconds is not None:
             return await self._flush_completed_segments(
@@ -450,7 +516,11 @@ class FfmpegClipRecorder:
             )
 
         if not active.main_path.exists() or active.main_path.stat().st_size == 0:
-            logger.warning("Empty recording discarded for %s", camera_id)
+            logger.warning(
+                "Empty recording discarded for %s: %s",
+                camera_id,
+                active.stderr.summary() if active.stderr is not None else "(no output)",
+            )
             active.main_path.unlink(missing_ok=True)
             self._cleanup_preroll_snapshot(active.preroll_files)
             return None
@@ -563,6 +633,7 @@ class FfmpegClipRecorder:
         while True:
             await asyncio.sleep(_JANITOR_INTERVAL_SECONDS)
             try:
+                await self._ensure_buffer_alive(buf)
                 await self._harvest(buf, include_newest=False)
             except asyncio.CancelledError:
                 raise
@@ -705,6 +776,7 @@ class FfmpegClipRecorder:
 
     async def _assemble_clip(self, active: _ActiveRecording) -> None:
         if not active.preroll_files:
+            tag_args = await hevc_tag_args(active.main_path)
             proc = await asyncio.create_subprocess_exec(
                 "ffmpeg",
                 "-hide_banner",
@@ -716,6 +788,7 @@ class FfmpegClipRecorder:
                 str(active.main_path),
                 "-c",
                 "copy",
+                *tag_args,
                 "-video_track_timescale",
                 _VIDEO_TIMESCALE,
                 "-movflags",
@@ -753,6 +826,7 @@ class FfmpegClipRecorder:
         concat_list = preroll_files[0].parent / "concat.txt"
         lines = [f"file '{p.resolve()}'" for p in [*preroll_files, main_path]]
         concat_list.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        tag_args = await hevc_tag_args(main_path)
 
         proc = await asyncio.create_subprocess_exec(
             "ffmpeg",
@@ -769,6 +843,7 @@ class FfmpegClipRecorder:
             str(concat_list),
             "-c",
             "copy",
+            *tag_args,
             "-video_track_timescale",
             _VIDEO_TIMESCALE,
             "-movflags",

@@ -34,11 +34,23 @@ clipPlayerWrap.addEventListener("click", (e) => {
   e.stopPropagation();
 });
 
+// HEVC clips play natively in Safari and in Chrome/Edge with hardware decoding; other
+// browsers request ?compat=1, which the server transcodes to H.264 only for HEVC clips.
+const canPlayHevc = Boolean(
+  clipPlayer?.canPlayType('video/mp4; codecs="hvc1.1.6.L153.B0"') ||
+    window.MediaSource?.isTypeSupported?.('video/mp4; codecs="hvc1.1.6.L153.B0"'),
+);
+
+function playbackUrl(clip) {
+  return canPlayHevc ? clip.video_url : `${clip.video_url}?compat=1`;
+}
+
 let activeClipId = null;
 let loadedClips = [];
 let hasInitializedSelection = false;
 let autoScrollGuardUntil = 0;
 const cameraNames = new Map();
+const cameraTags = new Map();
 const expandedCameras = new Set();
 const expandedDays = new Set();
 
@@ -190,10 +202,12 @@ async function loadCameraFilter() {
   const cameras = await res.json();
   for (const cam of cameras) {
     const label = cam.title || cam.name;
+    const deviceLabel = cameraDeviceLabel(cam);
     cameraNames.set(cam.id, label);
+    cameraTags.set(cam.id, cameraDeviceTagHtml(cam));
     const opt = document.createElement("option");
     opt.value = cam.id;
-    opt.textContent = label;
+    opt.textContent = deviceLabel ? `${label} · ${deviceLabel}` : label;
     cameraFilter.appendChild(opt);
   }
   const initialCam = new URLSearchParams(location.search).get("camera_id");
@@ -257,8 +271,9 @@ function selectClip(clip, { autoplay = true } = {}) {
   clipPlayerWrap.classList.remove("hidden");
   syncPlayerPlacement();
 
-  if (clipPlayer.getAttribute("src") !== clip.video_url) {
-    clipPlayer.src = clip.video_url;
+  const src = playbackUrl(clip);
+  if (clipPlayer.getAttribute("src") !== src) {
+    clipPlayer.src = src;
   }
   if (autoplay) {
     if (mobilePlayerQuery.matches) {
@@ -283,6 +298,7 @@ function selectClip(clip, { autoplay = true } = {}) {
 
   clipPlayerTitle.innerHTML = `
     <span class="player-cam-name">${camLabel}</span>
+    ${cameraTags.get(clip.camera_id) || ""}
     <span class="clip-trigger-pill clip-trigger-${triggerInfo.kind} mono">${triggerInfo.label}</span>
   `;
 
@@ -476,6 +492,7 @@ function renderClips(clips) {
           <polyline points="9 18 15 12 9 6"/>
         </svg>
         <span class="cam-group-name">${group.label}</span>
+        ${cameraTags.get(group.cameraId) || ""}
       </span>
       <span class="cam-group-right">
         <span class="cam-group-latest mono">${latestAt}</span>

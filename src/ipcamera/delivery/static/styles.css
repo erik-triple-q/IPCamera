@@ -26,9 +26,11 @@
   padding: 0;
 }
 
+/* clip (not hidden): hidden turns body into a scroll container and breaks position: sticky. */
 html,
 body {
   overflow-x: hidden;
+  overflow-x: clip;
 }
 
 body {
@@ -3785,5 +3787,230 @@ button:active:not(:disabled),
 
   .info-glossary dt:first-child {
     margin-top: 0;
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Camera identity tag: small, muted device label next to camera titles */
+/* ------------------------------------------------------------------ */
+.cam-id-tag {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 1;
+  min-width: 0;
+  max-width: 100%;
+  padding: 0.06rem 0.38rem;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-elevated);
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: 0.66rem;
+  font-weight: 500;
+  line-height: 1.45;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  vertical-align: middle;
+}
+
+.cam-id-tag:empty {
+  display: none;
+}
+
+.camera-header-left .cam-id-tag {
+  flex: 0 1 auto;
+}
+
+@media (max-width: 420px) {
+  .camera-header-left .cam-id-tag {
+    display: none;
+  }
+}
+
+.settings-nav-title-row {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  min-width: 0;
+}
+
+.settings-nav-title-row .settings-nav-title {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
+.settings-detail-title-row h2 {
+  min-width: 0;
+}
+
+.settings-detail-title-row .cam-id-tag {
+  font-size: 0.7rem;
+}
+
+.cam-group-left .cam-id-tag,
+.player-title-row .cam-id-tag {
+  flex: 0 1 auto;
+}
+
+/* ------------------------------------------------------------------ */
+/* Toggle switches: replace native checkboxes inside .checkbox-row     */
+/* Matches the square Triggers switch on the live page.                */
+/* ------------------------------------------------------------------ */
+.checkbox-row input[type="checkbox"] {
+  appearance: none;
+  -webkit-appearance: none;
+  position: relative;
+  width: 34px;
+  height: 20px;
+  margin: 0;
+  flex-shrink: 0;
+  border: 0;
+  border-radius: 0;
+  background: #cbd5e1;
+  cursor: pointer;
+  transition: background 0.18s ease;
+}
+
+.checkbox-row input[type="checkbox"]::after {
+  content: "";
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 14px;
+  height: 14px;
+  background: #ffffff;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
+  transition: transform 0.18s ease;
+}
+
+.checkbox-row input[type="checkbox"]:checked {
+  background: var(--accent-teal);
+}
+
+.checkbox-row input[type="checkbox"]:checked::after {
+  transform: translateX(14px);
+}
+
+.checkbox-row input[type="checkbox"]:focus-visible {
+  outline: 2px solid var(--accent-teal);
+  outline-offset: 2px;
+}
+
+.checkbox-row input[type="checkbox"]:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.checkbox-row:hover {
+  border-color: color-mix(in srgb, var(--accent-teal) 40%, var(--border-subtle));
+}
+
+/* Toggle sits on the right, label reads first (F-pattern). */
+.checkbox-row:has(input[type="checkbox"]) {
+  justify-content: space-between;
+}
+
+.checkbox-row:has(input[type="checkbox"]) > input[type="checkbox"] {
+  order: 2;
+}
+
+.checkbox-row:has(input[type="checkbox"]) > span {
+  flex: 1 1 auto;
+}
+
+/* ------------------------------------------------------------------ */
+/* Selectable chips for sound/object classes                           */
+/* ------------------------------------------------------------------ */
+.ai-class-pill input[type="checkbox"] {
+  appearance: none;
+  -webkit-appearance: none;
+  position: relative;
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  border: 1.5px solid var(--text-muted);
+  border-radius: 0;
+  background: transparent;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.ai-class-pill input[type="checkbox"]:checked {
+  border-color: #ffffff;
+  background: transparent;
+}
+
+.ai-class-pill input[type="checkbox"]:checked::after {
+  content: "";
+  position: absolute;
+  left: 3px;
+  top: 0;
+  width: 4px;
+  height: 8px;
+  border: solid #ffffff;
+  border-width: 0 2px 2px 0;
+  transform: rotate(45deg);
+}
+
+.ai-class-pill input[type="checkbox"]:focus-visible {
+  outline: 2px solid var(--accent-teal);
+  outline-offset: 3px;
+}
+
+.ai-class-pill:hover {
+  border-color: var(--accent-teal);
+}
+
+.ai-class-pill:has(input:checked) {
+  background: var(--accent-teal);
+  border-color: var(--accent-teal);
+  color: #ffffff;
+}
+
+.ai-class-pill:has(input:focus-visible) {
+  outline: 2px solid var(--accent-teal);
+  outline-offset: 2px;
+}
+
+/* ------------------------------------------------------------------ */
+/* Sticky camera context while scrolling through settings              */
+/* ------------------------------------------------------------------ */
+:root {
+  --sticky-top: 58px;
+}
+
+@media (max-width: 680px) {
+  :root {
+    --sticky-top: 0px;
+  }
+}
+
+@media (min-width: 901px) {
+  #camera-detail-panel:not(.is-inline) > .settings-detail-header {
+    position: sticky;
+    top: var(--sticky-top);
+    z-index: 6;
+    margin: -1.35rem -1.5rem 0;
+    padding: 0.9rem 1.5rem 0.75rem;
+    background: var(--bg-surface);
+    box-shadow: 0 6px 10px -10px rgba(15, 23, 42, 0.35);
+  }
+}
+
+@media (max-width: 900px) {
+  .settings-nav-cam:has(.settings-panel.is-inline) > .settings-nav-cam-row {
+    position: sticky;
+    top: var(--sticky-top);
+    z-index: 6;
+    box-shadow: 0 6px 10px -10px rgba(15, 23, 42, 0.35);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .checkbox-row input[type="checkbox"],
+  .checkbox-row input[type="checkbox"]::after,
+  .ai-class-pill input[type="checkbox"] {
+    transition: none;
   }
 }

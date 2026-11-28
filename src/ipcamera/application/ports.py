@@ -2,6 +2,7 @@
 
 from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import datetime
+from pathlib import Path
 from typing import Protocol
 
 from ipcamera.domain.audio_classes import AudioClassification
@@ -50,6 +51,75 @@ class ClipRepository(Protocol):
 
     def get(self, clip_id: str) -> RecordingClip | None:
         """Return a clip by ID, or None if not found."""
+        ...
+
+
+class MaintainedClipStore(Protocol):
+    """Clip persistence operations needed by periodic maintenance."""
+
+    def list_recent(
+        self,
+        camera_id: str | None = None,
+        limit: int | None = 50,
+    ) -> list[RecordingClip]:
+        """Return recent clips ordered newest first (all clips when limit is None)."""
+        ...
+
+    def expired_clip_ids(
+        self,
+        now: datetime,
+        retention_days: int,
+        max_recordings_gb: float,
+    ) -> list[str]:
+        """Return IDs of clips that exceed the retention age or storage quota."""
+        ...
+
+    def delete_many(self, clip_ids: list[str]) -> int:
+        """Delete clip records and files in one batch; return the number of records removed."""
+        ...
+
+
+class RecordingFiles(Protocol):
+    """Read-only view on finished clip files."""
+
+    def root_available(self) -> bool:
+        """Return True when the recordings root is present (e.g. disk mounted)."""
+        ...
+
+    def exists(self, path: Path) -> bool:
+        """Return True when the clip file exists."""
+        ...
+
+    def count_unregistered_clips(self, known: set[Path]) -> int:
+        """Count finished clip files that are not in ``known``."""
+        ...
+
+
+class StorageJanitor(Protocol):
+    """Removes leftovers of unfinished recordings and stale buffers."""
+
+    def remove_stale_temp_files(self, cutoff: datetime, protected_clip_ids: set[str]) -> int:
+        """Remove recording working files untouched since ``cutoff``; return count removed."""
+        ...
+
+    def remove_stale_preroll_dirs(self, active_camera_ids: set[str], cutoff: datetime) -> int:
+        """Remove pre-roll dirs without a running buffer, untouched since ``cutoff``."""
+        ...
+
+    def remove_empty_dirs(self, cutoff: datetime) -> int:
+        """Remove empty camera directories untouched since ``cutoff``; return count removed."""
+        ...
+
+
+class RecordingActivity(Protocol):
+    """Exposes what the recorder is currently working on."""
+
+    def active_clip_ids(self) -> set[str]:
+        """Return IDs of clips that are being recorded right now."""
+        ...
+
+    def buffered_camera_ids(self) -> set[str]:
+        """Return camera IDs with a running pre-roll buffer."""
         ...
 
 

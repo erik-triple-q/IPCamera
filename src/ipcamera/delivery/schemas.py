@@ -52,6 +52,7 @@ class CameraOut(BaseModel):
     triggers_enabled: bool
     audio_trigger: AudioTriggerConfig
     vision: VisionConfig
+    has_sub_stream: bool = False
 
     @classmethod
     def from_domain(cls, camera: Camera) -> CameraOut:
@@ -66,6 +67,7 @@ class CameraOut(BaseModel):
             triggers_enabled=camera.triggers_enabled,
             audio_trigger=camera.audio_trigger,
             vision=camera.vision,
+            has_sub_stream=bool(camera.sub_rtsp_url),
         )
 
 
@@ -191,6 +193,12 @@ class SetupTestOut(BaseModel):
     audio_sample_rate: int | None = None
     audio_warning: str | None = None
     recommended_audio_mode: str | None = None
+    video_codec: str | None = None
+    width: int | None = None
+    height: int | None = None
+    fps: float | None = None
+    keyframe_interval_seconds: float | None = None
+    keyframe_warning: str | None = None
 
 
 class TriggerUpdateIn(BaseModel):

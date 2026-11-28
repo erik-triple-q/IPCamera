@@ -2,12 +2,18 @@
 
 import asyncio
 import contextlib
+import itertools
 import json
 import re
+import statistics
 from dataclasses import dataclass
-from typing import Literal
+from typing import Any, Literal
 
 _RTSP_CRED_RE = re.compile(r"rtsp://[^@\s]+@")
+
+
+_PROBE_SECONDS = 7  # long enough to see two keyframes at a 3 s camera GOP
+_MAX_KEYFRAME_INTERVAL_SECONDS = 4.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -21,18 +27,27 @@ class ProbeResult:
     audio_sample_rate: int | None = None
     audio_warning: str | None = None
     recommended_audio_mode: Literal["copy", "resample"] = "resample"
+    video_codec: str | None = None
+    width: int | None = None
+    height: int | None = None
+    fps: float | None = None
+    keyframe_interval_seconds: float | None = None
+    keyframe_warning: str | None = None
 
 
-async def probe_rtsp_stream(rtsp_url: str, timeout_seconds: float = 5.0) -> ProbeResult:
-    """Run ffprobe against an RTSP URL and summarize detected streams."""
+async def probe_rtsp_stream(rtsp_url: str, timeout_seconds: float = 12.0) -> ProbeResult:
+    """Run ffprobe against an RTSP URL and summarize streams and keyframe cadence."""
     proc = await asyncio.create_subprocess_exec(
         "ffprobe",
         "-v",
         "error",
         "-rtsp_transport",
         "tcp",
+        "-read_intervals",
+        f"%+{_PROBE_SECONDS}",
         "-show_entries",
-        "stream=codec_type,codec_name,width,height,sample_rate",
+        "stream=index,codec_type,codec_name,width,height,sample_rate,avg_frame_rate"
+        ":packet=stream_index,pts_time,flags",
         "-of",
         "json",
         rtsp_url,
@@ -54,28 +69,27 @@ async def probe_rtsp_stream(rtsp_url: str, timeout_seconds: float = 5.0) -> Prob
         summary = _RTSP_CRED_RE.sub("rtsp://***@", raw_summary)
         return ProbeResult(ok=False, detail=summary)
 
-    data = json.loads(stdout.decode(errors="replace") or "{}")
-    streams = data.get("streams", [])
+    return summarize_probe(json.loads(stdout.decode(errors="replace") or "{}"))
+
+
+def summarize_probe(data: dict[str, Any]) -> ProbeResult:
+    """Summarize ffprobe JSON (streams + packets) into codec, cadence and advice."""
+    streams: list[dict[str, Any]] = data.get("streams", [])
     parts: list[str] = []
-    is_hevc = False
+    video: dict[str, Any] | None = None
     audio_codec: str | None = None
     audio_sample_rate: int | None = None
     audio_warning: str | None = None
     for stream in streams:
         kind = stream.get("codec_type", "stream")
         codec = str(stream.get("codec_name", "?"))
-        if kind == "video" and codec.lower() in {"hevc", "h265"}:
-            is_hevc = True
-        if kind == "video" and stream.get("width") and stream.get("height"):
-            parts.append(f"video: {codec} {stream['width']}x{stream['height']}")
+        if kind == "video" and video is None:
+            video = stream
+            if stream.get("width") and stream.get("height"):
+                parts.append(f"video: {codec} {stream['width']}x{stream['height']}")
         elif kind == "audio":
             audio_codec = codec
-            raw_rate = stream.get("sample_rate")
-            if raw_rate is not None:
-                try:
-                    audio_sample_rate = int(raw_rate)
-                except (TypeError, ValueError):
-                    audio_sample_rate = None
+            audio_sample_rate = _int_or_none(stream.get("sample_rate"))
             rate_label = f" {audio_sample_rate}Hz" if audio_sample_rate else ""
             parts.append(f"audio: {codec}{rate_label}")
             if codec.lower().startswith("pcm_") or (
@@ -88,6 +102,21 @@ async def probe_rtsp_stream(rtsp_url: str, timeout_seconds: float = 5.0) -> Prob
         else:
             parts.append(f"{kind}: {codec}")
 
+    video_codec = str(video["codec_name"]).lower() if video and video.get("codec_name") else None
+    keyframe_interval = (
+        _keyframe_interval(data.get("packets", []), int(video.get("index", 0)))
+        if video is not None
+        else None
+    )
+    keyframe_warning = (
+        f"Keyframe-interval is {keyframe_interval:.1f}s — zet het I-frame-interval in de "
+        "camera op ±2 s (bijv. 2× fps) voor een nauwkeurige pre-roll en snelle live-start."
+        if keyframe_interval is not None and keyframe_interval > _MAX_KEYFRAME_INTERVAL_SECONDS
+        else None
+    )
+    if keyframe_interval is not None:
+        parts.append(f"keyframe elke {keyframe_interval:.1f}s")
+
     recommended_audio_mode: Literal["copy", "resample"] = (
         "copy"
         if audio_codec is not None
@@ -99,9 +128,47 @@ async def probe_rtsp_stream(rtsp_url: str, timeout_seconds: float = 5.0) -> Prob
     return ProbeResult(
         ok=True,
         detail=detail,
-        is_hevc=is_hevc,
+        is_hevc=video_codec in {"hevc", "h265"},
         audio_codec=audio_codec,
         audio_sample_rate=audio_sample_rate,
         audio_warning=audio_warning,
         recommended_audio_mode=recommended_audio_mode,
+        video_codec=video_codec,
+        width=_int_or_none(video.get("width")) if video else None,
+        height=_int_or_none(video.get("height")) if video else None,
+        fps=_fps(video.get("avg_frame_rate")) if video else None,
+        keyframe_interval_seconds=keyframe_interval,
+        keyframe_warning=keyframe_warning,
     )
+
+
+def _keyframe_interval(packets: list[dict[str, Any]], video_index: int) -> float | None:
+    times = sorted(
+        float(p["pts_time"])
+        for p in packets
+        if _int_or_none(p.get("stream_index")) == video_index
+        and str(p.get("flags", "")).startswith("K")
+        and p.get("pts_time") not in (None, "N/A")
+    )
+    gaps = [b - a for a, b in itertools.pairwise(times) if b > a]
+    if not gaps:
+        return None
+    return round(statistics.median(gaps), 2)
+
+
+def _fps(raw: object) -> float | None:
+    if not isinstance(raw, str) or "/" not in raw:
+        return None
+    num, _, den = raw.partition("/")
+    try:
+        value = float(num) / float(den)
+    except ValueError, ZeroDivisionError:
+        return None
+    return round(value, 2) if value > 0 else None
+
+
+def _int_or_none(raw: object) -> int | None:
+    try:
+        return int(str(raw))
+    except TypeError, ValueError:
+        return None

@@ -16,7 +16,7 @@
   <link
     href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap"
     rel="stylesheet" />
-  <link rel="stylesheet" href="/static/styles.css?v=49" />
+  <link rel="stylesheet" href="/static/styles.css?v=50" />
 </head>
 
 <body>
@@ -113,7 +113,7 @@
         <dd>IP-camera's sturen audio-tijdstempels via RTSP vaak onregelmatig door. Async resampling vult mini-gaatjes aan en trekt timing glad zodat opnames niet schokkerig of tikkend klinken.</dd>
 
         <dt>H.264 vs. H.265 (HEVC)</dt>
-        <dd><strong>H.264</strong> wordt door alle browsers ondersteund. <strong>H.265 (HEVC)</strong> bespaart bandbreedte maar werkt niet in elke browser zonder omzetting; daarom schakelt <em>H.265 → H.264 browser-transcode</em> dit alleen in voor de live weergave wanneer nodig.</dd>
+        <dd><strong>H.264</strong> wordt door alle browsers ondersteund. <strong>H.265 (HEVC)</strong> bespaart bandbreedte en wordt altijd zonder omzetting opgenomen. Safari en Chrome/Edge met hardware-decodering tonen HEVC direct; andere browsers krijgen automatisch de sub-stream of, alleen zolang ze kijken, een H.264-omzetting. Opnames worden voor zulke browsers bij het afspelen omgezet.</dd>
 
         <dt>RTSP (Real Time Streaming Protocol)</dt>
         <dd>Het netwerkprotocol waarmee IP-camera's live beeld en geluid aanleveren (meestal op poort 554).</dd>
@@ -127,7 +127,9 @@
     </section>
   </main>
 
-  <script src="/static/info.js?v=2" defer></script>
+  <script src="/static/camera-identity.js?v=1" defer></script>
+
+  <script src="/static/info.js?v=3" defer></script>
 </body>
 
 </html>

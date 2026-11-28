@@ -75,6 +75,7 @@ class FakeRecorder:
             {
                 "segment_seconds": segment_seconds,
                 "on_chunk_ready": on_chunk_ready,
+                "stream_name": stream_name,
             }
         )
         return True
@@ -437,3 +438,25 @@ async def test_speech_requires_two_consecutive_windows_to_trigger() -> None:
     clock.advance(0.6)
     await service.process_pcm_chunk("rlc520a", loud_pcm, detector)
     assert recorder.started == ["rlc520a"]
+
+
+async def test_manual_recording_uses_native_stream_even_for_legacy_transcode_cameras() -> None:
+    recorder = FakeRecorder()
+    service = AudioMonitorService(
+        clock=FakeClock(datetime(2026, 11, 28, 20, 0, 0, tzinfo=UTC)),
+        audio_source=FakeAudioSource(),
+        recorder=recorder,
+        clip_repo=FakeClipRepo(),
+    )
+    cam = Camera(
+        id="cam1",
+        name="HEVC",
+        vendor="generic",
+        model="RTSP",
+        rtsp_url="rtsp://x",
+        transcode_h264=True,
+    )
+
+    await service.start_manual_recording(cam)
+
+    assert recorder.start_kwargs[0]["stream_name"] in (None, "cam1")

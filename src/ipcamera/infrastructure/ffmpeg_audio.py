@@ -5,6 +5,8 @@ import contextlib
 import logging
 from collections.abc import AsyncIterator
 
+from ipcamera.infrastructure.ffmpeg_process import StderrTail, rtsp_input_args
+
 logger = logging.getLogger(__name__)
 
 _CHUNK_BYTES = 3200  # 100 ms of 16 kHz mono 16-bit PCM
@@ -18,10 +20,7 @@ def build_pcm_ffmpeg_command(rtsp_url: str, *, speech_bandpass: bool = False) ->
         "-hide_banner",
         "-loglevel",
         "error",
-        "-rtsp_transport",
-        "tcp",
-        "-i",
-        rtsp_url,
+        *rtsp_input_args(rtsp_url),
         "-vn",
     ]
     if speech_bandpass:
@@ -53,18 +52,18 @@ class FfmpegAudioSource:
             stderr=asyncio.subprocess.PIPE,
         )
         assert proc.stdout is not None
+        stderr = StderrTail(proc, f"audio-{camera_id}")
         try:
             while True:
                 chunk = await proc.stdout.readexactly(_CHUNK_BYTES)
                 yield chunk
         except asyncio.IncompleteReadError:
-            stderr = b""
-            if proc.stderr is not None:
-                stderr = await proc.stderr.read()
-            if stderr:
-                logger.warning("ffmpeg audio exited for %s: %s", camera_id, stderr.decode().strip())
+            await proc.wait()
+            await stderr.close()
+            logger.warning("ffmpeg audio exited for %s: %s", camera_id, stderr.summary())
         finally:
             if proc.returncode is None:
                 proc.terminate()
                 with contextlib.suppress(ProcessLookupError):
                     await proc.wait()
+            await stderr.close()

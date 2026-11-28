@@ -101,6 +101,7 @@ class Camera(BaseModel):
     rtsp_url: str = Field(min_length=1)
     sub_rtsp_url: str | None = None
     enabled: bool = True
+    # Deprecated: ignored. go2rtc now picks native or transcoded video per viewer.
     transcode_h264: bool = False
     audio_mode: AudioMode = "auto"
     sort_order: int = 0

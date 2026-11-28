@@ -17,6 +17,7 @@ from fastapi.responses import FileResponse, RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import ValidationError
 
+from ipcamera.application.maintenance import MaintenanceService
 from ipcamera.application.monitor import AudioMonitorService
 from ipcamera.application.vision_monitor import VisionMonitorService
 from ipcamera.delivery.auth import (
@@ -47,11 +48,15 @@ from ipcamera.delivery.schemas import (
 )
 from ipcamera.domain.models import Camera, NotificationSettings
 from ipcamera.infrastructure.camera_config import YamlCameraRepository
+from ipcamera.infrastructure.clip_transcoder import ClipTranscoder
 from ipcamera.infrastructure.clock import SystemClock
 from ipcamera.infrastructure.ffmpeg_audio import FfmpegAudioSource
+from ipcamera.infrastructure.ffmpeg_process import probe_video_codec
 from ipcamera.infrastructure.ffmpeg_recorder import FfmpegClipRecorder
-from ipcamera.infrastructure.go2rtc import Go2RtcClient
+from ipcamera.infrastructure.go2rtc import Go2RtcClient, StreamQuality, browser_stream_name
+from ipcamera.infrastructure.hw_encoders import detect_hardware_encoding
 from ipcamera.infrastructure.notifier import NotificationDispatcher
+from ipcamera.infrastructure.recordings_janitor import RecordingsJanitor
 from ipcamera.infrastructure.rtsp_probe import ProbeResult, probe_rtsp_stream
 from ipcamera.infrastructure.settings import AppSettings
 from ipcamera.infrastructure.sqlite_repo import SqliteStorage
@@ -59,74 +64,46 @@ from ipcamera.infrastructure.yamnet import YamnetOnnxClassifier
 from ipcamera.infrastructure.yolo_vision import YoloOnnxDetector
 
 _STATIC_DIR = Path(__file__).parent / "static"
+_MAINTENANCE_INTERVAL_SECONDS = 3600.0
 logger = logging.getLogger(__name__)
 
 
-def _browser_stream_name(cam: Camera) -> str:
-    return f"{cam.id}_h264" if cam.transcode_h264 else cam.id
-
-
-async def _auto_detect_hevc_cameras(
+async def _probe_cameras(
     camera_repo: YamlCameraRepository,
-    go2rtc: Go2RtcClient,
     recorder: FfmpegClipRecorder,
     probe_cache: dict[str, ProbeResult],
     rtsp_port: int,
 ) -> None:
-    """Probe enabled cameras once after startup for HEVC video and optimal audio mode."""
+    """Probe enabled cameras once after startup: codec, keyframe cadence, audio mode."""
     await asyncio.sleep(2.0)
-    candidates = [c for c in camera_repo.list_all() if c.enabled]
-    if not candidates:
-        return
 
-    async def _check(cam: Camera) -> bool:
-        res = await probe_rtsp_stream(
-            f"rtsp://127.0.0.1:{rtsp_port}/{cam.id}",
-            timeout_seconds=5.0,
-        )
+    async def _check(cam: Camera) -> None:
+        res = await probe_rtsp_stream(f"rtsp://127.0.0.1:{rtsp_port}/{cam.id}")
         if not res.ok:
-            return False
+            logger.warning("Probe failed for %s: %s", cam.id, res.detail)
+            return
         probe_cache[cam.id] = res
+        recorder.set_video_codec(cam.id, res.video_codec)
         await recorder.apply_auto_audio_mode(cam.id, res.recommended_audio_mode)
-        logger.info(
-            "Probed %s: %s (auto audio=%s)",
-            cam.id,
-            res.detail,
-            res.recommended_audio_mode,
-        )
-        if res.is_hevc and not cam.transcode_h264:
-            logger.info("Auto-enabling H.264 browser transcode for HEVC camera %s", cam.id)
-            updated = cam.model_copy(update={"transcode_h264": True})
-            await asyncio.to_thread(camera_repo.upsert, updated)
-            return True
-        return False
+        logger.info("Probed %s: %s (auto audio=%s)", cam.id, res.detail, res.recommended_audio_mode)
+        if res.keyframe_warning:
+            logger.warning("Camera %s: %s", cam.id, res.keyframe_warning)
 
-    results = await asyncio.gather(*(_check(c) for c in candidates), return_exceptions=True)
-    if any(r is True for r in results):
-        await go2rtc.sync_streams(camera_repo.list_all())
+    await asyncio.gather(
+        *(_check(c) for c in camera_repo.list_all() if c.enabled), return_exceptions=True
+    )
 
 
-async def _retention_loop(
-    storage: SqliteStorage,
-    clock: SystemClock,
-    retention_days: int,
-    max_recordings_gb: float,
-) -> None:
+async def _maintenance_loop(maintenance: MaintenanceService) -> None:
+    """Run maintenance at startup and then hourly."""
     while True:
         try:
-            deleted = await asyncio.to_thread(
-                storage.prune_old_clips,
-                clock.now(),
-                retention_days,
-                max_recordings_gb,
-            )
-            if deleted:
-                logger.info("Retention pruned %d old clip(s)", deleted)
+            await maintenance.run()
         except asyncio.CancelledError:
             raise
         except Exception:
-            logger.exception("Retention cleanup failed")
-        await asyncio.sleep(3600.0)
+            logger.exception("Maintenance run failed")
+        await asyncio.sleep(_MAINTENANCE_INTERVAL_SECONDS)
 
 
 def create_app(
@@ -183,35 +160,41 @@ def create_app(
         on_status=broadcaster.publish_vision,
         notifier=notifier,
     )
+    clip_transcoder = ClipTranscoder()
+    janitor = RecordingsJanitor(cfg.recordings_dir, cfg.preroll_dir)
+    maintenance = MaintenanceService(
+        clock=clock,
+        clip_store=storage,
+        files=janitor,
+        janitor=janitor,
+        activity=recorder,
+        retention_days=cfg.retention_days,
+        max_recordings_gb=cfg.max_recordings_gb,
+    )
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         cameras = camera_repo.list_all()
-        retention_task: asyncio.Task[None] | None = None
-        hevc_task: asyncio.Task[None] | None = None
+        maintenance_task: asyncio.Task[None] | None = None
+        probe_task: asyncio.Task[None] | None = None
         if start_monitor:
+            go2rtc.set_hardware_encoding(await detect_hardware_encoding())
             await go2rtc.sync_streams(cameras)
             for cam in cameras:
                 monitor.start_camera(cam)
                 vision_monitor.start_camera(cam)
-            retention_task = asyncio.create_task(
-                _retention_loop(storage, clock, cfg.retention_days, cfg.max_recordings_gb),
-                name="clip-retention",
+            maintenance_task = asyncio.create_task(
+                _maintenance_loop(maintenance),
+                name="maintenance",
             )
-            hevc_task = asyncio.create_task(
-                _auto_detect_hevc_cameras(
-                    camera_repo,
-                    go2rtc,
-                    recorder,
-                    probe_cache,
-                    cfg.go2rtc_rtsp_port,
-                ),
-                name="hevc-autodetect",
+            probe_task = asyncio.create_task(
+                _probe_cameras(camera_repo, recorder, probe_cache, cfg.go2rtc_rtsp_port),
+                name="camera-probe",
             )
         try:
             yield
         finally:
-            for bg_task in (retention_task, hevc_task):
+            for bg_task in (maintenance_task, probe_task):
                 if bg_task is not None:
                     bg_task.cancel()
                     with contextlib.suppress(asyncio.CancelledError):
@@ -327,9 +310,19 @@ def create_app(
                 {
                     "id": cam.id,
                     "name": cam.name,
+                    "title": cam.title,
                     "vendor": cam.vendor,
                     "model": cam.model,
-                    "transcode_h264": cam.transcode_h264,
+                    "video_codec": probed.video_codec if probed else None,
+                    "resolution": f"{probed.width}x{probed.height}"
+                    if probed and probed.width and probed.height
+                    else None,
+                    "fps": probed.fps if probed else None,
+                    "keyframe_interval_seconds": (
+                        probed.keyframe_interval_seconds if probed else None
+                    ),
+                    "keyframe_warning": probed.keyframe_warning if probed else None,
+                    "has_sub_stream": bool(cam.sub_rtsp_url),
                     "audio_mode": cam.audio_mode,
                     "effective_audio_mode": recorder.effective_audio_mode(cam.id),
                     "probe_detail": probed.detail if probed else None,
@@ -593,6 +586,7 @@ def create_app(
         result = await probe_rtsp_stream(rtsp_url)
         if result.ok:
             probe_cache[camera_id] = result
+            recorder.set_video_codec(camera_id, result.video_codec)
             await recorder.apply_auto_audio_mode(camera_id, result.recommended_audio_mode)
         return SetupTestOut(
             ok=result.ok,
@@ -602,6 +596,12 @@ def create_app(
             audio_sample_rate=result.audio_sample_rate,
             audio_warning=result.audio_warning,
             recommended_audio_mode=result.recommended_audio_mode if result.ok else None,
+            video_codec=result.video_codec,
+            width=result.width,
+            height=result.height,
+            fps=result.fps,
+            keyframe_interval_seconds=result.keyframe_interval_seconds,
+            keyframe_warning=result.keyframe_warning,
         )
 
     @app.get("/api/cameras")
@@ -706,26 +706,28 @@ def create_app(
         return await asyncio.to_thread(_collect)
 
     @app.post("/api/webrtc/{camera_id}")
-    async def webrtc_signaling(camera_id: str, request: Request) -> Response:
+    async def webrtc_signaling(
+        camera_id: str, request: Request, quality: StreamQuality = "main"
+    ) -> Response:
         cam = camera_repo.get(camera_id)
         if cam is None or not cam.enabled:
             raise HTTPException(status_code=404, detail="Camera not found or disabled")
 
         sdp_offer = (await request.body()).decode("utf-8")
         try:
-            sdp_answer = await go2rtc.webrtc_offer(_browser_stream_name(cam), sdp_offer)
+            sdp_answer = await go2rtc.webrtc_offer(browser_stream_name(cam, quality), sdp_offer)
         except httpx.HTTPError as exc:
             raise HTTPException(status_code=502, detail=f"go2rtc error: {exc}") from exc
         return Response(content=sdp_answer, media_type="application/sdp")
 
     @app.get("/api/stream/{camera_id}")
-    async def mp4_stream(camera_id: str) -> StreamingResponse:
+    async def mp4_stream(camera_id: str, quality: StreamQuality = "main") -> StreamingResponse:
         cam = camera_repo.get(camera_id)
         if cam is None or not cam.enabled:
             raise HTTPException(status_code=404, detail="Camera not found or disabled")
 
         client = httpx.AsyncClient(timeout=None)
-        req = client.build_request("GET", go2rtc.mp4_stream_url(_browser_stream_name(cam)))
+        req = client.build_request("GET", go2rtc.mp4_stream_url(browser_stream_name(cam, quality)))
         try:
             upstream = await client.send(req, stream=True)
             upstream.raise_for_status()
@@ -751,7 +753,7 @@ def create_app(
         )
 
     @app.get("/api/hls/stream.m3u8")
-    async def hls_master(src: str) -> Response:
+    async def hls_master(src: str, quality: StreamQuality = "main") -> Response:
         cam = camera_repo.get(src)
         if cam is None or not cam.enabled:
             raise HTTPException(status_code=404, detail="Camera not found or disabled")
@@ -759,7 +761,7 @@ def create_app(
             try:
                 resp = await client.get(
                     "/api/stream.m3u8",
-                    params={"src": _browser_stream_name(cam)},
+                    params={"src": browser_stream_name(cam, quality)},
                 )
                 resp.raise_for_status()
             except httpx.HTTPError as exc:
@@ -796,10 +798,15 @@ def create_app(
         return [ClipOut.from_domain(c) for c in clips]
 
     @app.get("/api/clips/{clip_id}/video")
-    async def get_clip_video(clip_id: str) -> FileResponse:
+    async def get_clip_video(clip_id: str, compat: bool = False) -> Response:
         clip = await asyncio.to_thread(storage.get, clip_id)
         if clip is None or not clip.file_path.exists():
             raise HTTPException(status_code=404, detail="Clip not found")
+        # compat: the browser cannot decode HEVC; transcode on demand, never for H.264.
+        if compat and await probe_video_codec(clip.file_path) == "hevc":
+            return StreamingResponse(
+                clip_transcoder.stream_h264(clip.file_path), media_type="video/mp4"
+            )
         return FileResponse(clip.file_path, media_type="video/mp4")
 
     @app.delete("/api/clips/{clip_id}", status_code=204)
@@ -824,7 +831,9 @@ def create_app(
             broadcaster.disconnect(websocket)
 
     @app.websocket("/ws/stream/{camera_id}")
-    async def mse_stream_ws(websocket: WebSocket, camera_id: str) -> None:
+    async def mse_stream_ws(
+        websocket: WebSocket, camera_id: str, quality: StreamQuality = "main"
+    ) -> None:
         if cfg.auth_enabled:
             token = websocket.cookies.get(SESSION_COOKIE_NAME)
             if verify_session(token, cfg.auth_secret) is None:
@@ -837,7 +846,7 @@ def create_app(
 
         await websocket.accept()
         ws_base = cfg.go2rtc_url.replace("http://", "ws://").replace("https://", "wss://")
-        upstream_url = f"{ws_base.rstrip('/')}/api/ws?src={_browser_stream_name(cam)}"
+        upstream_url = f"{ws_base.rstrip('/')}/api/ws?src={browser_stream_name(cam, quality)}"
 
         try:
             async with websockets.connect(upstream_url, open_timeout=5.0) as upstream:

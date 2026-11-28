@@ -82,8 +82,6 @@ class AudioMonitorService:
         self._manual_chunk_seconds = manual_chunk_seconds
         self._cameras: dict[str, Camera] = {}
         self._detectors: dict[str, AudioTriggerDetector] = {}
-        self._record_streams: dict[str, str] = {}
-        self._preroll_enabled: dict[str, bool] = {}
         self._pcm_buffers: dict[str, bytearray] = {}
         self._last_classified_at: dict[str, datetime] = {}
         self._last_classification: dict[str, AudioClassification] = {}
@@ -105,10 +103,6 @@ class AudioMonitorService:
         )
         detector = AudioTriggerDetector(effective_trigger)
         self._detectors[camera.id] = detector
-        self._record_streams[camera.id] = (
-            f"{camera.id}_h264" if camera.transcode_h264 else camera.id
-        )
-        self._preroll_enabled[camera.id] = not camera.transcode_h264
         self._tasks[camera.id] = asyncio.create_task(
             self._run_camera_loop(camera.id, detector),
             name=f"audio-monitor-{camera.id}",
@@ -158,13 +152,11 @@ class AudioMonitorService:
         self._manual_started_at[camera.id] = now
         detector = self._detectors.get(camera.id)
         if detector is None or detector.state != TriggerState.RECORDING:
-            stream_name = f"{camera.id}_h264" if camera.transcode_h264 else camera.id
             chunk_secs = self._manual_chunk_seconds if self._manual_chunk_seconds > 0 else None
             await self._recorder.start(
                 camera.id,
                 now,
                 trigger_reason="manual",
-                stream_name=stream_name,
                 segment_seconds=chunk_secs,
                 on_chunk_ready=self._save_chunk,
                 holder=_RECORDER_HOLDER,
@@ -244,8 +236,8 @@ class AudioMonitorService:
     async def _run_camera_loop(self, camera_id: str, detector: AudioTriggerDetector) -> None:
         try:
             while True:
-                if self._preroll_enabled.get(camera_id, True):
-                    await self._recorder.start_buffer(camera_id, detector.config.pre_roll_seconds)
+                # Always the native stream: copy is free, HEVC included (no transcode).
+                await self._recorder.start_buffer(camera_id, detector.config.pre_roll_seconds)
                 try:
                     async for chunk in self._audio_source.stream_pcm(
                         camera_id,
@@ -334,7 +326,6 @@ class AudioMonitorService:
                     camera_id,
                     now,
                     trigger_reason=trigger_reason,
-                    stream_name=self._record_streams.get(camera_id),
                     holder=_RECORDER_HOLDER,
                 )
                 if recording_started:

@@ -5,14 +5,15 @@ CONFIG_FILE="${IPCAM_GO2RTC_CONFIG_FILE:-/app/data/go2rtc.yaml}"
 mkdir -p "$(dirname "$CONFIG_FILE")"
 touch "$CONFIG_FILE"
 
-# Start go2rtc in the background; FastAPI syncs streams via HTTP API on startup
-go2rtc -config "$CONFIG_FILE" &
-GO2RTC_PID=$!
-
-cleanup() {
-  kill "$GO2RTC_PID" 2>/dev/null || true
-}
-trap cleanup EXIT INT TERM
+# Keep go2rtc running: without it there is no live view, audio monitoring or recording.
+# FastAPI writes the streams to the config and asks go2rtc to restart via its HTTP API.
+(
+  while true; do
+    go2rtc -config "$CONFIG_FILE" || true
+    echo "go2rtc exited; restarting in 2s" >&2
+    sleep 2
+  done
+) &
 
 exec uvicorn ipcamera.delivery.app:create_app --factory \
   --host "${IPCAM_HOST:-0.0.0.0}" \

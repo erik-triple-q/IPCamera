@@ -352,10 +352,43 @@ if (multiPipBtn) {
   });
 }
 
+// Grid tiles use the light sub stream; an expanded or fullscreen camera switches to main.
+const streamTargets = new Map();
+
+function qualityFor(cameraId) {
+  return streamTargets.get(cameraId)?.quality || "main";
+}
+
+function setStreamQuality(cameraId, wantMain) {
+  const target = streamTargets.get(cameraId);
+  if (!target || !target.hasSub) return;
+  const quality = wantMain ? "main" : "sub";
+  if (target.quality === quality) return;
+  target.quality = quality;
+  startMseStream(cameraId, target.videoEl, target.statusEl);
+}
+
+function isShownLarge(cameraId) {
+  const card = document.querySelector(`.camera-card[data-camera-id="${CSS.escape(cameraId)}"]`);
+  const fsEl = document.fullscreenElement;
+  return Boolean(
+    card && (card.classList.contains("expanded") || (fsEl && card.contains(fsEl))),
+  );
+}
+
+function syncStreamQualities() {
+  for (const cameraId of streamTargets.keys()) {
+    setStreamQuality(cameraId, isShownLarge(cameraId));
+  }
+}
+
 function collapseExpandedCard() {
   document.querySelectorAll(".camera-card.expanded").forEach((el) => el.classList.remove("expanded"));
   expandBackdrop.classList.add("hidden");
+  syncStreamQualities();
 }
+
+document.addEventListener("fullscreenchange", syncStreamQualities);
 
 expandBackdrop.addEventListener("click", collapseExpandedCard);
 document.addEventListener("keydown", (e) => {
@@ -412,12 +445,18 @@ function muteVideoElement(videoEl) {
   videoEl.muted = true;
 }
 
+// iOS Safari 17.1+ only offers ManagedMediaSource; desktop browsers keep classic MSE.
+function mediaSourceImpl() {
+  return window.MediaSource || window.ManagedMediaSource || null;
+}
+
 function supportedMseCodecs() {
-  if (typeof MediaSource === "undefined") return [];
+  const MS = mediaSourceImpl();
+  if (!MS) return [];
   return MSE_CODECS.filter(
     (c) =>
-      MediaSource.isTypeSupported(`video/mp4; codecs="${c}"`) ||
-      MediaSource.isTypeSupported(`audio/mp4; codecs="${c}"`),
+      MS.isTypeSupported(`video/mp4; codecs="${c}"`) ||
+      MS.isTypeSupported(`audio/mp4; codecs="${c}"`),
   );
 }
 
@@ -484,7 +523,7 @@ function startHlsStream(cameraId, videoEl, statusEl, attempt = 0) {
   videoEl.addEventListener("loadeddata", onPlaying);
   videoEl.addEventListener("error", onError);
   videoEl.srcObject = null;
-  videoEl.src = `/api/hls/stream.m3u8?src=${encodeURIComponent(cameraId)}&_t=${Date.now()}`;
+  videoEl.src = `/api/hls/stream.m3u8?src=${encodeURIComponent(cameraId)}&quality=${qualityFor(cameraId)}&_t=${Date.now()}`;
   videoEl.play().catch(() => {});
 
   startupTimer = setTimeout(() => {
@@ -507,10 +546,19 @@ function startMseStream(cameraId, videoEl, statusEl, attempt = 0) {
   statusEl.textContent = attempt > 0 ? `Herverbinden (poging ${attempt + 1})…` : "Verbinden (MSE)…";
   muteVideoElement(videoEl);
 
-  const ms = new MediaSource();
-  const objectUrl = URL.createObjectURL(ms);
-  videoEl.srcObject = null;
-  videoEl.src = objectUrl;
+  const MS = mediaSourceImpl();
+  const ms = new MS();
+  let objectUrl = null;
+  if (MS === window.ManagedMediaSource) {
+    // ManagedMediaSource must be attached via srcObject and without AirPlay fallback.
+    videoEl.disableRemotePlayback = true;
+    videoEl.removeAttribute("src");
+    videoEl.srcObject = ms;
+  } else {
+    objectUrl = URL.createObjectURL(ms);
+    videoEl.srcObject = null;
+    videoEl.src = objectUrl;
+  }
 
   let ws = null;
   let sb = null;
@@ -548,7 +596,7 @@ function startMseStream(cameraId, videoEl, statusEl, attempt = 0) {
       ws.onerror = null;
       ws.close();
     }
-    URL.revokeObjectURL(objectUrl);
+    if (objectUrl) URL.revokeObjectURL(objectUrl);
   };
 
   const scheduleRetry = (reason) => {
@@ -576,7 +624,9 @@ function startMseStream(cameraId, videoEl, statusEl, attempt = 0) {
   activeStreams.set(cameraId, {
     stop,
     checkHealth: () => {
-      if (closed) return;
+      // A stream that is still starting is not broken: its MediaSource/WebSocket are simply not
+      // open yet. Failed startups are handled by startupTimer; restarting here only adds delay.
+      if (closed || !hasPlayed) return;
       if (
         videoEl.error ||
         ms.readyState !== "open" ||
@@ -627,7 +677,9 @@ function startMseStream(cameraId, videoEl, statusEl, attempt = 0) {
   ms.addEventListener("sourceopen", () => {
     if (closed) return;
     const proto = location.protocol === "https:" ? "wss" : "ws";
-    ws = new WebSocket(`${proto}://${location.host}/ws/stream/${encodeURIComponent(cameraId)}`);
+    ws = new WebSocket(
+      `${proto}://${location.host}/ws/stream/${encodeURIComponent(cameraId)}?quality=${qualityFor(cameraId)}`,
+    );
     ws.binaryType = "arraybuffer";
 
     ws.onopen = () => {
@@ -689,8 +741,11 @@ function startMseStream(cameraId, videoEl, statusEl, attempt = 0) {
       }
 
       lastFrameTime = Date.now();
-      if (queue.length > 30) {
-        queue = queue.slice(-10);
+      // Dropping fMP4 fragments corrupts decoding until the next keyframe (freeze/artefacts);
+      // a long backlog means we cannot keep up, so start over from a fresh keyframe instead.
+      if (queue.length > 60) {
+        scheduleRetry("Achterstand, herverbinden");
+        return;
       }
       queue.push(new Uint8Array(event.data));
       flushQueue();
@@ -848,6 +903,7 @@ function renderCameraCard(cam) {
     <div class="camera-header">
       <div class="camera-header-left">
         <h2 class="camera-title">${displayTitle}</h2>
+        ${cameraDeviceTagHtml(cam)}
       </div>
       <div class="camera-header-right">
         <label class="trigger-switch">
@@ -1148,9 +1204,19 @@ function renderCameraCard(cam) {
         history.pushState({ expanded: true }, "", "#expanded");
       }
     }
+    syncStreamQualities();
   });
 
+  videoEl.addEventListener("webkitbeginfullscreen", () => setStreamQuality(cam.id, true));
+  videoEl.addEventListener("webkitendfullscreen", () => setStreamQuality(cam.id, isShownLarge(cam.id)));
+
   const statusEl = card.querySelector(`#vstatus-${cam.id}`);
+  streamTargets.set(cam.id, {
+    videoEl,
+    statusEl,
+    hasSub: Boolean(cam.has_sub_stream),
+    quality: cam.has_sub_stream ? "sub" : "main",
+  });
   startMseStream(cam.id, videoEl, statusEl);
 }
 
@@ -1158,6 +1224,13 @@ async function loadCameras() {
   const res = await fetch("/api/cameras");
   const cameras = await res.json();
   orderedCameraIds = cameras.map((c) => c.id);
+  for (const [cameraId, stream] of activeStreams) {
+    if (!orderedCameraIds.includes(cameraId)) {
+      stream.stop();
+      activeStreams.delete(cameraId);
+      streamTargets.delete(cameraId);
+    }
+  }
   cameraGrid.innerHTML = "";
   cameraGrid.classList.toggle("single-camera", cameras.length === 1);
   cameras.forEach(renderCameraCard);
@@ -1174,6 +1247,7 @@ async function loadCameras() {
       collapseExpandedCard();
       targetCard.classList.add("expanded");
       expandBackdrop.classList.remove("hidden");
+      syncStreamQualities();
     }
   }
 }

@@ -425,6 +425,16 @@ def test_info_page_and_api_return_camera_audio_profiles(tmp_path: Path) -> None:
         assert body["cameras"][0]["effective_audio_mode"] == "resample"
 
 
+def test_info_api_when_camera_has_title_returns_title_and_device_name(tmp_path: Path) -> None:
+    with _make_client(tmp_path) as client:
+        client.patch("/api/setup/cameras/rlc520a/quick", json={"title": "Voordeur"})
+
+        camera = client.get("/api/info").json()["cameras"][0]
+
+        assert camera["title"] == "Voordeur"
+        assert camera["name"]
+
+
 def test_patch_trigger_persists_speech_bandpass(tmp_path: Path) -> None:
     with _make_client(tmp_path) as client:
         res = client.patch(
@@ -497,3 +507,114 @@ def test_patch_trigger_auto_sensitivity_and_quick_camera_update(tmp_path: Path) 
         body = quick_res.json()
         assert body["title"] == "Woonkamer, bureau"
         assert body["notifications_enabled"] is False
+
+
+def _clip_with_video(tmp_path: Path, clip_id: str, codec: str) -> None:
+    import subprocess
+
+    clip_file = tmp_path / "recordings" / "rlc520a" / f"{clip_id}.mp4"
+    clip_file.parent.mkdir(parents=True, exist_ok=True)
+    encoder = ["-c:v", "libx265", "-x265-params", "log-level=error", "-tag:v", "hvc1"]
+    if codec == "h264":
+        encoder = ["-c:v", "libx264"]
+    subprocess.run(
+        ["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=160x120:rate=10",
+         "-t", "2", *encoder, str(clip_file)],
+        check=True,
+    )  # fmt: skip
+    SqliteStorage(tmp_path / "data" / "ipcamera.db").save(
+        RecordingClip(
+            id=clip_id,
+            camera_id="rlc520a",
+            started_at=datetime(2026, 11, 28, 10, 0, 0, tzinfo=UTC),
+            duration_seconds=2.0,
+            peak_dbfs=-20.0,
+            file_path=clip_file,
+        )
+    )
+
+
+def _codec_of(data: bytes, tmp_path: Path) -> str:
+    import subprocess
+
+    out = tmp_path / "out.mp4"
+    out.write_bytes(data)
+    return subprocess.run(
+        ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
+         "stream=codec_name", "-of", "csv=p=0", str(out)],
+        check=True, capture_output=True, text=True,
+    ).stdout.strip()  # fmt: skip
+
+
+def test_clip_video_compat_transcodes_hevc_to_h264(tmp_path: Path) -> None:
+    _clip_with_video(tmp_path, "hevc1", "hevc")
+
+    with _make_client(tmp_path) as client:
+        native = client.get("/api/clips/hevc1/video")
+        compat = client.get("/api/clips/hevc1/video?compat=1")
+
+    assert native.status_code == 200
+    assert _codec_of(native.content, tmp_path) == "hevc"
+    assert compat.status_code == 200
+    assert _codec_of(compat.content, tmp_path) == "h264"
+
+
+def test_clip_video_compat_serves_h264_clip_unchanged(tmp_path: Path) -> None:
+    _clip_with_video(tmp_path, "avc1", "h264")
+
+    with _make_client(tmp_path) as client:
+        native = client.get("/api/clips/avc1/video")
+        compat = client.get("/api/clips/avc1/video?compat=1")
+
+    assert compat.status_code == 200
+    assert compat.content == native.content
+    assert compat.headers.get("accept-ranges") == "bytes"
+
+
+def test_live_stream_quality_selects_sub_stream_only_when_camera_has_one(
+    tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    requested: list[str] = []
+
+    async def fake_offer(self: object, camera_id: str, sdp_offer: str) -> str:
+        requested.append(camera_id)
+        return "v=0"
+
+    monkeypatch.setattr(app_module.Go2RtcClient, "webrtc_offer", fake_offer)
+
+    with _make_client(tmp_path) as client:
+        cams = client.get("/api/cameras").json()
+        client.post("/api/webrtc/rlc520a?quality=sub", content="v=0")
+        client.post("/api/webrtc/rlc520a", content="v=0")
+
+    assert cams[0]["has_sub_stream"] is False
+    assert requested == ["rlc520a", "rlc520a"]
+
+
+def test_setup_test_connection_reports_video_profile_and_keyframe_advice(
+    tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    async def fake_probe(rtsp_url: str, timeout_seconds: float = 12.0) -> ProbeResult:
+        return ProbeResult(
+            ok=True,
+            detail="Verbonden",
+            is_hevc=True,
+            video_codec="hevc",
+            width=2560,
+            height=1440,
+            fps=15.0,
+            keyframe_interval_seconds=6.0,
+            keyframe_warning="Keyframe-interval is 6.0s",
+        )
+
+    monkeypatch.setattr(app_module, "probe_rtsp_stream", fake_probe)
+
+    with _make_client(tmp_path) as client:
+        body = client.post(
+            "/api/setup/cameras/rlc520a/test",
+            json={"host": "h", "port": 554, "path": "/p", "username": "u", "password": None},
+        ).json()
+
+    assert body["video_codec"] == "hevc"
+    assert body["keyframe_interval_seconds"] == 6.0
+    assert body["keyframe_warning"] == "Keyframe-interval is 6.0s"

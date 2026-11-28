@@ -9,6 +9,7 @@ from ipcamera.infrastructure.clock import SystemClock
 from ipcamera.infrastructure.ffmpeg_recorder import FfmpegClipRecorder, _PreRollBuffer
 from ipcamera.infrastructure.segment_clips import (
     BufferedRecording,
+    concat_parts,
     harvest_segments,
     preroll_start_index,
     prune_segments,
@@ -251,3 +252,111 @@ async def test_clips_are_stored_in_folder_named_after_camera_id(tmp_path: Path) 
 
     assert clip is not None
     assert clip.file_path.parent == tmp_path / "recordings" / "cam1"
+
+
+async def test_recorder_reports_running_clip_and_buffered_cameras(tmp_path: Path) -> None:
+    rec = await _buffered_recorder(tmp_path, seconds=6)
+    await rec.start("cam1", datetime.now(UTC), holder="audio")
+
+    active = rec.active_clip_ids()
+    clip = await rec.stop("cam1", -90.0, holder="audio")
+
+    assert clip is not None
+    assert active == {clip.id}
+    assert rec.active_clip_ids() == set()
+    assert rec.buffered_camera_ids() == {"cam1"}
+
+
+async def _long_running_process() -> asyncio.subprocess.Process:
+    return await asyncio.create_subprocess_exec(
+        "sleep", "30", stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.DEVNULL
+    )
+
+
+async def test_dead_buffer_is_restarted_with_continued_segment_numbering(tmp_path: Path) -> None:
+    rec = FfmpegClipRecorder(
+        recordings_dir=tmp_path / "recordings",
+        clock=SystemClock(),
+        preroll_dir=tmp_path / "preroll",
+    )
+    buffer_dir = tmp_path / "preroll" / "cam1"
+    _touch_segments(buffer_dir, range(0, 5))
+    buf = _PreRollBuffer(
+        camera_id="cam1",
+        pre_roll_seconds=5.0,
+        buffer_dir=buffer_dir,
+        process=await _exited_process(),
+    )
+    spawned: list[int] = []
+
+    async def fake_spawn(
+        camera_id: str, target_dir: Path, start_number: int
+    ) -> asyncio.subprocess.Process:
+        spawned.append(start_number)
+        return await _long_running_process()
+
+    rec._spawn_buffer_process = fake_spawn  # type: ignore[method-assign]
+
+    await rec._ensure_buffer_alive(buf)
+    await rec._ensure_buffer_alive(buf)
+
+    assert spawned == [5]
+    assert buf.process.returncode is None
+    buf.process.kill()
+    await buf.process.wait()
+
+
+async def test_dead_buffer_restart_backs_off_after_repeated_failures(tmp_path: Path) -> None:
+    rec = FfmpegClipRecorder(
+        recordings_dir=tmp_path / "recordings",
+        clock=SystemClock(),
+        preroll_dir=tmp_path / "preroll",
+    )
+    buf = _PreRollBuffer(
+        camera_id="cam1",
+        pre_roll_seconds=5.0,
+        buffer_dir=tmp_path / "preroll" / "cam1",
+        process=await _exited_process(),
+    )
+    spawned: list[int] = []
+
+    async def failing_spawn(
+        camera_id: str, target_dir: Path, start_number: int
+    ) -> asyncio.subprocess.Process:
+        spawned.append(start_number)
+        return await _exited_process()
+
+    rec._spawn_buffer_process = failing_spawn  # type: ignore[method-assign]
+
+    await rec._ensure_buffer_alive(buf)
+    await rec._ensure_buffer_alive(buf)
+
+    assert len(spawned) == 1  # the immediate second attempt waits for the backoff
+
+
+async def _codec_tag(path: Path) -> str:
+    out = await _run(
+        "ffprobe", "-v", "error", "-select_streams", "v:0",
+        "-show_entries", "stream=codec_tag_string", "-of", "csv=p=0", str(path),
+    )  # fmt: skip
+    return out.decode().strip()
+
+
+async def test_concat_tags_hevc_as_hvc1_so_safari_can_play_it(tmp_path: Path) -> None:
+    parts_dir = tmp_path / "parts"
+    await asyncio.to_thread(parts_dir.mkdir)
+    await _run(
+        "ffmpeg", "-hide_banner", "-loglevel", "error",
+        "-f", "lavfi", "-i", "testsrc2=size=160x120:rate=10", "-t", "4",
+        "-c:v", "libx265", "-x265-params", "log-level=error", "-g", "10",
+        "-f", "segment", "-segment_time", "2", "-reset_timestamps", "1",
+        "-segment_format", "mp4", str(parts_dir / "part_%06d.mp4"),
+    )  # fmt: skip
+    parts = sorted(await asyncio.to_thread(lambda: list(parts_dir.glob("part_*.mp4"))))
+    final = tmp_path / "clip.mp4"
+
+    ok = await concat_parts(parts, final)
+
+    assert ok
+    assert await _codec_tag(parts[0]) == "hev1"
+    assert await _codec_tag(final) == "hvc1"

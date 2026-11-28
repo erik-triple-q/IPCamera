@@ -285,3 +285,17 @@ async def test_concat_preroll_unifies_timescale_and_duration(tmp_path: Path) -> 
     assert final_clip.exists()
     duration = await rec._probe_duration(final_clip)
     assert 1.8 <= duration <= 2.5
+
+
+def test_video_copy_args_tag_hevc_as_hvc1_once_codec_is_known(tmp_path: Path) -> None:
+    rec = FfmpegClipRecorder(
+        recordings_dir=tmp_path / "recordings",
+        clock=SystemClock(),
+        preroll_dir=tmp_path / "preroll",
+    )
+
+    assert rec._video_copy_args("cam1") == ["-c:v", "copy"]
+    rec.set_video_codec("cam1", "hevc")
+    assert rec._video_copy_args("cam1") == ["-c:v", "copy", "-tag:v", "hvc1"]
+    rec.set_video_codec("cam1", "h264")
+    assert rec._video_copy_args("cam1") == ["-c:v", "copy"]
