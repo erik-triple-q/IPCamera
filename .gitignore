@@ -1,15 +1,38 @@
+# Python / tooling
 .venv/
-bin/
 __pycache__/
 *.py[cod]
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/
+.coverage
+htmlcov/
+dist/
+build/
+*.egg-info/
+
+# Downloaded binaries and AI models (fetched by scripts/ and make targets)
+bin/
+models/
+
+# Local configuration: contains camera IPs, credentials and tokens.
+# Only the *.example files are tracked.
 .env
+.env.*
+!.env.example
 cameras.yaml
 go2rtc.yaml
+
+# Runtime state and footage
 recordings/
 data/
-models/
 *.db
+*.db-journal
+*.log
+
+# Editor / OS
+.vscode/
+.idea/
+*.swp
 .DS_Store
+Thumbs.db

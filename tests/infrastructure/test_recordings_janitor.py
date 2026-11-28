@@ -78,7 +78,7 @@ def test_remove_stale_preroll_dirs_keeps_running_and_just_created_buffers(
 
 def test_remove_empty_dirs_removes_only_old_empty_camera_dirs(tmp_path: Path) -> None:
     root = tmp_path / "recordings"
-    old_empty = root / "Foscam_X5"
+    old_empty = root / "Garden_Cam"
     fresh_empty = root / "cam2"
     with_clip = root / "cam1"
     old_empty.mkdir(parents=True)

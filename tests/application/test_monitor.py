@@ -93,7 +93,7 @@ class FakeRecorder:
             started_at=datetime(2026, 11, 16, 18, 0, 0, tzinfo=UTC),
             duration_seconds=30.0,
             peak_dbfs=peak_dbfs,
-            file_path=Path("recordings/rlc520a/clip-1.mp4"),
+            file_path=Path("recordings/cam_front/clip-1.mp4"),
         )
 
 
@@ -137,10 +137,10 @@ async def test_monitor_starts_and_stops_recording_and_persists_clip() -> None:
         on_status=events.append,
     )
     cam = Camera(
-        id="rlc520a",
-        name="Reolink RLC-520A",
-        vendor="reolink",
-        model="RLC-520A",
+        id="cam_front",
+        name="Front Door Camera",
+        vendor="generic",
+        model="Bullet-4MP",
         rtsp_url="rtsp://example/main",
         audio_trigger=AudioTriggerConfig(
             threshold_dbfs=-35.0,
@@ -154,13 +154,13 @@ async def test_monitor_starts_and_stops_recording_and_persists_clip() -> None:
     loud_pcm = struct.pack("<4h", 10000, -10000, 10000, -10000)
     quiet_pcm = struct.pack("<4h", 0, 0, 0, 0)
 
-    await service.process_pcm_chunk("rlc520a", loud_pcm, detector)
-    assert recorder.started == ["rlc520a"]
+    await service.process_pcm_chunk("cam_front", loud_pcm, detector)
+    assert recorder.started == ["cam_front"]
     assert events[-1].state == TriggerState.RECORDING
 
     clock.advance(30.0)
-    await service.process_pcm_chunk("rlc520a", quiet_pcm, detector)
-    assert recorder.stopped == ["rlc520a"]
+    await service.process_pcm_chunk("cam_front", quiet_pcm, detector)
+    assert recorder.stopped == ["cam_front"]
     assert len(clip_repo.saved) == 1
     assert clip_repo.saved[0].id == "clip-1"
     assert recorder.holders == ["audio", "audio"]
@@ -206,7 +206,7 @@ async def test_ai_class_filter_blocks_non_matching_and_allows_matching() -> None
     loud_pcm = struct.pack("<4h", 10000, -10000, 10000, -10000)
 
     # Speech is ignored when only CAT is enabled, but label is still reported live
-    await service.process_pcm_chunk("rlc520a", loud_pcm, detector)
+    await service.process_pcm_chunk("cam_front", loud_pcm, detector)
     assert recorder.started == []
     assert events[-1].ai_label == "Speech"
 
@@ -215,8 +215,8 @@ async def test_ai_class_filter_blocks_non_matching_and_allows_matching() -> None
     classifier.result = AudioClassification(
         label="Meow", confidence=0.78, category=AudioClassGroup.CAT
     )
-    await service.process_pcm_chunk("rlc520a", loud_pcm, detector)
-    assert recorder.started == ["rlc520a"]
+    await service.process_pcm_chunk("cam_front", loud_pcm, detector)
+    assert recorder.started == ["cam_front"]
     assert events[-1].ai_label == "Meow"
 
 
@@ -251,19 +251,19 @@ async def test_ai_or_volume_fallback_triggers_on_loud_unrecognized_sound() -> No
     loud_pcm = struct.pack("<4h", 10000, -10000, 10000, -10000)  # ~ -10.3 dBFS
 
     # Moderate unrecognized sound (-40.8 dBFS) does not trigger
-    await service.process_pcm_chunk("rlc520a", moderate_pcm, detector)
+    await service.process_pcm_chunk("cam_front", moderate_pcm, detector)
     assert recorder.started == []
 
     # Loud unrecognized sound (-10.3 dBFS >= -20.0 dBFS) triggers via volume fallback
     clock.advance(1.0)
-    await service.process_pcm_chunk("rlc520a", loud_pcm, detector)
-    assert recorder.started == ["rlc520a"]
+    await service.process_pcm_chunk("cam_front", loud_pcm, detector)
+    assert recorder.started == ["cam_front"]
 
 
 async def test_audio_notifies_only_when_recording_actually_starts() -> None:
     clock = FakeClock(datetime(2026, 11, 16, 18, 0, 0, tzinfo=UTC))
     recorder = FakeRecorder()
-    recorder.active.add("rlc520a")
+    recorder.active.add("cam_front")
     notifier = FakeNotifier()
 
     service = AudioMonitorService(
@@ -284,7 +284,7 @@ async def test_audio_notifies_only_when_recording_actually_starts() -> None:
     loud_pcm = struct.pack("<4h", 10000, -10000, 10000, -10000)
 
     # Recording already active elsewhere: no new recording, no notification
-    await service.process_pcm_chunk("rlc520a", loud_pcm, detector)
+    await service.process_pcm_chunk("cam_front", loud_pcm, detector)
     await asyncio.sleep(0)
     assert recorder.started == []
     assert notifier.events == []
@@ -292,11 +292,11 @@ async def test_audio_notifies_only_when_recording_actually_starts() -> None:
     # After recording stops and detector resets, a real start triggers notification
     recorder.active.clear()
     clock.advance(31.0)
-    await service.process_pcm_chunk("rlc520a", struct.pack("<4h", 0, 0, 0, 0), detector)
+    await service.process_pcm_chunk("cam_front", struct.pack("<4h", 0, 0, 0, 0), detector)
     clock.advance(1.0)
-    await service.process_pcm_chunk("rlc520a", loud_pcm, detector)
+    await service.process_pcm_chunk("cam_front", loud_pcm, detector)
     await asyncio.sleep(0)
-    assert recorder.started == ["rlc520a"]
+    assert recorder.started == ["cam_front"]
     assert len(notifier.events) == 1
 
 
@@ -323,10 +323,10 @@ async def test_disabled_master_triggers_skips_ai_classifier_and_emits_disabled()
         classifier=CountingClassifier(),
     )
     cam = Camera(
-        id="rlc520a",
+        id="cam_front",
         name="Voordeur",
-        vendor="reolink",
-        model="RLC-520A",
+        vendor="generic",
+        model="Bullet-4MP",
         rtsp_url="rtsp://example/main",
         triggers_enabled=False,
         audio_trigger=AudioTriggerConfig(
@@ -340,7 +340,7 @@ async def test_disabled_master_triggers_skips_ai_classifier_and_emits_disabled()
     detector = AudioTriggerDetector(cam.audio_trigger.model_copy(update={"enabled": False}))
     loud_pcm = struct.pack("<4h", 10000, -10000, 10000, -10000)
 
-    await service.process_pcm_chunk("rlc520a", loud_pcm, detector)
+    await service.process_pcm_chunk("cam_front", loud_pcm, detector)
     assert classifier_calls == 0
     assert recorder.started == []
     assert events[-1].trigger_enabled is False
@@ -431,13 +431,13 @@ async def test_speech_requires_two_consecutive_windows_to_trigger() -> None:
     loud_pcm = struct.pack("<4h", 8000, -8000, 8000, -8000)
 
     # Single 0.5s Speech spike does not start recording
-    await service.process_pcm_chunk("rlc520a", loud_pcm, detector)
+    await service.process_pcm_chunk("cam_front", loud_pcm, detector)
     assert recorder.started == []
 
     # Second consecutive Speech window confirms and starts recording
     clock.advance(0.6)
-    await service.process_pcm_chunk("rlc520a", loud_pcm, detector)
-    assert recorder.started == ["rlc520a"]
+    await service.process_pcm_chunk("cam_front", loud_pcm, detector)
+    assert recorder.started == ["cam_front"]
 
 
 async def test_manual_recording_uses_native_stream_even_for_legacy_transcode_cameras() -> None:

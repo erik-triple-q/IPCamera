@@ -1,7 +1,7 @@
 [project]
 name = "ipcamera"
 version = "0.1.0"
-description = "Web viewer and audio-triggered recorder for IP cameras (Reolink, Foscam, ONVIF/RTSP)"
+description = "Self-hosted live viewer and AI-triggered recorder for RTSP/ONVIF IP cameras"
 readme = "README.md"
 requires-python = ">=3.14"
 dependencies = [

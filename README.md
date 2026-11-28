@@ -1,111 +1,109 @@
 # IPCamera
 
-Self-hosted web viewer and smart recorder for **any RTSP/ONVIF IP camera**, built for local macOS/Linux development and **Docker / Raspberry Pi 5 (ARM64)** deployment.
+**Self-hosted live viewer and smart recorder for RTSP/ONVIF IP cameras.**
+Watch all your cameras in the browser with sub-second latency, and record only what matters: clips start on sound, on recognised audio (speech, a dog, a doorbell) or on a detected person or pet. All AI runs locally. No cloud, no account, no subscription.
+
+[![CI](../../actions/workflows/ci.yml/badge.svg)](../../actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+![Python 3.14+](https://img.shields.io/badge/python-3.14%2B-blue)
+
+Runs on a Mac or Linux box for development and as a single Docker container on a small ARM64 or x86 server (a Raspberry Pi 5 works well).
 
 ## Features
-- **Low-latency Live View**: MSE-over-WebSocket (ManagedMediaSource on iOS 17.1+, HLS fallback) via `go2rtc`. Grid tiles use the sub stream, an expanded/fullscreen camera the main stream. go2rtc picks a source per viewer: native H.264/H.265 where the browser supports it, otherwise the sub stream or an on-demand H.264 transcode (hardware encoder when one is detected).
-- **Audio & AI Sound Triggers**: Configurable dBFS volume threshold and/or local **YAMNet ONNX** audio classification (`speech`, `cat`, `dog`, `doorbell`, `alarm`, `impact`).
-- **Local Vision Object Detection**: Motion-gated **YOLO11n ONNX** detection (`person`, `cat`, `dog`) using lightweight substream snapshots.
-- **Pre-Roll & Smart MP4 Recording**: Triggered clips are assembled from keyframe-aligned segments of the rolling pre-roll buffer (no freeze at the pre-roll join), zero-transcode video (`-c:v copy`) with automatic per-camera audio optimization (`auto` copies clean AAC ≥ 16 kHz and resamples 8 kHz G.711/PCM streams to 48 kHz AAC 128 kbps with `aresample=async=1`), plus manual `Rec`/`Stop` and an hourly maintenance worker (also at startup) that applies retention, removes clip records whose file is gone, and cleans leftover temp files, stale pre-roll buffers and empty folders. Audio, vision and manual triggers share one recording per camera; a manual `Stop` always yields its own clip. New clips are stored under `recordings/<camera_id>/` (older clips keep their original folder).
-- **Master Trigger Toggle**: Pause/resume all automatic triggers per camera from the Live header while keeping live video and manual recording available.
-- **Notifications**: Alerts with optional snapshot via **Telegram**, **ntfy**, **SMTP Email**, and **Webhooks** (sent only when a new recording actually starts).
-- **Web Management UI**:
-  - **Live**: clean camera grid with per-camera trigger toggle, collapsible trigger/audio tools, and quick clip links.
-  - **Recordings**: collapsible per-camera clip list with full-viewport player, download, and optimistic delete.
-  - **Settings**: 2-column master-detail configuration for cameras (including custom location `title` and per-camera `audio_mode`), RTSP connection testing (codec, resolution, fps, keyframe interval with advice, and audio quality), audio/vision triggers, and notification channels.
-  - **Info** (`/info`): live per-camera detected stream/audio profiles, system components, and a plain-language glossary of video/audio terms.
 
-## Architecture
+### Live view
 
-```mermaid
-flowchart LR
-  Cam["IP Cameras (RTSP)"] --> Relay["go2rtc Relay"]
-  Relay --> Browser["Web UI (MSE / HLS)"]
-  Relay --> Audio["FFmpeg PCM + YAMNet"]
-  Relay --> Vision["Snapshots + YOLO11n"]
-  Relay --> Rec["FFmpeg Clip Recorder (MP4)"]
-  Audio --> App["FastAPI + SQLite"]
-  Vision --> App
-  Rec --> App
-  App --> Browser
-```
+- Low-latency video in any modern browser, including iPhone and iPad (installable as a PWA).
+- Grid view uses each camera's light sub stream; opening a camera switches to the full-quality main stream.
+- H.265 cameras work everywhere: browsers without HEVC support automatically get the sub stream or an on-the-fly H.264 transcode (hardware-accelerated when available).
 
-## Quick Start (Local Development)
+### Smart triggers
 
-### Prerequisites
-- Python **3.14+** and [`uv`](https://docs.astral.sh/uv/)
-- `ffmpeg` and `go2rtc` installed on `PATH` (e.g. `brew install ffmpeg go2rtc` on macOS)
+- **Volume**: record when the sound level exceeds a threshold for a minimum duration.
+- **Audio AI**: record on recognised sounds: speech, cat, dog, doorbell, alarm or impact.
+- **Vision AI**: record when a person, cat or dog is detected. A cheap motion check runs first, so the detector costs almost nothing while the scene is still.
+- One switch per camera pauses all automatic triggers while keeping live view and manual recording.
 
-### Setup
-1. Copy the example configuration files:
-   ```bash
-   cp .env.example .env
-   cp cameras.example.yaml cameras.yaml
-   ```
-2. Edit `.env` to set your login credentials (`IPCAM_AUTH_USERNAME`, `IPCAM_AUTH_PASSWORD`) and optional camera environment variables.
-   > **Security:** Always change the default login (`admin` / `ipcamera`) in `.env` before exposing the app on your network. See [SECURITY.md](SECURITY.md) for deployment guidelines.
-   > **Note:** `.env`, `cameras.yaml`, `go2rtc.yaml`, `data/`, and `recordings/` are in `.gitignore` so your local credentials and footage are never committed.
-3. Install Python dependencies:
-   ```bash
-   make install
-   ```
-4. *(Optional)* Download the local ONNX AI models into `models/`:
-   ```bash
-   make install-yamnet   # ~15 MB audio classifier
-   make install-yolo     # ~10 MB vision detector
-   ```
-5. Start `go2rtc` and the web app:
-   ```bash
-   make run
-   ```
-   Open `http://localhost:7000` (or the `IPCAM_PORT` configured in `.env`). You can add, test, and configure any RTSP camera directly from the **Instellingen** (`/settings`) page.
+### Recording
 
-6. Run linter, type checker, and test suite:
-   ```bash
-   make check
-   ```
-7. *(Optional)* Probe the audio codec and sample rate of your configured cameras:
-   ```bash
-   make probe-audio
-   ```
+- Each clip includes a configurable **pre-roll**, so you see what happened *before* the trigger.
+- Video is stored as-is (no re-encoding), so CPU usage stays low with several cameras.
+- Low-quality camera audio (8 kHz telephone-grade) is automatically upgraded to standard AAC.
+- Manual **Rec / Stop** per camera; long manual recordings are split into chunks.
+- Automatic retention by age and total disk size.
 
-## Connecting Any IP Camera (RTSP Examples)
+### Notifications
 
-Every IP camera with an RTSP stream works with IPCamera. You can configure cameras either in `/settings` (stored in SQLite) or declaratively in `cameras.yaml`:
+- Alerts with an optional snapshot via **ntfy**, **Telegram**, **e-mail (SMTP)** or a **webhook**, sent only when a new recording actually starts.
 
-| Camera / Brand | Typical Main Stream Path | Typical Substream Path |
-|---|---|---|
+### Web interface
+
+- **Live**: camera grid with per-camera trigger controls and live audio levels.
+- **Recordings**: clips grouped per camera and day, with player, download and delete.
+- **Settings**: add and test cameras (codec, resolution, keyframe interval and audio quality are detected for you), tune triggers and configure notifications.
+- **Info**: detected stream profiles per camera and a plain-language glossary of video and audio terms.
+
+> The web interface is currently in **Dutch**. Translations are welcome, see [CONTRIBUTING.md](CONTRIBUTING.md).
+
+## Compatible cameras
+
+Any camera that offers an RTSP stream should work. Typical stream paths:
+
+| Brand | Main stream | Sub stream |
+| --- | --- | --- |
 | Generic ONVIF / RTSP | `/stream1` | `/stream2` |
 | Hikvision | `/Streaming/Channels/101` | `/Streaming/Channels/102` |
 | Dahua / Amcrest | `/cam/realmonitor?channel=1&subtype=0` | `/cam/realmonitor?channel=1&subtype=1` |
 | Reolink | `/h264Preview_01_main` | `/h264Preview_01_sub` |
 | TP-Link Tapo | `/stream1` | `/stream2` |
 | Foscam | `/videoMain` | `/videoSub` |
-| UniFi Protect (RTSPS/RTSP) | `/s0` | `/s2` |
+| UniFi Protect | `/s0` | `/s2` |
 
-> **Tip:** Use the **Test connectie** button in `/settings` to verify credentials and see the detected codec and keyframe interval. H.265/HEVC is recorded natively; browsers without HEVC support get the sub stream or an automatic H.264 transcode (live and clip playback). Set the camera's I-frame interval to about 2 s for an accurate pre-roll.
+Use **Test connectie** on the Settings page to check a camera before saving it. For the most accurate pre-roll, set the camera's keyframe (I-frame) interval to about 2 seconds.
 
-## Docker / Raspberry Pi 5 Deployment
+## Quick start
 
-1. Copy `.env.example` to `.env` (and optionally `cameras.example.yaml` to `cameras.yaml`) on the target host.
-2. Build and start the container:
-   ```bash
-   make deploy
-   ```
-   Or deploy from your workstation over SSH:
-   ```bash
-   PI_HOST=user@your-pi-host make deploy-pi
-   ```
-   The image is based on Debian trixie (ffmpeg 7.1) with a pinned, checksum-verified go2rtc, installs dependencies from `uv.lock`, runs as non-root user `ipcam` (uid 1000, so `recordings/` and `data/` must be writable by uid 1000), restarts go2rtc if it exits, and reports `healthy` only when both the web app and go2rtc respond.
-3. *(Optional)* Expose over HTTPS on your Tailnet using Tailscale Serve:
-   ```bash
-   make tailscale
-   ```
+### Docker (recommended)
 
-## Roadmap
+```bash
+git clone <repository-url> ipcamera && cd ipcamera
+cp .env.example .env          # set IPCAM_AUTH_USERNAME / IPCAM_AUTH_PASSWORD
+cp cameras.example.yaml cameras.yaml
+make deploy                   # builds and starts the container
+```
 
-See [docs/ROADMAP.md](docs/ROADMAP.md) for the sprint-based action list and priorities.
+Open `http://<host>:7000`, log in, and add your cameras under **Instellingen** (Settings). The image already contains the AI models.
+
+### Local (macOS / Linux)
+
+Requires Python 3.14+, [`uv`](https://docs.astral.sh/uv/), `ffmpeg` and [`go2rtc`](https://github.com/AlexxIT/go2rtc) (`brew install ffmpeg go2rtc`).
+
+```bash
+cp .env.example .env && cp cameras.example.yaml cameras.yaml
+make install
+make install-yamnet install-yolo   # optional: local AI models (~25 MB)
+make run                           # go2rtc + web app on http://localhost:7000
+```
+
+## Security
+
+IPCamera is meant for a **private network or VPN**. Change the default login before first use and do not port-forward it to the internet. Your camera addresses and passwords live only in `.env`, `cameras.yaml` and `data/`, which are git-ignored. See [SECURITY.md](SECURITY.md).
+
+## Documentation
+
+| Topic | Document |
+| --- | --- |
+| Configuration reference (`.env`, `cameras.yaml`, triggers, notifications) | [docs/configuration.md](docs/configuration.md) |
+| Deployment (Docker, remote host, HTTPS, storage) | [docs/deployment.md](docs/deployment.md) |
+| Architecture and media pipeline | [docs/architecture.md](docs/architecture.md) |
+| Development setup and contribution guidelines | [CONTRIBUTING.md](CONTRIBUTING.md) |
+| Roadmap | [docs/ROADMAP.md](docs/ROADMAP.md) |
+| Changes per release | [CHANGELOG.md](CHANGELOG.md) |
+
+## Acknowledgements
+
+Built on [go2rtc](https://github.com/AlexxIT/go2rtc), [FFmpeg](https://ffmpeg.org/), [FastAPI](https://fastapi.tiangolo.com/), [ONNX Runtime](https://onnxruntime.ai/), [YAMNet](https://github.com/tensorflow/models/tree/master/research/audioset/yamnet) and [Ultralytics YOLO11](https://github.com/ultralytics/ultralytics).
 
 ## License
 
-Released under the [MIT License](LICENSE).
+[MIT](LICENSE). Note that the downloaded AI models have their own licenses: YAMNet is Apache-2.0, Ultralytics YOLO11 is AGPL-3.0.

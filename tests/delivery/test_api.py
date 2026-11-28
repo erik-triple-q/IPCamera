@@ -19,17 +19,17 @@ def _make_client(tmp_path: Path, *, auth_enabled: bool = False) -> TestClient:
     cameras_file.write_text(
         """
 cameras:
-  - id: rlc520a
-    name: "Reolink RLC-520A"
-    vendor: "reolink"
-    model: "RLC-520A"
-    rtsp_url: "rtsp://admin:supersecret@192.168.1.100:554/h264Preview_01_main"
+  - id: cam_front
+    name: "Front Door Camera"
+    vendor: "generic"
+    model: "Bullet-4MP"
+    rtsp_url: "rtsp://admin:supersecret@192.0.2.100:554/h264Preview_01_main"
     enabled: true
-  - id: foscam_x5
-    name: "Foscam X5"
-    vendor: "foscam"
+  - id: cam_garden
+    name: "Garden Camera"
+    vendor: "generic"
     model: "X5"
-    rtsp_url: "rtsp://admin:supersecret@192.168.1.101:88/videoMain"
+    rtsp_url: "rtsp://admin:supersecret@192.0.2.101:88/videoMain"
     enabled: false
 """,
         encoding="utf-8",
@@ -68,7 +68,7 @@ def test_list_cameras_hides_rtsp_credentials(tmp_path: Path) -> None:
         assert resp.status_code == 200
         data = resp.json()
         assert len(data) == 1
-        assert data[0]["id"] == "rlc520a"
+        assert data[0]["id"] == "cam_front"
         assert "rtsp_url" not in data[0]
         assert "supersecret" not in resp.text
 
@@ -76,7 +76,7 @@ def test_list_cameras_hides_rtsp_credentials(tmp_path: Path) -> None:
 def test_patch_trigger_updates_and_persists_config(tmp_path: Path) -> None:
     with _make_client(tmp_path) as client:
         resp = client.patch(
-            "/api/cameras/rlc520a/trigger",
+            "/api/cameras/cam_front/trigger",
             json={"threshold_dbfs": -25.0, "record_duration_seconds": 45.0},
         )
         assert resp.status_code == 200
@@ -101,23 +101,23 @@ def test_setup_page_lists_disabled_cameras_without_leaking_passwords(tmp_path: P
         assert "supersecret" not in setup_cams.text
         cams = setup_cams.json()
         assert len(cams) == 2
-        foscam = next(c for c in cams if c["id"] == "foscam_x5")
-        assert foscam["enabled"] is False
-        assert foscam["has_password"] is True
-        assert foscam["host"] == "192.168.1.101"
+        garden = next(c for c in cams if c["id"] == "cam_garden")
+        assert garden["enabled"] is False
+        assert garden["has_password"] is True
+        assert garden["host"] == "192.0.2.101"
 
 
 def test_setup_can_enable_camera_and_add_new_camera(tmp_path: Path) -> None:
     with _make_client(tmp_path) as client:
-        # Enable foscam_x5 without passing password (keeps existing)
+        # Enable cam_garden without passing password (keeps existing)
         upd = client.put(
-            "/api/setup/cameras/foscam_x5",
+            "/api/setup/cameras/cam_garden",
             json={
-                "name": "Foscam X5 Woonkamer",
-                "vendor": "foscam",
+                "name": "Garden Camera",
+                "vendor": "generic",
                 "model": "X5",
                 "enabled": True,
-                "host": "192.168.178.105",
+                "host": "192.0.2.105",
                 "port": 88,
                 "path": "/videoMain",
                 "username": "admin",
@@ -126,11 +126,11 @@ def test_setup_can_enable_camera_and_add_new_camera(tmp_path: Path) -> None:
         )
         assert upd.status_code == 200
         assert upd.json()["enabled"] is True
-        assert upd.json()["host"] == "192.168.178.105"
+        assert upd.json()["host"] == "192.0.2.105"
 
         # Now /api/cameras returns both enabled cameras
         live_ids = [c["id"] for c in client.get("/api/cameras").json()]
-        assert set(live_ids) == {"rlc520a", "foscam_x5"}
+        assert set(live_ids) == {"cam_front", "cam_garden"}
 
         # Add a third camera
         created = client.post(
@@ -138,10 +138,10 @@ def test_setup_can_enable_camera_and_add_new_camera(tmp_path: Path) -> None:
             json={
                 "id": "voordeur",
                 "name": "Voordeur",
-                "vendor": "reolink",
-                "model": "RLC-520A",
+                "vendor": "generic",
+                "model": "Bullet-4MP",
                 "enabled": True,
-                "host": "192.168.178.110",
+                "host": "192.0.2.110",
                 "port": 554,
                 "path": "/h264Preview_01_main",
                 "username": "admin",
@@ -157,10 +157,10 @@ def test_setup_can_enable_camera_and_add_new_camera(tmp_path: Path) -> None:
             json={
                 "id": "voordeur2",
                 "name": "Voordeur",
-                "vendor": "reolink",
-                "model": "RLC-520A",
+                "vendor": "generic",
+                "model": "Bullet-4MP",
                 "enabled": True,
-                "host": "192.168.178.111",
+                "host": "192.0.2.111",
                 "port": 554,
                 "path": "/h264Preview_01_main",
                 "username": "admin",
@@ -181,9 +181,9 @@ def test_setup_test_connection_endpoint(tmp_path: Path, monkeypatch: MonkeyPatch
 
     with _make_client(tmp_path) as client:
         res = client.post(
-            "/api/setup/cameras/rlc520a/test",
+            "/api/setup/cameras/cam_front/test",
             json={
-                "host": "192.168.178.102",
+                "host": "192.0.2.102",
                 "port": 554,
                 "path": "/h264Preview_01_main",
                 "username": "admin",
@@ -193,11 +193,11 @@ def test_setup_test_connection_endpoint(tmp_path: Path, monkeypatch: MonkeyPatch
         assert res.status_code == 200
         assert res.json()["ok"] is True
         assert "h264 2560x1920" in res.json()["detail"]
-        assert captured_urls == ["rtsp://admin:supersecret@192.168.178.102:554/h264Preview_01_main"]
+        assert captured_urls == ["rtsp://admin:supersecret@192.0.2.102:554/h264Preview_01_main"]
 
 
 def test_delete_clip_removes_record_and_file(tmp_path: Path) -> None:
-    clip_file = tmp_path / "recordings" / "rlc520a" / "c1.mp4"
+    clip_file = tmp_path / "recordings" / "cam_front" / "c1.mp4"
     clip_file.parent.mkdir(parents=True, exist_ok=True)
     clip_file.write_bytes(b"mp4")
 
@@ -206,7 +206,7 @@ def test_delete_clip_removes_record_and_file(tmp_path: Path) -> None:
         store.save(
             RecordingClip(
                 id="c1",
-                camera_id="rlc520a",
+                camera_id="cam_front",
                 started_at=datetime(2026, 11, 16, 20, 0, 0, tzinfo=UTC),
                 duration_seconds=30.0,
                 peak_dbfs=-22.0,
@@ -256,16 +256,16 @@ def test_auth_requires_login_and_accepts_valid_credentials(tmp_path: Path) -> No
 
 def test_setup_reorder_updates_sort_order(tmp_path: Path) -> None:
     with _make_client(tmp_path) as client:
-        res = client.put("/api/setup/order", json={"camera_ids": ["foscam_x5", "rlc520a"]})
+        res = client.put("/api/setup/order", json={"camera_ids": ["cam_garden", "cam_front"]})
         assert res.status_code == 200
         ids = [c["id"] for c in client.get("/api/setup/cameras").json()]
-        assert ids == ["foscam_x5", "rlc520a"]
+        assert ids == ["cam_garden", "cam_front"]
 
 
 def test_update_trigger_ai_or_volume_persists_mode_and_noise_floor(tmp_path: Path) -> None:
     with _make_client(tmp_path) as client:
         res = client.patch(
-            "/api/cameras/rlc520a/trigger",
+            "/api/cameras/cam_front/trigger",
             json={
                 "mode": "ai_or_volume",
                 "threshold_dbfs": -18.0,
@@ -286,7 +286,7 @@ def test_update_trigger_ai_or_volume_persists_mode_and_noise_floor(tmp_path: Pat
 def test_update_vision_persists_settings(tmp_path: Path) -> None:
     with _make_client(tmp_path) as client:
         res = client.patch(
-            "/api/cameras/rlc520a/vision",
+            "/api/cameras/cam_front/vision",
             json={
                 "enabled": True,
                 "classes": ["person", "cat"],
@@ -306,7 +306,7 @@ def test_update_vision_persists_settings(tmp_path: Path) -> None:
 
 
 def test_storage_summary_returns_disk_and_clip_counts(tmp_path: Path) -> None:
-    clip_file = tmp_path / "recordings" / "rlc520a" / "s1.mp4"
+    clip_file = tmp_path / "recordings" / "cam_front" / "s1.mp4"
     clip_file.parent.mkdir(parents=True, exist_ok=True)
     clip_file.write_bytes(b"0" * 1024)
 
@@ -315,7 +315,7 @@ def test_storage_summary_returns_disk_and_clip_counts(tmp_path: Path) -> None:
         store.save(
             RecordingClip(
                 id="s1",
-                camera_id="rlc520a",
+                camera_id="cam_front",
                 started_at=datetime(2026, 11, 17, 4, 0, 0, tzinfo=UTC),
                 duration_seconds=30.0,
                 peak_dbfs=-22.0,
@@ -327,7 +327,7 @@ def test_storage_summary_returns_disk_and_clip_counts(tmp_path: Path) -> None:
         assert res.status_code == 200
         body = res.json()
         assert body["total_clips"] == 1
-        assert body["clips_per_camera"] == {"rlc520a": 1}
+        assert body["clips_per_camera"] == {"cam_front": 1}
         assert body["disk_free_gb"] > 0.0
         assert body["disk_total_gb"] > 0.0
 
@@ -338,7 +338,7 @@ def test_notification_settings_roundtrip_masks_secrets(tmp_path: Path) -> None:
             "/api/setup/notifications",
             json={
                 "enabled": True,
-                "public_base_url": "https://rpi52.example.ts.net",
+                "public_base_url": "https://ipcam.example.ts.net",
                 "cooldown_seconds": 45.0,
                 "ntfy_enabled": True,
                 "ntfy_topic": "my-cam",
@@ -361,7 +361,7 @@ def test_notification_settings_roundtrip_masks_secrets(tmp_path: Path) -> None:
             "/api/setup/notifications",
             json={
                 "enabled": True,
-                "public_base_url": "https://rpi52.example.ts.net",
+                "public_base_url": "https://ipcam.example.ts.net",
                 "cooldown_seconds": 30.0,
                 "ntfy_enabled": True,
                 "ntfy_topic": "my-cam",
@@ -374,7 +374,7 @@ def test_notification_settings_roundtrip_masks_secrets(tmp_path: Path) -> None:
 
 def test_toggle_camera_triggers_endpoint(tmp_path: Path) -> None:
     with _make_client(tmp_path) as client:
-        res_off = client.patch("/api/cameras/rlc520a/triggers", json={"triggers_enabled": False})
+        res_off = client.patch("/api/cameras/cam_front/triggers", json={"triggers_enabled": False})
         assert res_off.status_code == 200
         assert res_off.json()["triggers_enabled"] is False
 
@@ -382,7 +382,7 @@ def test_toggle_camera_triggers_endpoint(tmp_path: Path) -> None:
         assert list_res.status_code == 200
         assert list_res.json()[0]["triggers_enabled"] is False
 
-        res_on = client.patch("/api/cameras/rlc520a/triggers", json={"triggers_enabled": True})
+        res_on = client.patch("/api/cameras/cam_front/triggers", json={"triggers_enabled": True})
         assert res_on.status_code == 200
         assert res_on.json()["triggers_enabled"] is True
 
@@ -390,14 +390,14 @@ def test_toggle_camera_triggers_endpoint(tmp_path: Path) -> None:
 def test_camera_title_persists_in_database(tmp_path: Path) -> None:
     with _make_client(tmp_path) as client:
         put_res = client.put(
-            "/api/setup/cameras/rlc520a",
+            "/api/setup/cameras/cam_front",
             json={
-                "name": "Reolink RLC-520A",
+                "name": "Front Door Camera",
                 "title": "Woonkamer",
-                "vendor": "reolink",
-                "model": "RLC-520A",
+                "vendor": "generic",
+                "model": "Bullet-4MP",
                 "enabled": True,
-                "host": "192.168.1.10",
+                "host": "192.0.2.10",
                 "port": 554,
                 "path": "/h264Preview_01_main",
                 "username": "admin",
@@ -427,7 +427,7 @@ def test_info_page_and_api_return_camera_audio_profiles(tmp_path: Path) -> None:
 
 def test_info_api_when_camera_has_title_returns_title_and_device_name(tmp_path: Path) -> None:
     with _make_client(tmp_path) as client:
-        client.patch("/api/setup/cameras/rlc520a/quick", json={"title": "Voordeur"})
+        client.patch("/api/setup/cameras/cam_front/quick", json={"title": "Voordeur"})
 
         camera = client.get("/api/info").json()["cameras"][0]
 
@@ -438,7 +438,7 @@ def test_info_api_when_camera_has_title_returns_title_and_device_name(tmp_path: 
 def test_patch_trigger_persists_speech_bandpass(tmp_path: Path) -> None:
     with _make_client(tmp_path) as client:
         res = client.patch(
-            "/api/cameras/rlc520a/trigger",
+            "/api/cameras/cam_front/trigger",
             json={"speech_bandpass": True},
         )
         assert res.status_code == 200
@@ -459,7 +459,7 @@ def test_list_clips_returns_all_clips_when_limit_omitted(tmp_path: Path) -> None
             storage.save(
                 RecordingClip(
                     id=f"c{i:03d}",
-                    camera_id="rlc520a",
+                    camera_id="cam_front",
                     started_at=base + timedelta(minutes=i),
                     duration_seconds=15.0,
                     peak_dbfs=-25.0,
@@ -488,7 +488,7 @@ def test_pwa_manifest_and_touch_icon_accessible_when_auth_enabled(tmp_path: Path
 def test_patch_trigger_auto_sensitivity_and_quick_camera_update(tmp_path: Path) -> None:
     with _make_client(tmp_path) as client:
         trig_res = client.patch(
-            "/api/cameras/rlc520a/trigger",
+            "/api/cameras/cam_front/trigger",
             json={"auto_threshold": True, "sensitivity_pct": 75},
         )
         assert trig_res.status_code == 200
@@ -497,7 +497,7 @@ def test_patch_trigger_auto_sensitivity_and_quick_camera_update(tmp_path: Path) 
         assert trig["sensitivity_pct"] == 75
 
         quick_res = client.patch(
-            "/api/setup/cameras/rlc520a/quick",
+            "/api/setup/cameras/cam_front/quick",
             json={
                 "title": "Woonkamer, bureau",
                 "notifications_enabled": False,
@@ -512,7 +512,7 @@ def test_patch_trigger_auto_sensitivity_and_quick_camera_update(tmp_path: Path) 
 def _clip_with_video(tmp_path: Path, clip_id: str, codec: str) -> None:
     import subprocess
 
-    clip_file = tmp_path / "recordings" / "rlc520a" / f"{clip_id}.mp4"
+    clip_file = tmp_path / "recordings" / "cam_front" / f"{clip_id}.mp4"
     clip_file.parent.mkdir(parents=True, exist_ok=True)
     encoder = ["-c:v", "libx265", "-x265-params", "log-level=error", "-tag:v", "hvc1"]
     if codec == "h264":
@@ -525,7 +525,7 @@ def _clip_with_video(tmp_path: Path, clip_id: str, codec: str) -> None:
     SqliteStorage(tmp_path / "data" / "ipcamera.db").save(
         RecordingClip(
             id=clip_id,
-            camera_id="rlc520a",
+            camera_id="cam_front",
             started_at=datetime(2026, 11, 28, 10, 0, 0, tzinfo=UTC),
             duration_seconds=2.0,
             peak_dbfs=-20.0,
@@ -584,11 +584,11 @@ def test_live_stream_quality_selects_sub_stream_only_when_camera_has_one(
 
     with _make_client(tmp_path) as client:
         cams = client.get("/api/cameras").json()
-        client.post("/api/webrtc/rlc520a?quality=sub", content="v=0")
-        client.post("/api/webrtc/rlc520a", content="v=0")
+        client.post("/api/webrtc/cam_front?quality=sub", content="v=0")
+        client.post("/api/webrtc/cam_front", content="v=0")
 
     assert cams[0]["has_sub_stream"] is False
-    assert requested == ["rlc520a", "rlc520a"]
+    assert requested == ["cam_front", "cam_front"]
 
 
 def test_setup_test_connection_reports_video_profile_and_keyframe_advice(
@@ -611,7 +611,7 @@ def test_setup_test_connection_reports_video_profile_and_keyframe_advice(
 
     with _make_client(tmp_path) as client:
         body = client.post(
-            "/api/setup/cameras/rlc520a/test",
+            "/api/setup/cameras/cam_front/test",
             json={"host": "h", "port": 554, "path": "/p", "username": "u", "password": None},
         ).json()
 

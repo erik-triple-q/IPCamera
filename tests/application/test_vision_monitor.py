@@ -155,8 +155,8 @@ async def test_vision_motion_gate_skips_yolo_on_still_frames_and_triggers_on_mat
     cam = Camera(
         id="cam1",
         name="Voordeur",
-        vendor="reolink",
-        model="RLC-520A",
+        vendor="generic",
+        model="Bullet-4MP",
         rtsp_url="rtsp://example/main",
         vision=VisionConfig(
             enabled=True,
@@ -219,8 +219,8 @@ async def test_vision_notifies_only_when_recording_actually_starts() -> None:
     cam = Camera(
         id="cam1",
         name="Voordeur",
-        vendor="reolink",
-        model="RLC-520A",
+        vendor="generic",
+        model="Bullet-4MP",
         rtsp_url="rtsp://example/main",
         vision=VisionConfig(
             enabled=True,
@@ -276,10 +276,10 @@ async def test_vision_requires_consecutive_frames_to_filter_false_positives() ->
         clip_repo=FakeClipRepo(),
     )
     cam = Camera(
-        id="foscam_x5",
-        name="Foscam C1",
-        vendor="foscam",
-        model="C1",
+        id="cam_garden",
+        name="Backyard Camera",
+        vendor="generic",
+        model="Indoor-1080p",
         rtsp_url="rtsp://example/main",
         vision=VisionConfig(
             enabled=True,
@@ -299,7 +299,7 @@ async def test_vision_requires_consecutive_frames_to_filter_false_positives() ->
     clock.advance(1.0)
     second = await service.process_snapshot(cam, frame)
     assert len(second) == 1
-    assert recorder.started == [("foscam_x5", "person")]
+    assert recorder.started == [("cam_garden", "person")]
 
 
 async def test_vision_confirms_pending_detection_even_when_second_frame_is_still() -> None:
@@ -325,10 +325,10 @@ async def test_vision_confirms_pending_detection_even_when_second_frame_is_still
         on_status=events.append,
     )
     cam = Camera(
-        id="foscam_mps5020",
-        name="Foscam X5",
-        vendor="foscam",
-        model="X5",
+        id="cam_hall",
+        name="Garden Camera",
+        vendor="generic",
+        model="Dome-2MP",
         rtsp_url="rtsp://example/main",
         vision=VisionConfig(
             enabled=True,
@@ -350,7 +350,7 @@ async def test_vision_confirms_pending_detection_even_when_second_frame_is_still
     confirmed = await service.process_snapshot(cam, frame_a)
     assert len(confirmed) == 1
     assert detector.calls == 2
-    assert recorder.started == [("foscam_mps5020", "person")]
+    assert recorder.started == [("cam_hall", "person")]
     assert events[-1].label == "person"
     assert events[-1].recording is True
 

@@ -8,7 +8,7 @@ from ipcamera.domain.trigger import AudioTriggerDetector, TriggerAction, Trigger
 
 def _sample(ts: datetime, rms_dbfs: float, peak_dbfs: float | None = None) -> AudioLevelSample:
     return AudioLevelSample(
-        camera_id="rlc520a",
+        camera_id="cam_front",
         timestamp=ts,
         rms_dbfs=rms_dbfs,
         peak_dbfs=peak_dbfs if peak_dbfs is not None else rms_dbfs,

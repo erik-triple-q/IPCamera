@@ -1,4 +1,4 @@
-# IPCamera Roadmap & Action List
+# Roadmap
 
 Sprint-based action backlog sorted by priority (`P0` critical, `P1` high, `P2` medium, `P3` nice-to-have).
 **Rule:** Active and upcoming sprints stay at the top; completed sprints move to the bottom.
@@ -18,7 +18,7 @@ Sprint-based action backlog sorted by priority (`P0` critical, `P1` high, `P2` m
 
 ## Sprint 3 — Operations, Storage & Notifications (Backlog)
 
-- [ ] `P1` **RPi5 SSH Key & Unattended `make update-pi`** — Verify SSH key auth (`PI_HOST`) and document SSD/NVMe mount for `./recordings` and `./data`.
+- [ ] `P1` **SSH Key & Unattended `make update-pi`** — Document SSH key auth (`PI_HOST` in `.env`) and document SSD/NVMe mount for `./recordings` and `./data`.
 - [ ] `P2` **Webhook / Push Notifications** — Send optional alert (Home Assistant / ntfy / Pushover) when an audio trigger starts or a camera goes offline.
 - [ ] `P2` **Storage Health Telemetry** — Display disk usage (`recordings/` size and free space) in the `/settings` or `/recordings` header.
 - [ ] `P3` **ONVIF Event Integration** — Optional camera motion/person event subscription alongside audio triggers.
@@ -35,6 +35,6 @@ Sprint-based action backlog sorted by priority (`P0` critical, `P1` high, `P2` m
 - [x] `P0` **Pre-Roll Ring Buffer** — `2s` segment buffer in `/dev/shm` (RAM on RPi5) prepended via `ffmpeg -f concat -c copy`.
 - [x] `P1` **Manual Recording** — Red `Rec`/`Stop` toggle per camera with `_manual_` filename and elapsed `mm:ss` timer.
 - [x] `P1` **Feedback-Loop Protection** — Live view defaults to muted, auto-mutes during active recording, and allows unmuting when idle.
-- [x] `P1` **Web UI & Mobile/iOS Polish** — EnergyWizard HEMS light palette (`60-30-10`), click-to-expand live view, day-grouped `/recordings` with optimistic delete, collapsible `/settings` with connection test, H.265→H.264 auto-detection, and drag-and-drop camera ordering.
+- [x] `P1` **Web UI & Mobile/iOS Polish** — light `60-30-10` palette, click-to-expand live view, day-grouped `/recordings` with optimistic delete, collapsible `/settings` with connection test, H.265→H.264 auto-detection, and drag-and-drop camera ordering.
 - [x] `P1` **Security & Deployment** — Cookie-based `/login` gate, credential masking in probe errors, `ufw` + Tailscale Serve HTTPS (`make tailscale`), RPi5 ARM64 Docker setup (`make deploy`, `make update-pi`), and automated retention pruning (`14d` / `20 GB`).
-- [ ] `P3` **Frontend/Backend Separation (React + TypeScript SPA)** — Optional commercial-phase migration from vanilla JS templates to a decoupled React/Vite + TypeScript frontend (shared WebSocket store, setup wizard, multi-user views) talking to the existing FastAPI REST/WebSocket API.
+- [ ] `P3` **Frontend/Backend Separation (React + TypeScript SPA)** — Optional migration from vanilla JS templates to a decoupled React/Vite + TypeScript frontend (shared WebSocket store, setup wizard, multi-user views) talking to the existing FastAPI REST/WebSocket API.

@@ -81,9 +81,12 @@ def build_go2rtc_config_yaml(
         if cam.enabled:
             streams.update(_camera_streams(cam, hardware_encoding))
 
+    # go2rtc's API and RTSP relay have no authentication and expose camera credentials;
+    # only the app (via its authenticated proxy) and local FFmpeg consumers may reach them.
+    # WebRTC stays on all interfaces because browsers connect to it directly for media.
     payload: dict[str, Any] = {
-        "api": {"listen": ":1984"},
-        "rtsp": {"listen": f":{rtsp_port}"},
+        "api": {"listen": "127.0.0.1:1984"},
+        "rtsp": {"listen": f"127.0.0.1:{rtsp_port}"},
         "webrtc": {"listen": ":8555"},
         "streams": streams,
     }

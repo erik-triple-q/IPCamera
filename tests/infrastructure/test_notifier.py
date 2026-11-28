@@ -10,10 +10,10 @@ from ipcamera.infrastructure.notifier import NotificationDispatcher, build_camer
 
 
 def test_build_camera_link_handles_trailing_slash() -> None:
-    assert build_camera_link("https://cam.example.ts.net/", "rlc520a") == (
-        "https://cam.example.ts.net/#camera=rlc520a"
+    assert build_camera_link("https://cam.example.ts.net/", "cam_front") == (
+        "https://cam.example.ts.net/#camera=cam_front"
     )
-    assert build_camera_link("", "rlc520a") == "/#camera=rlc520a"
+    assert build_camera_link("", "cam_front") == "/#camera=cam_front"
 
 
 async def test_notifier_dispatches_channels_and_respects_cooldown() -> None:
@@ -25,7 +25,7 @@ async def test_notifier_dispatches_channels_and_respects_cooldown() -> None:
 
     settings = NotificationSettings(
         enabled=True,
-        public_base_url="https://rpi52.example.ts.net",
+        public_base_url="https://ipcam.example.ts.net",
         cooldown_seconds=60.0,
         include_snapshot=False,
         ntfy_enabled=True,
@@ -45,7 +45,7 @@ async def test_notifier_dispatches_channels_and_respects_cooldown() -> None:
 
     t0 = datetime(2026, 11, 17, 5, 0, 0, tzinfo=UTC)
     ev1 = NotificationEvent(
-        camera_id="rlc520a",
+        camera_id="cam_front",
         camera_name="Voordeur",
         reason="person",
         timestamp=t0,
@@ -59,18 +59,18 @@ async def test_notifier_dispatches_channels_and_respects_cooldown() -> None:
     assert "https://hooks.example.com/cam" in urls
 
     ntfy_req = next(r for r in requests if "ntfy.sh" in str(r.url))
-    assert ntfy_req.headers["X-Click"] == "https://rpi52.example.ts.net/#camera=rlc520a"
+    assert ntfy_req.headers["X-Click"] == "https://ipcam.example.ts.net/#camera=cam_front"
 
     hook_req = next(r for r in requests if "hooks.example.com" in str(r.url))
     hook_body = json.loads(hook_req.content)
-    assert hook_body["camera_url"] == "https://rpi52.example.ts.net/#camera=rlc520a"
+    assert hook_body["camera_url"] == "https://ipcam.example.ts.net/#camera=cam_front"
     assert hook_body["reason"] == "person"
     assert hook_req.headers["X-Webhook-Secret"] == "sec"
 
     # Second event within 60s cooldown is suppressed
     await dispatcher.notify(
         NotificationEvent(
-            camera_id="rlc520a",
+            camera_id="cam_front",
             camera_name="Voordeur",
             reason="person",
             timestamp=t0 + timedelta(seconds=20),
@@ -81,7 +81,7 @@ async def test_notifier_dispatches_channels_and_respects_cooldown() -> None:
     # After cooldown expires, it sends again
     await dispatcher.notify(
         NotificationEvent(
-            camera_id="rlc520a",
+            camera_id="cam_front",
             camera_name="Voordeur",
             reason="speech",
             timestamp=t0 + timedelta(seconds=61),

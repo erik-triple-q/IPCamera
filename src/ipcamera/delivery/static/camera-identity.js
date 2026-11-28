@@ -1,4 +1,4 @@
-// Shared camera identity helpers: the small, muted device label ("Foscam X5")
+// Shared camera identity helpers: the small, muted device label (e.g. "Acme Bullet-4MP")
 // shown next to the user-chosen display title on every page.
 (function () {
   "use strict";

@@ -14,7 +14,7 @@ def test_sqlite_storage_saves_and_lists_clips(tmp_path: Path) -> None:
     store = SqliteStorage(tmp_path / "test.db")
     clip = RecordingClip(
         id="c1",
-        camera_id="rlc520a",
+        camera_id="cam_front",
         started_at=datetime(2026, 11, 16, 18, 0, 0, tzinfo=UTC),
         duration_seconds=30.0,
         peak_dbfs=-18.5,
@@ -24,34 +24,34 @@ def test_sqlite_storage_saves_and_lists_clips(tmp_path: Path) -> None:
 
     loaded = store.get("c1")
     assert loaded == clip
-    assert store.list_recent("rlc520a") == [clip]
+    assert store.list_recent("cam_front") == [clip]
 
 
 def test_sqlite_storage_persists_trigger_config(tmp_path: Path) -> None:
     store = SqliteStorage(tmp_path / "test.db")
     cfg = AudioTriggerConfig(threshold_dbfs=-28.0, record_duration_seconds=45.0)
-    store.save_trigger_config("rlc520a", cfg)
+    store.save_trigger_config("cam_front", cfg)
 
     loaded = store.load_trigger_configs()
-    assert loaded["rlc520a"] == cfg
+    assert loaded["cam_front"] == cfg
 
 
 def test_write_go2rtc_config_includes_only_enabled_cameras(tmp_path: Path) -> None:
     cameras = [
         Camera(
-            id="rlc520a",
+            id="cam_front",
             name="Reolink",
-            vendor="reolink",
-            model="RLC-520A",
+            vendor="generic",
+            model="Bullet-4MP",
             rtsp_url="rtsp://cam1/main",
             sub_rtsp_url="rtsp://cam1/sub",
             enabled=True,
         ),
         Camera(
-            id="foscam_x5",
-            name="Foscam",
-            vendor="foscam",
-            model="X5",
+            id="cam_garden",
+            name="Garden",
+            vendor="generic",
+            model="Dome-2MP",
             rtsp_url="rtsp://cam2/main",
             enabled=False,
         ),
@@ -62,16 +62,16 @@ def test_write_go2rtc_config_includes_only_enabled_cameras(tmp_path: Path) -> No
     parsed = yaml.safe_load(out.read_text(encoding="utf-8"))
     # Native first (recorder/RTSP and capable browsers), then AAC audio, then video transcode.
     assert parsed["streams"] == {
-        "rlc520a": [
+        "cam_front": [
             "rtsp://cam1/main",
             "rtsp://cam1/sub",
-            "ffmpeg:rlc520a#audio=aac",
-            "ffmpeg:rlc520a_sub#video=h264",
+            "ffmpeg:cam_front#audio=aac",
+            "ffmpeg:cam_front_sub#video=h264",
         ],
-        "rlc520a_sub": [
+        "cam_front_sub": [
             "rtsp://cam1/sub",
-            "ffmpeg:rlc520a_sub#audio=aac",
-            "ffmpeg:rlc520a_sub#video=h264",
+            "ffmpeg:cam_front_sub#audio=aac",
+            "ffmpeg:cam_front_sub#video=h264",
         ],
     }
 
@@ -80,9 +80,9 @@ def test_go2rtc_config_without_sub_stream_falls_back_to_main_transcode(tmp_path:
     cameras = [
         Camera(
             id="mps5020",
-            name="Foscam MPS5020",
-            vendor="foscam",
-            model="MPS5020",
+            name="Hallway Camera",
+            vendor="generic",
+            model="Dome-2MP",
             rtsp_url="rtsp://cam3/main",
         ),
     ]
@@ -108,10 +108,10 @@ def test_go2rtc_config_when_camera_audio_is_not_aac_offers_audio_before_video_tr
     # launched (seconds) on every connect just to be inspected.
     cameras = [
         Camera(
-            id="foscam_x5",
-            name="Foscam X5",
-            vendor="foscam",
-            model="X5",
+            id="cam_garden",
+            name="Garden Camera",
+            vendor="generic",
+            model="Dome-2MP",
             rtsp_url="rtsp://cam2/main",
             sub_rtsp_url="rtsp://cam2/sub",
         ),
@@ -121,7 +121,7 @@ def test_go2rtc_config_when_camera_audio_is_not_aac_offers_audio_before_video_tr
     write_go2rtc_config(cameras, out)
 
     streams = yaml.safe_load(out.read_text(encoding="utf-8"))["streams"]
-    for name in ("foscam_x5", "foscam_x5_sub"):
+    for name in ("cam_garden", "cam_garden_sub"):
         sources = streams[name]
         audio_idx = next(i for i, s in enumerate(sources) if "#audio=aac" in s)
         video_idx = next(i for i, s in enumerate(sources) if "#video=h264" in s)
@@ -131,9 +131,9 @@ def test_go2rtc_config_when_camera_audio_is_not_aac_offers_audio_before_video_tr
 def _hevc_camera_needing_transcode() -> Camera:
     return Camera(
         id="mps5020",
-        name="Foscam X5",
-        vendor="foscam",
-        model="MPS5020",
+        name="Garden Camera",
+        vendor="generic",
+        model="Dome-2MP",
         rtsp_url="rtsp://cam3/main",
         sub_rtsp_url="rtsp://cam3/sub",
         transcode_h264=True,
@@ -195,7 +195,7 @@ def test_sqlite_prune_old_clips_removes_expired_files(tmp_path: Path) -> None:
     store.save(
         RecordingClip(
             id="old",
-            camera_id="rlc520a",
+            camera_id="cam_front",
             started_at=now - timedelta(days=20),
             duration_seconds=30.0,
             peak_dbfs=-20.0,
@@ -205,7 +205,7 @@ def test_sqlite_prune_old_clips_removes_expired_files(tmp_path: Path) -> None:
     store.save(
         RecordingClip(
             id="new",
-            camera_id="rlc520a",
+            camera_id="cam_front",
             started_at=now - timedelta(days=1),
             duration_seconds=30.0,
             peak_dbfs=-20.0,
@@ -230,7 +230,7 @@ def _saved_clip(
     store.save(
         RecordingClip(
             id=clip_id,
-            camera_id="rlc520a",
+            camera_id="cam_front",
             started_at=datetime(2026, 11, 16, 18, 0, 0, tzinfo=UTC) - timedelta(days=age_days),
             duration_seconds=30.0,
             peak_dbfs=-20.0,
@@ -288,7 +288,7 @@ def test_sqlite_storage_notifies_on_clip_save_and_delete(tmp_path: Path) -> None
     store.save(
         RecordingClip(
             id="c1",
-            camera_id="rlc520a",
+            camera_id="cam_front",
             started_at=datetime(2026, 11, 19, 0, 15, 0, tzinfo=UTC),
             duration_seconds=12.0,
             peak_dbfs=-25.0,
@@ -296,4 +296,16 @@ def test_sqlite_storage_notifies_on_clip_save_and_delete(tmp_path: Path) -> None
         )
     )
     store.delete("c1")
-    assert events == ["rlc520a", "rlc520a"]
+    assert events == ["cam_front", "cam_front"]
+
+
+def test_write_go2rtc_config_unauthenticated_ports_bind_to_loopback_only(tmp_path: Path) -> None:
+    out = tmp_path / "go2rtc.yaml"
+
+    write_go2rtc_config([], out, rtsp_port=8554)
+
+    parsed = yaml.safe_load(out.read_text(encoding="utf-8"))
+    assert parsed["api"]["listen"] == "127.0.0.1:1984"
+    assert parsed["rtsp"]["listen"] == "127.0.0.1:8554"
+    # WebRTC media must stay reachable for browsers on the LAN.
+    assert parsed["webrtc"]["listen"] == ":8555"

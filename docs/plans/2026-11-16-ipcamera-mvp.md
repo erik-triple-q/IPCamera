@@ -1,7 +1,7 @@
 # IP Camera Viewer & Audio-Triggered Recorder (MVP)
 
 ## Goal
-Build a lightweight, production-ready web application to view IP cameras in the browser (starting with **Reolink RLC-520A**, ready for **Foscam X5** and additional RTSP/ONVIF cameras) with **custom audio-level triggered recording** (e.g., 30s configurable clips). Designed for local macOS development (`uv`) and deployment on **Raspberry Pi 5 (ARM64)**.
+Build a lightweight, production-ready web application to view IP cameras in the browser (any RTSP/ONVIF camera) with **custom audio-level triggered recording** (e.g., 30s configurable clips). Designed for local macOS development (`uv`) and deployment on **Raspberry Pi 5 (ARM64)**.
 
 ## Architecture Overview
 - **Media Relay (`go2rtc`)**: Single RTSP connection per camera; exposes ultra-low-latency WebRTC/MSE to the browser and a local RTSP relay (`rtsp://127.0.0.1:8554/<camera_id>`) for the Python audio monitor and clip recorder.
