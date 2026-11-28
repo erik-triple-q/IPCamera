@@ -37,7 +37,8 @@
   /** Escaped markup for the device tag; `id` is optional for live updates. */
   function cameraDeviceTagHtml(cam, id = "") {
     const idAttr = id ? ` id="${escapeText(id)}"` : "";
-    return `<span class="cam-id-tag"${idAttr} translate="no">${escapeText(cameraDeviceLabel(cam))}</span>`;
+    const label = escapeText(cameraDeviceLabel(cam));
+    return `<span class="cam-id-tag"${idAttr} translate="no" title="${label}">${label}</span>`;
   }
 
   window.cameraDisplayTitle = cameraDisplayTitle;

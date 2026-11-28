@@ -257,7 +257,7 @@ function updateSidebarCameraRow(cam) {
   const dotEl = li.querySelector(".cam-status-dot");
   if (titleEl) titleEl.textContent = cam.title || cam.name;
   const tagEl = li.querySelector(".cam-id-tag");
-  if (tagEl) tagEl.textContent = cameraDeviceLabel(cam);
+  if (tagEl) tagEl.textContent = tagEl.title = cameraDeviceLabel(cam);
   if (subEl) subEl.textContent = summarizeCameraSubline(cam);
   if (dotEl) {
     dotEl.classList.toggle("on", Boolean(cam.enabled));
@@ -802,7 +802,7 @@ function bindCameraInteractiveControls(cam) {
       if (idx !== -1) loadedCameras[idx] = updated;
       if (detailHeading) detailHeading.textContent = updated.title || updated.name;
       const detailTag = document.getElementById(`detail-tag-${camId}`);
-      if (detailTag) detailTag.textContent = cameraDeviceLabel(updated);
+      if (detailTag) detailTag.textContent = detailTag.title = cameraDeviceLabel(updated);
       updateSidebarCameraRow(updated);
       setAutosaveState(camId, "saved");
     } catch {

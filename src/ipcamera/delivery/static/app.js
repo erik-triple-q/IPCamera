@@ -1,6 +1,8 @@
 const cameraGrid = document.getElementById("camera-grid");
 const cameraCount = document.getElementById("camera-count");
 const storageChip = document.getElementById("storage-chip");
+const storageValue = document.getElementById("storage-value");
+const storageMeterFill = document.getElementById("storage-meter-fill");
 const multiPipBtn = document.getElementById("multi-pip-btn");
 const multiPipLabel = document.getElementById("multi-pip-label");
 const wsStatus = document.getElementById("ws-status");
@@ -1216,7 +1218,7 @@ function renderCameraCard(cam) {
         recLabel.textContent = nowActive ? "Stop" : "Rec";
         if (stateEl) {
           if (nowActive) {
-            stateEl.textContent = "recording · handmatig 00:00";
+            stateEl.textContent = "rec · handmatig 00:00";
             stateEl.className = "state-badge recording";
           } else {
             const cur = cameraStateMap.get(cam.id);
@@ -1450,14 +1452,16 @@ function connectAudioWs() {
       wsOfflineTimer = null;
     }
     wsDot?.classList.add("connected");
-    wsStatus?.classList.add("hidden");
+    wsStatus?.classList.remove("is-offline");
+    if (wsLabel) wsLabel.textContent = "Verbonden";
   };
   ws.onclose = () => {
-    wsDot?.classList.remove("connected");
-    if (wsLabel) wsLabel.textContent = "Offline · herverbinden…";
     if (!wsOfflineTimer) {
+      // Short reconnects should not flash the offline state.
       wsOfflineTimer = setTimeout(() => {
-        wsStatus?.classList.remove("hidden");
+        wsDot?.classList.remove("connected");
+        wsStatus?.classList.add("is-offline");
+        if (wsLabel) wsLabel.textContent = "Offline · herverbinden…";
       }, 1500);
     }
     setTimeout(connectAudioWs, 2000);
@@ -1516,7 +1520,7 @@ function connectAudioWs() {
       if (stateEl && camUi.visionRecording) {
         const rem = camUi.visionRemaining != null ? ` · ${Math.ceil(camUi.visionRemaining)}s` : "";
         const why = formatReasonTag(camUi.visionReason) || "beeld";
-        const nextText = `recording · ${why}${rem}`;
+        const nextText = `rec · ${why}${rem}`;
         if (stateEl.textContent !== nextText) stateEl.textContent = nextText;
         if (stateEl.className !== "state-badge recording") stateEl.className = "state-badge recording";
       }
@@ -1583,15 +1587,16 @@ function connectAudioWs() {
     if (stateEl) {
       let nextText;
       let nextClass;
+      let nextTitle = "";
       if (msg.manual_recording) {
         const elapsed =
           msg.manual_elapsed_seconds != null ? ` ${formatMmSs(msg.manual_elapsed_seconds)}` : "";
-        nextText = `recording · handmatig${elapsed}`;
+        nextText = `rec · handmatig${elapsed}`;
         nextClass = "state-badge recording";
       } else if (camUi.visionRecording && msg.state !== "recording") {
         const rem = camUi.visionRemaining != null ? ` · ${Math.ceil(camUi.visionRemaining)}s` : "";
         const why = formatReasonTag(camUi.visionReason) || "beeld";
-        nextText = `recording · ${why}${rem}`;
+        nextText = `rec · ${why}${rem}`;
         nextClass = "state-badge recording";
       } else if (
         msg.trigger_enabled === false &&
@@ -1604,10 +1609,8 @@ function connectAudioWs() {
         const maxRem = msg.max_remaining_seconds != null ? Math.ceil(msg.max_remaining_seconds) : rem;
         const why = formatReasonTag(msg.trigger_reason);
         const whyPart = why ? ` · ${why}` : "";
-        nextText =
-          maxRem > rem
-            ? `recording${whyPart} · ${rem}s (max ${maxRem}s)`
-            : `recording${whyPart} · ${rem}s`;
+        nextText = `rec${whyPart} · ${rem}s`;
+        nextTitle = maxRem > rem ? `Opname${whyPart} · nog ${rem}s (max ${maxRem}s)` : "";
         nextClass = `state-badge ${msg.state}`;
       } else if (msg.state === "cooldown" && msg.remaining_seconds != null) {
         nextText = `cooldown · ${Math.ceil(msg.remaining_seconds)}s`;
@@ -1621,6 +1624,8 @@ function connectAudioWs() {
       }
       if (stateEl.textContent !== nextText) stateEl.textContent = nextText;
       if (stateEl.className !== nextClass) stateEl.className = nextClass;
+      const title = nextTitle || nextText;
+      if (stateEl.title !== title) stateEl.title = title;
     }
   };
 }
@@ -1941,10 +1946,16 @@ async function loadStorageSummary() {
     lastStorageSummary = data;
     if (storageChip) {
       const cap = data.max_recordings_gb > 0 ? `/${data.max_recordings_gb} GB` : " GB";
-      storageChip.textContent = `${data.recordings_gb.toFixed(1)}${cap} · ${data.disk_free_gb.toFixed(0)} GB vrij`;
+      const summary = `${data.recordings_gb.toFixed(1)}${cap} · ${data.disk_free_gb.toFixed(0)} GB vrij`;
+      if (storageValue) storageValue.textContent = `${data.recordings_gb.toFixed(1)}${cap}`;
+      storageChip.title = `Opnames ${summary}`;
+      storageChip.setAttribute("aria-label", `Opslag: ${summary}`);
       storageChip.classList.remove("warn", "danger");
       const quotaRatio =
         data.max_recordings_gb > 0 ? data.recordings_gb / data.max_recordings_gb : 0;
+      // The meter shows whichever limit is closest: the quota or the disk itself.
+      const fillRatio = Math.min(1, Math.max(quotaRatio, data.disk_used_pct / 100));
+      if (storageMeterFill) storageMeterFill.style.width = `${(fillRatio * 100).toFixed(1)}%`;
       if (data.disk_used_pct >= 95 || quotaRatio >= 0.95) {
         storageChip.classList.add("danger");
       } else if (data.disk_used_pct >= 80 || quotaRatio >= 0.8) {

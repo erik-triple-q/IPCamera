@@ -13,6 +13,11 @@ Het formaat is gebaseerd op [Keep a Changelog](https://keepachangelog.com/nl/1.1
 
 ### Changed
 
+- Header op alle pagina's gelijk: vaste tabs (Live · Opnames · Instellingen · Info) met onderstreping, één compact statusblok (verbinding, opslagbalk, camera's) en Uitloggen als icoonknop. "PiP alle" staat nu in de dashboardbalk van Live.
+- Alle pagina's gebruiken dezelfde paginabreedte (max. 1680px); Instellingen toont secties met titel links en velden rechts, Info gebruikt twee kolommen op brede schermen.
+- Camerakaarten tonen de naam altijd volledig (titel- en bedieningsrij onder elkaar op smalle tegels); de status luidt nu kort "REC · …".
+- Nieuw lettertype IBM Plex Sans met IBM Plex Mono; labels staan nu in de gewone letter met tabulaire cijfers, mono alleen nog voor tijden, duur en meetwaarden. Labels hebben meer binnenruimte.
+- Opnamelijst: cameranaam op een eigen regel, triggerlabels neutraal met een kleurmarkering, duur rechts uitgelijnd en de verwijderknop in een eigen kolom (zichtbaar bij hover/focus, altijd op touch).
 - README herschreven voor een publiek open-sourceproject; `SECURITY.md` uitgebreid met threat model en deployment-checklist.
 - Deploy-doel (`PI_HOST`, `PI_DIR`) wordt nu uit `.env` gelezen, zodat hostnamen buiten git blijven.
 - Testdata gebruikt generieke cameranamen en documentatie-IP-adressen (`192.0.2.0/24`) in plaats van echte hardware.
