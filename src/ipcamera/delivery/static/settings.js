@@ -38,35 +38,40 @@ function escapeHtml(str) {
 
 const dbfsToPct = (dbfs) => Math.max(0, Math.min(100, ((Number(dbfs) + 90) / 90) * 100));
 
-function describeRoomLevel(dbfs) {
-  if (dbfs <= -65) return "Erg stil";
-  if (dbfs <= -50) return "Rustig achtergrondgeluid";
-  if (dbfs <= -36) return "Normaal kamergeluid";
-  if (dbfs <= -22) return "Duidelijk geluid / spraak";
-  return "Hard geluid";
-}
+const {
+  describeSensitivity,
+  shortSensitivity,
+  sliderToSensitivity,
+  sensitivityToSlider,
+  describeRoomLevel,
+  dbfsToManualSensitivity,
+  manualSensitivityToDbfs,
+  autoAiConfidence,
+  manualNoiseFloorDbfs,
+  previewThresholdDbfs,
+} = window.AudioSensitivity;
+const thresholdPreview = window.AudioSensitivity.createPreviewHold();
 
-function describeSensitivity(pct) {
-  if (pct < 25) return "Laag (alleen harde geluiden)";
+const formatDbfs = (dbfs) => `${Number(dbfs).toFixed(1)} dBFS`;
+
+/** Friendly name for a vision sensitivity percentage (same bands as the audio slider). */
+function describeVisionSensitivity(pct) {
+  if (pct < 25) return "Laag (alleen dichtbij en zeker)";
   if (pct < 50) return "Rustig (minder snel aanslaan)";
   if (pct <= 70) return "Normaal (gebalanceerd)";
-  if (pct <= 85) return "Hoog (ook zachte geluiden)";
-  return "Maximaal (extra scherp)";
-}
-
-// Convert manual threshold (-60 dBFS very sensitive .. -15 dBFS strict) <-> 0..100% slider
-function dbfsToManualSensitivity(dbfs) {
-  return Math.max(0, Math.min(100, Math.round(((Number(dbfs) + 15) / -45) * 100)));
-}
-
-function manualSensitivityToDbfs(pct) {
-  return Math.round(-15 - (Number(pct) / 100) * 45);
+  if (pct <= 85) return "Hoog (ook verder weg)";
+  return "Maximaal (ook kleine of verre beweging)";
 }
 
 // Vision sensitivity 0..100% <-> (min_confidence 0.80..0.30, motion_threshold 0.020..0.003)
 function visionConfigToSensitivity(vis) {
   const conf = Number(vis?.min_confidence ?? 0.6);
   return Math.max(0, Math.min(100, Math.round(((0.8 - conf) / 0.5) * 100)));
+}
+
+/** Badge text for the vision slider; rises as the slider moves towards "Streng". */
+function formatVisionConfidence(minConfidence) {
+  return `≥ ${Math.round(Number(minConfidence) * 100)}% zeker`;
 }
 
 function sensitivityToVisionParams(pct) {
@@ -116,15 +121,15 @@ function scheduleDebounced(key, delayMs, fn) {
 
 function summarizeAudioShort(trig) {
   if (!trig || trig.mode === "off") return "Uit";
-  if (trig.auto_threshold) return `Auto ${trig.sensitivity_pct ?? 60}%`;
+  if (trig.auto_threshold) return `Auto · ${shortSensitivity(trig.sensitivity_pct ?? 60)}`;
   if (trig.mode === "ai") return "Slim";
   if (trig.mode === "ai_or_volume") return "Slim+";
-  return `${dbfsToManualSensitivity(trig.threshold_dbfs)}%`;
+  return `${trig.threshold_dbfs} dBFS`;
 }
 
 function summarizeVisionShort(vision) {
   if (!vision || !vision.enabled) return "Uit";
-  return `${visionConfigToSensitivity(vision)}%`;
+  return describeVisionSensitivity(visionConfigToSensitivity(vision)).split(" ")[0];
 }
 
 function summarizeCameraSubline(cam) {
@@ -490,7 +495,7 @@ function renderCameraDetail() {
             <label for="audio-sens-${escapeHtml(cam.id)}" class="slider-main-label" id="audio-sens-desc-${escapeHtml(cam.id)}">
               ${describeSensitivity(currentAudioSens)}
             </label>
-            <span class="slider-pct-badge mono" id="audio-sens-val-${escapeHtml(cam.id)}">${currentAudioSens}%</span>
+            <span class="slider-pct-badge mono" id="audio-sens-val-${escapeHtml(cam.id)}" title="Drempel waarboven een opname start">${isAutoAudio ? "Auto" : formatDbfs(trig.threshold_dbfs)}</span>
           </div>
           <input
             id="audio-sens-${escapeHtml(cam.id)}"
@@ -499,12 +504,13 @@ function renderCameraDetail() {
             min="0"
             max="100"
             step="5"
-            value="${currentAudioSens}"
+            value="${sensitivityToSlider(currentAudioSens)}"
+            aria-valuetext="${escapeHtml(describeSensitivity(currentAudioSens))}"
           />
           <div class="slider-scale-labels">
-            <span>Alleen hard geluid</span>
-            <span>Normaal</span>
             <span>Ook zacht geluid</span>
+            <span>Normaal</span>
+            <span>Alleen hard geluid</span>
           </div>
 
           <!-- Live Room Sound Meter -->
@@ -624,9 +630,9 @@ function renderCameraDetail() {
         <div class="friendly-slider-card">
           <div class="slider-top-row">
             <label for="vision-sens-${escapeHtml(cam.id)}" class="slider-main-label" id="vision-sens-desc-${escapeHtml(cam.id)}">
-              ${describeSensitivity(currentVisionSens)}
+              ${describeVisionSensitivity(currentVisionSens)}
             </label>
-            <span class="slider-pct-badge mono" id="vision-sens-val-${escapeHtml(cam.id)}">${currentVisionSens}%</span>
+            <span class="slider-pct-badge mono" id="vision-sens-val-${escapeHtml(cam.id)}" title="Minimale zekerheid van de herkenning">${formatVisionConfidence(vis.min_confidence ?? 0.6)}</span>
           </div>
           <input
             id="vision-sens-${escapeHtml(cam.id)}"
@@ -635,12 +641,13 @@ function renderCameraDetail() {
             min="0"
             max="100"
             step="5"
-            value="${currentVisionSens}"
+            value="${sensitivityToSlider(currentVisionSens)}"
+            aria-valuetext="${escapeHtml(describeVisionSensitivity(currentVisionSens))}"
           />
           <div class="slider-scale-labels">
-            <span>Streng (dichtbij &amp; zeker)</span>
-            <span>Normaal</span>
             <span>Gevoelig (ook ver weg)</span>
+            <span>Normaal</span>
+            <span>Streng (dichtbij &amp; zeker)</span>
           </div>
         </div>
 
@@ -829,7 +836,12 @@ function bindCameraInteractiveControls(cam) {
   // --- 1. Audio Pane (Instant / Debounced Auto-Save) ---
   const audioPane = document.getElementById(`audio-pane-${camId}`);
   const audioSensSlider = document.getElementById(`audio-sens-${camId}`);
-  const audioSensVal = document.getElementById(`audio-sens-val-${camId}`);
+  /** Puts the slider, its name and its screen-reader text on a stored sensitivity. */
+  const showAudioSensitivity = (pct) => {
+    audioSensSlider.value = String(sensitivityToSlider(pct));
+    audioSensDesc.textContent = describeSensitivity(pct);
+    audioSensSlider.setAttribute("aria-valuetext", describeSensitivity(pct));
+  };
   const audioSensDesc = document.getElementById(`audio-sens-desc-${camId}`);
   const audioAutoHelp = document.getElementById(`audio-auto-help-${camId}`);
   const advThreshInput = document.getElementById(`adv-thresh-${camId}`);
@@ -856,7 +868,7 @@ function bindCameraInteractiveControls(cam) {
     const payload = {
       mode,
       auto_threshold: isAutoMode,
-      sensitivity_pct: Number(audioSensSlider.value),
+      sensitivity_pct: sliderToSensitivity(audioSensSlider.value),
       threshold_dbfs: Number(advThreshInput.value),
       ai_noise_floor_dbfs: Number(advFloorInput.value),
       ai_min_confidence: Number(advAiConfInput.value || 0.4),
@@ -923,9 +935,9 @@ function bindCameraInteractiveControls(cam) {
       const nextSens = isAutoMode
         ? Number(currentTrig.sensitivity_pct ?? 60)
         : dbfsToManualSensitivity(advThreshInput.value);
-      audioSensSlider.value = String(nextSens);
-      audioSensVal.textContent = `${nextSens}%`;
-      audioSensDesc.textContent = describeSensitivity(nextSens);
+      showAudioSensitivity(nextSens);
+      thresholdPreview.set(camId, isAutoMode, nextSens);
+      paintThresholdPreview(camId, isAutoMode, nextSens);
       audioAutoHelp.textContent = isAutoMode
         ? "Past zich continu aan op het rustige achtergrondgeluid in deze ruimte, zodat airco, regen of verkeer geen valse opnames geeft."
         : "Vaste gevoeligheid. Gebruik de schuifregelaar terwijl je naar de live geluidsbalk kijkt.";
@@ -935,26 +947,17 @@ function bindCameraInteractiveControls(cam) {
 
   // Friendly audio sensitivity slider
   audioSensSlider.addEventListener("input", () => {
-    const pct = Number(audioSensSlider.value);
-    audioSensVal.textContent = `${pct}%`;
-    audioSensDesc.textContent = describeSensitivity(pct);
+    const pct = sliderToSensitivity(audioSensSlider.value);
+    showAudioSensitivity(pct);
     if (isAutoMode) {
-      const mappedConf = Number((0.65 - (pct / 100) * 0.4).toFixed(2));
-      advAiConfInput.value = String(mappedConf);
-      const live = liveAudioTelemetry.get(camId);
-      if (live && live.ambient != null) {
-        const previewThresh = Math.max(-65, Math.min(-8, live.ambient + (22 - 0.18 * pct)));
-        const threshMarker = document.getElementById(`settings-meter-thresh-${camId}`);
-        if (threshMarker) threshMarker.style.left = `${dbfsToPct(previewThresh)}%`;
-      }
+      advAiConfInput.value = String(autoAiConfidence(pct));
     } else {
       const nextDbfs = manualSensitivityToDbfs(pct);
-      const nextFloor = Math.max(-80, Math.min(-20, nextDbfs - 15));
       advThreshInput.value = String(nextDbfs);
-      advFloorInput.value = String(nextFloor);
-      const threshMarker = document.getElementById(`settings-meter-thresh-${camId}`);
-      if (threshMarker) threshMarker.style.left = `${dbfsToPct(nextDbfs)}%`;
+      advFloorInput.value = String(manualNoiseFloorDbfs(nextDbfs));
     }
+    thresholdPreview.set(camId, isAutoMode, pct);
+    paintThresholdPreview(camId, isAutoMode, pct);
     scheduleDebounced(`audio-sens-${camId}`, 350, collectAndSaveAudio);
   });
 
@@ -984,9 +987,9 @@ function bindCameraInteractiveControls(cam) {
     inp.addEventListener("change", () => {
       if (inp.name === "threshold_dbfs" && !isAutoMode) {
         const pct = dbfsToManualSensitivity(inp.value);
-        audioSensSlider.value = String(pct);
-        audioSensVal.textContent = `${pct}%`;
-        audioSensDesc.textContent = describeSensitivity(pct);
+        showAudioSensitivity(pct);
+        thresholdPreview.set(camId, false, pct);
+        paintThresholdPreview(camId, false, pct);
       }
       collectAndSaveAudio();
     });
@@ -997,6 +1000,13 @@ function bindCameraInteractiveControls(cam) {
   const visionEnabledCb = visionPane.querySelector('input[name="vision_enabled"]');
   const visionSensSlider = document.getElementById(`vision-sens-${camId}`);
   const visionSensVal = document.getElementById(`vision-sens-val-${camId}`);
+  /** Puts the vision slider, its name and badge on a sensitivity and its confidence. */
+  const showVisionSensitivity = (pct, minConfidence) => {
+    visionSensSlider.value = String(sensitivityToSlider(pct));
+    visionSensVal.textContent = formatVisionConfidence(minConfidence);
+    visionSensDesc.textContent = describeVisionSensitivity(pct);
+    visionSensSlider.setAttribute("aria-valuetext", describeVisionSensitivity(pct));
+  };
   const visionSensDesc = document.getElementById(`vision-sens-desc-${camId}`);
   const visConfInput = document.getElementById(`vis-conf-${camId}`);
   const visMotInput = document.getElementById(`vis-mot-${camId}`);
@@ -1046,10 +1056,9 @@ function bindCameraInteractiveControls(cam) {
   });
 
   visionSensSlider.addEventListener("input", () => {
-    const pct = Number(visionSensSlider.value);
-    visionSensVal.textContent = `${pct}%`;
-    visionSensDesc.textContent = describeSensitivity(pct);
+    const pct = sliderToSensitivity(visionSensSlider.value);
     const mapped = sensitivityToVisionParams(pct);
+    showVisionSensitivity(pct, mapped.min_confidence);
     visConfInput.value = String(mapped.min_confidence);
     visMotInput.value = String(mapped.motion_threshold);
     scheduleDebounced(`vision-sens-${camId}`, 350, collectAndSaveVision);
@@ -1083,9 +1092,7 @@ function bindCameraInteractiveControls(cam) {
     inp.addEventListener("change", () => {
       if (inp.name === "min_confidence") {
         const pct = visionConfigToSensitivity({ min_confidence: inp.value });
-        visionSensSlider.value = String(pct);
-        visionSensVal.textContent = `${pct}%`;
-        visionSensDesc.textContent = describeSensitivity(pct);
+        showVisionSensitivity(pct, inp.value);
       }
       collectAndSaveVision();
     });
@@ -1173,8 +1180,9 @@ function paintLiveTelemetryIntoSettings(camId) {
   if (!fillEl) return;
 
   fillEl.style.width = `${dbfsToPct(data.rms)}%`;
-  if (threshEl && data.threshold != null) {
-    threshEl.style.left = `${dbfsToPct(data.threshold)}%`;
+  const threshold = thresholdPreview.resolve(camId, data.threshold, data.ambient);
+  if (threshEl && threshold != null) {
+    threshEl.style.left = `${dbfsToPct(threshold)}%`;
   }
   if (ambEl) {
     if (data.ambient != null && data.ambient > -89) {
@@ -1185,11 +1193,25 @@ function paintLiveTelemetryIntoSettings(camId) {
     }
   }
   if (descEl) {
-    descEl.textContent = `Nu in de ruimte: ${describeRoomLevel(data.rms)}`;
+    descEl.textContent = `Nu in de ruimte: ${describeRoomLevel(data.rms)} · ${formatDbfs(data.rms)}`;
   }
-  if (metaEl) {
-    metaEl.textContent = data.auto ? "Auto-drempel actief" : "Vaste drempel";
-  }
+  if (metaEl) metaEl.textContent = data.auto ? "Auto-drempel" : "Vaste drempel";
+  paintThresholdBadge(camId, threshold);
+}
+
+function paintThresholdBadge(camId, threshold) {
+  const badgeEl = document.getElementById(`audio-sens-val-${camId}`);
+  if (badgeEl && threshold != null) badgeEl.textContent = formatDbfs(threshold);
+}
+
+/** Moves the threshold marker and label to a slider position before the server confirms it. */
+function paintThresholdPreview(camId, isAuto, pct) {
+  const live = liveAudioTelemetry.get(camId);
+  const threshold = previewThresholdDbfs(isAuto, pct, live?.ambient ?? null);
+  if (threshold == null) return;
+  const threshEl = document.getElementById(`settings-meter-thresh-${camId}`);
+  if (threshEl) threshEl.style.left = `${dbfsToPct(threshold)}%`;
+  paintThresholdBadge(camId, threshold);
 }
 
 function connectSettingsTelemetryWs() {

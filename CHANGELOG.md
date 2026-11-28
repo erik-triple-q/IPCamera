@@ -21,11 +21,15 @@ Het formaat is gebaseerd op [Keep a Changelog](https://keepachangelog.com/nl/1.1
 - README herschreven voor een publiek open-sourceproject; `SECURITY.md` uitgebreid met threat model en deployment-checklist.
 - Deploy-doel (`PI_HOST`, `PI_DIR`) wordt nu uit `.env` gelezen, zodat hostnamen buiten git blijven.
 - Testdata gebruikt generieke cameranamen en documentatie-IP-adressen (`192.0.2.0/24`) in plaats van echte hardware.
+- De geluidsschuif op de live-tegel werkt nu hetzelfde als in Instellingen en beweegt mee met de drempelmarkering in de meter: links "Ook zacht geluid", rechts "Alleen hard geluid". In plaats van een percentage tonen beide nu de drempel in dBFS en het geluidsniveau in woorden én dBFS.
+- De beeldschuif in Instellingen gebruikt nu eigen omschrijvingen (bv. "Hoog (ook verder weg)") in plaats van de geluidsteksten, en loopt net als de geluidsschuif van gevoelig (links) naar streng (rechts). Het percentage is vervangen door de minimale herkenningszekerheid (bv. "≥ 55% zeker").
 
 ### Fixed
 
 - Live-tegels nemen standaard de beeldverhouding van de camerastream over, zodat 4:3-camera's (zoals de RLC-520A en MPS5020) niet langer zwarte balken links en rechts tonen.
 - Een onbereikbare camera wordt niet meer eindeloos snel opnieuw geprobeerd: na 3 pogingen toont de tegel "Niet bereikbaar" en volgt elke minuut één stille controle (direct bij netwerkherstel, tabfocus of "Opnieuw proberen"), zodat de stream vanzelf terugkomt.
+- De drempelmarkering in de geluidsmeter volgt de schuif nu direct, ook in Auto-modus, in plaats van terug te springen naar de oude waarde tot er is opgeslagen. Op de live-tegel past de schuif in Auto-modus nu de gevoeligheid aan in plaats van een vaste drempel die daar niet gebruikt werd.
+- Auto-drempel: "Alleen hard geluid" betekent nu echt hard geluid (−15 dBFS). Voorheen lag de strengste stand maximaal 22 dB boven het achtergrondgeluid, waardoor in een stille kamer zingen of praten al een opname startte. De standaardstand blijft vrijwel gelijk.
 
 ### Security
 

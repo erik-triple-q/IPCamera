@@ -896,11 +896,19 @@ const VISION_CLASS_LABELS = {
 };
 
 const cameraStateMap = new Map();
+const audioThresholdPreview = AudioSensitivity.createPreviewHold();
+const latestAmbientDbfs = new Map(); // camId -> measured room floor, for auto-threshold previews
+
+/** Slider readout in loudness terms, e.g. "Gebalanceerd" or "Alleen harde geluiden". */
+function formatSensitivity(pct) {
+  const detail = AudioSensitivity.describeSensitivity(pct).match(/\((.+)\)/)?.[1] ?? "";
+  return detail.charAt(0).toUpperCase() + detail.slice(1);
+}
 
 function formatAudioSummary(trig) {
   if (trig.mode === "off" || !trig.enabled) return "Geluid: Uit";
   const sensPart = trig.auto_threshold
-    ? `Auto (${trig.sensitivity_pct ?? 60}%)`
+    ? `Auto · ${AudioSensitivity.shortSensitivity(trig.sensitivity_pct ?? 60)}`
     : `${trig.threshold_dbfs} dBFS`;
   if (trig.mode === "volume") return `Geluid: ${sensPart}`;
   const classes = (trig.ai_classes || []).map((c) => AI_CLASS_LABELS[c] || c);
@@ -908,7 +916,7 @@ function formatAudioSummary(trig) {
   if (trig.mode === "ai_or_volume") {
     return `Geluid: ${label} · ${sensPart}`;
   }
-  return `Geluid: ${label} (${trig.auto_threshold ? `Auto ${trig.sensitivity_pct ?? 60}%` : `≥ ${trig.ai_noise_floor_dbfs ?? -60} dBFS`})`;
+  return `Geluid: ${label} (${trig.auto_threshold ? `Auto · ${AudioSensitivity.shortSensitivity(trig.sensitivity_pct ?? 60)}` : `≥ ${trig.ai_noise_floor_dbfs ?? -60} dBFS`})`;
 }
 
 function formatVisionSummary(vision) {
@@ -1004,7 +1012,10 @@ function renderCameraCard(cam) {
 
   const activeThresh = trig.mode === "ai" ? (trig.ai_noise_floor_dbfs ?? -60) : trig.threshold_dbfs;
   const threshTitle =
-    trig.mode === "ai" ? "Ruisvloer" : trig.mode === "ai_or_volume" ? "Vangnet" : "Drempel";
+    trig.mode === "ai"
+      ? "Ruisvloer"
+      : `${trig.mode === "ai_or_volume" ? "Vangnet" : "Drempel"}${trig.auto_threshold ? " (auto)" : ""}`;
+  const audioSens = AudioSensitivity.sensitivityForTrigger(trig);
   const threshPct = dbfsToPercent(activeThresh);
   const noiseFloorMarker =
     trig.mode === "ai_or_volume"
@@ -1012,7 +1023,7 @@ function renderCameraCard(cam) {
       : "";
   const badgeText = anyTriggerActive ? "idle" : "triggers uit";
   const badgeClass = anyTriggerActive ? "state-badge" : "state-badge disabled";
-  const sliderLabel = trig.mode === "ai_or_volume" ? "Vangnet (dBFS)" : "Drempelwaarde (dBFS)";
+  const sliderLabel = trig.mode === "ai_or_volume" ? "Vangnet" : "Drempel";
   const settingsUrl = `/settings?camera_id=${encodeURIComponent(cam.id)}#triggers`;
 
   const displayTitle = cam.title || cam.name;
@@ -1145,7 +1156,7 @@ function renderCameraCard(cam) {
       </div>
       <div class="meter-bar${audioActive ? "" : " hidden"}" id="meter-bar-${cam.id}">
         <div class="meter-info mono">
-          <span>Audio: <strong id="rms-${cam.id}">-90.0</strong> dBFS</span>
+          <span>Audio: <strong id="rms-${cam.id}">-90.0</strong> dBFS <span class="meter-room" id="room-${cam.id}"></span></span>
           <span>${threshTitle}: <strong id="thresh-label-${cam.id}">${activeThresh.toFixed(1)}</strong> dBFS</span>
         </div>
         <div class="meter-track">
@@ -1160,12 +1171,13 @@ function renderCameraCard(cam) {
           id="thresh-range-${cam.id}"
           class="threshold-range"
           type="range"
-          min="-80"
-          max="-5"
-          step="1"
-          value="${trig.threshold_dbfs}"
+          min="0"
+          max="100"
+          step="5"
+          value="${AudioSensitivity.sensitivityToSlider(audioSens)}"
+          aria-valuetext="${formatSensitivity(audioSens)}"
         />
-        <span class="mono threshold-status" id="thresh-save-${cam.id}">${trig.threshold_dbfs} dBFS</span>
+        <span class="threshold-status" id="thresh-save-${cam.id}">${formatSensitivity(audioSens)}</span>
       </div>
     </div>
     <div class="clips-drawer hidden" id="clips-drawer-${cam.id}">
@@ -1271,31 +1283,58 @@ function renderCameraCard(cam) {
   const threshSave = card.querySelector(`#thresh-save-${cam.id}`);
 
   if (rangeInput) {
+    let savedResetTimer = null;
+    const isAutoNow = () => Boolean(cameraStateMap.get(cam.id)?.audio_trigger.auto_threshold);
+    const showSensitivity = (pct) => {
+      const text = formatSensitivity(pct);
+      threshSave.textContent = text;
+      rangeInput.setAttribute("aria-valuetext", text);
+    };
+
     rangeInput.addEventListener("input", () => {
-      const val = Number(rangeInput.value);
-      threshLabel.textContent = val.toFixed(1);
-      threshLine.style.left = `${dbfsToPercent(val)}%`;
-      threshSave.textContent = `${val} dBFS`;
+      const pct = AudioSensitivity.sliderToSensitivity(rangeInput.value);
+      const isAuto = isAutoNow();
+      clearTimeout(savedResetTimer);
+      showSensitivity(pct);
       threshSave.style.color = "";
+      audioThresholdPreview.set(cam.id, isAuto, pct);
+      const preview = AudioSensitivity.previewThresholdDbfs(
+        isAuto,
+        pct,
+        latestAmbientDbfs.get(cam.id) ?? null,
+      );
+      if (preview != null) {
+        threshLabel.textContent = preview.toFixed(1);
+        threshLine.style.left = `${dbfsToPercent(preview)}%`;
+      }
     });
 
     rangeInput.addEventListener("change", async () => {
-      const val = Number(rangeInput.value);
+      const pct = AudioSensitivity.sliderToSensitivity(rangeInput.value);
+      const isAuto = isAutoNow();
+      audioThresholdPreview.set(cam.id, isAuto, pct);
       threshSave.textContent = "Opslaan…";
       const res = await fetch(`/api/cameras/${cam.id}/trigger`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ threshold_dbfs: val }),
+        body: JSON.stringify(AudioSensitivity.triggerPatchForSensitivity(isAuto, pct)),
       });
       if (res.ok) {
-        threshSave.textContent = `${val} dBFS · Opgeslagen`;
+        const updated = await res.json();
+        const current = cameraStateMap.get(cam.id);
+        if (current && updated.audio_trigger) {
+          cameraStateMap.set(cam.id, { ...current, audio_trigger: updated.audio_trigger });
+          const chip = document.getElementById(`audio-summary-${cam.id}`);
+          if (chip) chip.textContent = formatAudioSummary(updated.audio_trigger);
+        }
+        threshSave.textContent = "Opgeslagen";
         threshSave.style.color = "var(--ok)";
       } else {
         threshSave.textContent = "Fout bij opslaan";
         threshSave.style.color = "var(--danger)";
       }
-      setTimeout(() => {
-        threshSave.textContent = `${val} dBFS`;
+      savedResetTimer = setTimeout(() => {
+        showSensitivity(AudioSensitivity.sliderToSensitivity(rangeInput.value));
         threshSave.style.color = "";
       }, 2000);
     });
@@ -1552,6 +1591,7 @@ function connectAudioWs() {
       return;
     }
     camUi.smoothedRms = camUi.smoothedRms * 0.55 + msg.rms_dbfs * 0.45;
+    if (msg.ambient_dbfs != null) latestAmbientDbfs.set(msg.camera_id, msg.ambient_dbfs);
 
     const rmsEl = document.getElementById(`rms-${msg.camera_id}`);
     const fillEl = document.getElementById(`fill-${msg.camera_id}`);
@@ -1563,15 +1603,22 @@ function connectAudioWs() {
     if (rmsEl && nowMs - camUi.lastRmsAt >= 300) {
       camUi.lastRmsAt = nowMs;
       rmsEl.textContent = camUi.smoothedRms.toFixed(1);
+      const roomEl = document.getElementById(`room-${msg.camera_id}`);
+      if (roomEl) roomEl.textContent = `· ${AudioSensitivity.describeRoomLevel(camUi.smoothedRms)}`;
     }
     if (fillEl && nowMs - camUi.lastFillAt >= 120) {
       camUi.lastFillAt = nowMs;
       fillEl.style.width = `${dbfsToPercent(camUi.smoothedRms)}%`;
-      if (msg.threshold_dbfs != null) {
+      const threshold = audioThresholdPreview.resolve(
+        msg.camera_id,
+        msg.threshold_dbfs,
+        msg.ambient_dbfs ?? null,
+      );
+      if (threshold != null) {
         const threshLineEl = document.getElementById(`thresh-line-${msg.camera_id}`);
         const threshLblEl = document.getElementById(`thresh-label-${msg.camera_id}`);
-        if (threshLineEl) threshLineEl.style.left = `${dbfsToPercent(msg.threshold_dbfs)}%`;
-        if (threshLblEl) threshLblEl.textContent = Number(msg.threshold_dbfs).toFixed(1);
+        if (threshLineEl) threshLineEl.style.left = `${dbfsToPercent(threshold)}%`;
+        if (threshLblEl) threshLblEl.textContent = Number(threshold).toFixed(1);
       }
     }
     if (aiEl) {

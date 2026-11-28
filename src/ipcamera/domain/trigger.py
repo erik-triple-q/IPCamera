@@ -6,6 +6,9 @@ from enum import StrEnum
 
 from ipcamera.domain.models import AudioLevelSample, AudioTriggerConfig, TriggerMode
 
+_AUTO_MIN_MARGIN_DB = 4.0
+_AUTO_LOUD_THRESHOLD_DBFS = -15.0
+
 
 class TriggerState(StrEnum):
     """Lifecycle states of the audio trigger detector."""
@@ -69,8 +72,13 @@ class AudioTriggerDetector:
         """Return the active volume threshold (adaptive when auto_threshold is on)."""
         if not self._config.auto_threshold or self._ambient_dbfs is None:
             return self._config.threshold_dbfs
-        margin_db = 22.0 - 0.18 * self._config.sensitivity_pct
-        return round(max(-65.0, min(-8.0, self._ambient_dbfs + margin_db)), 1)
+        # Interpolate from "just above the room" (100%) to "only loud sound" (0%). The quadratic
+        # curve keeps the middle of the slider close to the room so normal speech still triggers,
+        # while the strict end reaches a fixed loud level regardless of how quiet the room is.
+        most_sensitive = self._ambient_dbfs + _AUTO_MIN_MARGIN_DB
+        strictness = (1.0 - self._config.sensitivity_pct / 100.0) ** 2
+        span = max(0.0, _AUTO_LOUD_THRESHOLD_DBFS - most_sensitive)
+        return round(most_sensitive + strictness * span, 1)
 
     @property
     def effective_ai_gate_dbfs(self) -> float:

@@ -220,3 +220,32 @@ def test_auto_threshold_sensitivity_slider_scales_headroom() -> None:
     high_sens.process(_sample(t0, -58.0))
 
     assert high_sens.effective_threshold_dbfs < low_sens.effective_threshold_dbfs
+
+
+def _detector_in_room(ambient_dbfs: float, sensitivity_pct: int) -> AudioTriggerDetector:
+    cfg = AudioTriggerConfig(
+        auto_threshold=True, sensitivity_pct=sensitivity_pct, min_duration_seconds=0.0
+    )
+    detector = AudioTriggerDetector(cfg)
+    detector.process(_sample(datetime(2026, 11, 16, 18, 0, 0, tzinfo=UTC), ambient_dbfs))
+    return detector
+
+
+def test_auto_threshold_when_least_sensitive_in_quiet_room_ignores_singing() -> None:
+    detector = _detector_in_room(-78.0, sensitivity_pct=0)
+
+    decision = detector.process(_sample(datetime(2026, 11, 16, 18, 0, 1, tzinfo=UTC), -35.0))
+
+    assert decision.action == TriggerAction.NONE
+
+
+def test_auto_threshold_when_least_sensitive_requires_loud_sound() -> None:
+    detector = _detector_in_room(-78.0, sensitivity_pct=0)
+
+    assert detector.effective_threshold_dbfs == -15.0
+
+
+def test_auto_threshold_when_most_sensitive_sits_just_above_ambient() -> None:
+    detector = _detector_in_room(-78.0, sensitivity_pct=100)
+
+    assert detector.effective_threshold_dbfs == -74.0
