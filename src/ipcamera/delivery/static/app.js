@@ -527,7 +527,11 @@ function supportedMseCodecs() {
   );
 }
 
-const STREAM_RETRY_DELAYS_MS = [3000, 5000, 8000, 12000, 20000];
+const STREAM_RETRY_DELAYS_MS = [3000, 5000, 8000];
+// After this many failed attempts in a row we stop hammering an unreachable camera and fall back to
+// one quiet probe per minute (plus immediate probes on "online"/tab focus or a manual retry).
+const STREAM_MAX_ATTEMPTS = 3;
+const STREAM_OFFLINE_PROBE_MS = 60000;
 const STREAM_STARTUP_TIMEOUT_MS = 18000;
 const STREAM_STALL_TIMEOUT_MS = 25000;
 const activeStreams = new Map();
@@ -537,17 +541,45 @@ function nextRetryDelay(attempt) {
   return base + Math.floor(Math.random() * 500);
 }
 
+function isStreamProbe(cameraId, attempt) {
+  return attempt >= STREAM_MAX_ATTEMPTS - 1 && streamHealthMap.get(cameraId) === "unreachable";
+}
+
+/** Marks the stream offline and schedules the next start; gives up fast retries after the cap. */
+function scheduleStreamRestart(cameraId, statusEl, reason, nextAttempt, restart) {
+  let timer = null;
+  const unreachable = nextAttempt >= STREAM_MAX_ATTEMPTS;
+  const restartNow = () => {
+    clearTimeout(timer);
+    restart(unreachable ? STREAM_MAX_ATTEMPTS - 1 : nextAttempt);
+  };
+  if (unreachable) {
+    streamHealthMap.set(cameraId, "unreachable");
+    statusEl.textContent = "Niet bereikbaar";
+    statusEl.title = `Gestopt na ${STREAM_MAX_ATTEMPTS} pogingen; controleert elke minuut opnieuw`;
+    timer = setTimeout(restartNow, STREAM_OFFLINE_PROBE_MS);
+  } else {
+    streamHealthMap.set(cameraId, "offline");
+    statusEl.textContent = `Herverbinden ${nextAttempt + 1}/${STREAM_MAX_ATTEMPTS}…`;
+    statusEl.title = reason;
+    timer = setTimeout(restartNow, nextRetryDelay(nextAttempt));
+  }
+  activeStreams.set(cameraId, {
+    stop: () => clearTimeout(timer),
+    checkHealth: unreachable ? restartNow : () => {},
+  });
+  renderDashboardAlerts();
+}
+
 function startHlsStream(cameraId, videoEl, statusEl, attempt = 0) {
   const prev = activeStreams.get(cameraId);
   if (prev) prev.stop();
 
   let closed = false;
-  let retryTimer = null;
   let startupTimer = null;
 
   const stop = () => {
     closed = true;
-    clearTimeout(retryTimer);
     clearTimeout(startupTimer);
     videoEl.removeEventListener("playing", onPlaying);
     videoEl.removeEventListener("loadeddata", onPlaying);
@@ -557,14 +589,9 @@ function startHlsStream(cameraId, videoEl, statusEl, attempt = 0) {
   const scheduleRetry = (reason) => {
     if (closed) return;
     stop();
-    streamHealthMap.set(cameraId, "offline");
-    renderDashboardAlerts();
-    const delay = nextRetryDelay(attempt);
-    statusEl.textContent = `${reason} (${attempt + 1})…`;
-    statusEl.title = statusEl.textContent;
-    retryTimer = setTimeout(() => {
-      startHlsStream(cameraId, videoEl, statusEl, attempt + 1);
-    }, delay);
+    scheduleStreamRestart(cameraId, statusEl, reason, attempt + 1, (next) =>
+      startHlsStream(cameraId, videoEl, statusEl, next),
+    );
   };
 
   const onPlaying = () => {
@@ -591,7 +618,9 @@ function startHlsStream(cameraId, videoEl, statusEl, attempt = 0) {
     },
   });
 
-  statusEl.textContent = attempt > 0 ? `Verbinden (HLS, poging ${attempt + 1})…` : "Verbinden (HLS)…";
+  if (!isStreamProbe(cameraId, attempt)) {
+    statusEl.textContent = "Verbinden (HLS)…";
+  }
   muteVideoElement(videoEl);
   videoEl.addEventListener("playing", onPlaying);
   videoEl.addEventListener("loadeddata", onPlaying);
@@ -617,7 +646,10 @@ function startMseStream(cameraId, videoEl, statusEl, attempt = 0) {
   const prev = activeStreams.get(cameraId);
   if (prev) prev.stop();
 
-  statusEl.textContent = attempt > 0 ? `Herverbinden (poging ${attempt + 1})…` : "Verbinden (MSE)…";
+  if (!isStreamProbe(cameraId, attempt)) {
+    statusEl.textContent =
+      attempt > 0 ? `Herverbinden ${attempt + 1}/${STREAM_MAX_ATTEMPTS}…` : "Verbinden (MSE)…";
+  }
   muteVideoElement(videoEl);
 
   const MS = mediaSourceImpl();
@@ -638,7 +670,6 @@ function startMseStream(cameraId, videoEl, statusEl, attempt = 0) {
   let sb = null;
   let queue = [];
   let closed = false;
-  let retryTimer = null;
   let startupTimer = null;
   let stallInterval = null;
   let lastFrameTime = Date.now();
@@ -662,7 +693,6 @@ function startMseStream(cameraId, videoEl, statusEl, attempt = 0) {
 
   const stop = () => {
     closed = true;
-    clearTimeout(retryTimer);
     clearTimeout(startupTimer);
     clearInterval(stallInterval);
     videoEl.removeEventListener("playing", markLive);
@@ -680,15 +710,10 @@ function startMseStream(cameraId, videoEl, statusEl, attempt = 0) {
   const scheduleRetry = (reason) => {
     if (closed) return;
     stop();
-    streamHealthMap.set(cameraId, "offline");
-    renderDashboardAlerts();
     const nextAttempt = hasPlayed ? 0 : attempt + 1;
-    const delay = nextRetryDelay(nextAttempt);
-    statusEl.textContent = `${reason}${nextAttempt > 0 ? ` (poging ${nextAttempt})` : ""}…`;
-    statusEl.title = statusEl.textContent;
-    retryTimer = setTimeout(() => {
-      startMseStream(cameraId, videoEl, statusEl, nextAttempt);
-    }, delay);
+    scheduleStreamRestart(cameraId, statusEl, reason, nextAttempt, (next) =>
+      startMseStream(cameraId, videoEl, statusEl, next),
+    );
   };
 
   const onVideoError = () => {
@@ -1790,21 +1815,27 @@ function renderDashboardAlerts() {
   if (!dashboardAlerts) return;
   const alerts = [];
 
-  const offlineIds = orderedCameraIds.filter((id) => streamHealthMap.get(id) === "offline");
+  const offlineIds = orderedCameraIds.filter((id) => {
+    const health = streamHealthMap.get(id);
+    return health === "offline" || health === "unreachable";
+  });
   if (offlineIds.length > 0) {
+    const allUnreachable = offlineIds.every((id) => streamHealthMap.get(id) === "unreachable");
     const names = offlineIds.map((id) => {
       const cam = cameraStateMap.get(id);
       return cam ? cam.title || cam.name : id;
     });
     const label =
       offlineIds.length === 1
-        ? `Stream verbroken: ${names[0]} (herverbinden…)`
+        ? allUnreachable
+          ? `${names[0]} niet bereikbaar (controleert elke minuut)`
+          : `Stream verbroken: ${names[0]} (herverbinden…)`
         : `${offlineIds.length} camera's offline: ${names.join(", ")}`;
     alerts.push({
       severity: "danger",
       text: label,
       actionType: "reconnect-offline",
-      actionLabel: "Herverbinden",
+      actionLabel: allUnreachable ? "Opnieuw proberen" : "Herverbinden",
     });
   }
 
