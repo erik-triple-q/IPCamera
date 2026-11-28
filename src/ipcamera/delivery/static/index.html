@@ -17,7 +17,7 @@
   <link
     href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap"
     rel="stylesheet" />
-  <link rel="stylesheet" href="/static/styles.css?v=50" />
+  <link rel="stylesheet" href="/static/styles.css?v=53" />
 </head>
 
 <body>
@@ -34,7 +34,6 @@
         <span class="brand-name">IPCamera</span>
       </a>
       <nav class="nav-pills" aria-label="Hoofdmenu">
-        <a href="/" class="nav-pill active">Live</a>
         <a href="/recordings" class="nav-pill">Opnames</a>
         <a href="/settings" class="nav-pill">Instellingen</a>
         <a href="/info" class="nav-pill">Info</a>
@@ -61,6 +60,16 @@
   </header>
 
   <main class="live-main">
+    <section id="dashboard-alerts" class="dashboard-alerts hidden" aria-live="polite"></section>
+    <section id="dashboard-strip" class="dashboard-strip" aria-label="Dashboard samenvatting">
+      <div class="activity-summary">
+        <span id="latest-event-slot" class="latest-event-slot">Laatste opname laden…</span>
+        <span id="today-clips-chip" class="today-chip mono" title="Aantal opnames vandaag">Vandaag: 0</span>
+      </div>
+      <button id="toggle-all-triggers" class="btn-secondary btn-all-triggers hidden" type="button">
+        Triggers pauzeren
+      </button>
+    </section>
     <div id="camera-grid" class="camera-grid">
       <div class="skeleton-camera-card" aria-hidden="true"></div>
       <div class="skeleton-camera-card" aria-hidden="true"></div>
@@ -69,7 +78,8 @@
 
   <script src="/static/camera-identity.js?v=1" defer></script>
 
-  <script src="/static/app.js?v=58" defer></script>
+  <script src="/static/display-preferences.js?v=1" defer></script>
+  <script src="/static/app.js?v=61" defer></script>
 </body>
 
 </html>

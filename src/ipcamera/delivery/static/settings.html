@@ -33,7 +33,6 @@
         <span class="brand-name">IPCamera</span>
       </a>
       <nav class="nav-pills" aria-label="Hoofdmenu">
-        <a href="/" class="nav-pill">Live</a>
         <a href="/recordings" class="nav-pill">Opnames</a>
         <a href="/settings" class="nav-pill active">Instellingen</a>
         <a href="/info" class="nav-pill">Info</a>
@@ -66,6 +65,19 @@
             </div>
             <span class="settings-nav-cam-badges">
               <span class="cam-status-dot" id="notif-dot" title="Uit" aria-hidden="true"></span>
+              <svg class="settings-inline-chevron" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polyline points="6 9 12 15 18 9" />
+              </svg>
+            </span>
+          </button>
+        </div>
+        <div id="display-nav-wrap" class="settings-notif-wrap">
+          <button type="button" id="nav-display-btn" class="settings-nav-item" aria-expanded="false">
+            <div class="settings-nav-item-main">
+              <span class="settings-nav-title">Weergave</span>
+              <span class="settings-nav-sub" id="display-summary">Beeld volgt camera</span>
+            </div>
+            <span class="settings-nav-cam-badges">
               <svg class="settings-inline-chevron" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <polyline points="6 9 12 15 18 9" />
               </svg>
@@ -326,12 +338,36 @@
           </div>
         </form>
       </div>
+
+      <div id="display-panel" class="settings-panel hidden">
+        <div class="settings-detail-header">
+          <div>
+            <h2>Weergave</h2>
+            <p class="panel-sub">Deze keuze geldt alleen voor dit apparaat en deze browser.</p>
+          </div>
+        </div>
+
+        <div class="settings-form-stack">
+          <section class="settings-group">
+            <div class="settings-group-head">
+              <h3 class="settings-group-title">Live-beeld</h3>
+              <p class="form-section-help">Toont alle camera's in even grote 16:9-vakken. Camera's met een ander formaat krijgen dan zwarte balken.</p>
+            </div>
+            <label class="checkbox-row">
+              <input type="checkbox" id="display-equal-tiles" />
+              <span>Gelijke tegels (16:9)</span>
+            </label>
+            <div class="setup-status-banner mono hidden" id="display-msg" role="status" aria-live="polite"></div>
+          </section>
+        </div>
+      </div>
     </section>
   </main>
 
   <script src="/static/camera-identity.js?v=1" defer></script>
 
-  <script src="/static/settings.js?v=31" defer></script>
+  <script src="/static/display-preferences.js?v=1" defer></script>
+  <script src="/static/settings.js?v=32" defer></script>
 </body>
 
 </html>

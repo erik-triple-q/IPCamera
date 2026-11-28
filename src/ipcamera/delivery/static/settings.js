@@ -3,12 +3,15 @@ const settingsDetail = document.getElementById("settings-detail");
 const cameraNavList = document.getElementById("settings-camera-nav");
 const notifNavWrap = document.getElementById("notif-nav-wrap");
 const navNotificationsBtn = document.getElementById("nav-notifications-btn");
+const displayNavWrap = document.getElementById("display-nav-wrap");
+const navDisplayBtn = document.getElementById("nav-display-btn");
 const toggleAddBtn = document.getElementById("toggle-add-camera");
 const cancelAddBtn = document.getElementById("cancel-add-camera");
 
 const cameraDetailPanel = document.getElementById("camera-detail-panel");
 const addCameraPanel = document.getElementById("add-camera-panel");
 const notificationsPanel = document.getElementById("notifications-panel");
+const displayPanel = document.getElementById("display-panel");
 
 const addForm = document.getElementById("add-camera-form");
 const addMsg = document.getElementById("add-camera-msg");
@@ -17,7 +20,7 @@ const mobileSettingsQuery = window.matchMedia("(max-width: 900px)");
 const reducedMotionSettingsQuery = window.matchMedia("(prefers-reduced-motion: reduce)");
 
 let loadedCameras = [];
-let activeView = "camera"; // "camera" | "notifications" | "add" | "none"
+let activeView = "camera"; // "camera" | "notifications" | "display" | "add" | "none"
 let selectedCameraId = null;
 let activeTab = "audio"; // "audio" | "vision" | "connection"
 let hasAppliedInitialRoute = false;
@@ -141,9 +144,9 @@ function syncUrlState() {
   if (activeView === "camera" && selectedCameraId) {
     params.set("camera_id", selectedCameraId);
     params.set("tab", activeTab);
-  } else if (activeView === "notifications") {
+  } else if (activeView === "notifications" || activeView === "display") {
     params.delete("camera_id");
-    params.set("tab", "notifications");
+    params.set("tab", activeView);
   }
   const qs = params.toString();
   const nextUrl = `${location.pathname}${qs ? `?${qs}` : ""}`;
@@ -151,7 +154,7 @@ function syncUrlState() {
 }
 
 function parkSettingsPanelsInDesktop() {
-  for (const panel of [cameraDetailPanel, addCameraPanel, notificationsPanel]) {
+  for (const panel of [cameraDetailPanel, addCameraPanel, notificationsPanel, displayPanel]) {
     if (!panel) continue;
     panel.classList.remove("is-inline");
     if (settingsDetail && panel.parentElement !== settingsDetail) {
@@ -176,6 +179,10 @@ function syncSettingsPlacement() {
   if (notifNavWrap) {
     notifNavWrap.classList.toggle("active", notifActive && isMobile);
   }
+  const displayActive = activeView === "display";
+  navDisplayBtn.classList.toggle("active", displayActive);
+  navDisplayBtn.setAttribute("aria-expanded", String(displayActive && isMobile));
+  displayNavWrap.classList.toggle("active", displayActive && isMobile);
 
   if (!isMobile) {
     parkSettingsPanelsInDesktop();
@@ -194,6 +201,9 @@ function syncSettingsPlacement() {
   } else if (activeView === "notifications" && notifNavWrap) {
     notificationsPanel.classList.add("is-inline");
     notifNavWrap.appendChild(notificationsPanel);
+  } else if (activeView === "display") {
+    displayPanel.classList.add("is-inline");
+    displayNavWrap.appendChild(displayPanel);
   } else if (activeView === "add" && settingsSidebar) {
     addCameraPanel.classList.add("is-inline");
     settingsSidebar.prepend(addCameraPanel);
@@ -205,6 +215,7 @@ function showPanel(view, { scrollMobile = false } = {}) {
   cameraDetailPanel.classList.toggle("hidden", view !== "camera");
   addCameraPanel.classList.toggle("hidden", view !== "add");
   notificationsPanel.classList.toggle("hidden", view !== "notifications");
+  displayPanel.classList.toggle("hidden", view !== "display");
   syncSettingsPlacement();
   syncUrlState();
 
@@ -214,7 +225,9 @@ function showPanel(view, { scrollMobile = false } = {}) {
         ? addCameraPanel
         : view === "notifications"
           ? notifNavWrap
-          : cameraNavList.querySelector(
+          : view === "display"
+            ? displayNavWrap
+            : cameraNavList.querySelector(
               `.settings-nav-cam[data-camera-id="${CSS.escape(selectedCameraId || "")}"]`,
             );
     if (anchorEl) {
@@ -1220,8 +1233,8 @@ async function loadSetupCameras() {
     const params = new URLSearchParams(location.search);
     const targetCamId = params.get("camera_id");
     const requestedTab = params.get("tab");
-    if (requestedTab === "notifications") {
-      activeView = "notifications";
+    if (requestedTab === "notifications" || requestedTab === "display") {
+      activeView = requestedTab;
       selectedCameraId = loadedCameras[0]?.id ?? null;
     } else {
       const explicitTarget = targetCamId
@@ -1301,6 +1314,34 @@ navNotificationsBtn.addEventListener("click", () => {
     return;
   }
   showPanel("notifications", { scrollMobile: true });
+});
+
+navDisplayBtn.addEventListener("click", () => {
+  if (mobileSettingsQuery.matches && activeView === "display") {
+    showPanel("none");
+    return;
+  }
+  showPanel("display", { scrollMobile: true });
+});
+
+// Display preferences live in browser storage, so they apply per device.
+const equalTilesInput = document.getElementById("display-equal-tiles");
+const displaySummary = document.getElementById("display-summary");
+const displayMsg = document.getElementById("display-msg");
+
+function renderDisplaySummary(equalTiles) {
+  displaySummary.textContent = equalTiles ? "Gelijke tegels (16:9)" : "Beeld volgt camera";
+}
+
+equalTilesInput.checked = window.DisplayPreferences.readEqualTiles();
+renderDisplaySummary(equalTilesInput.checked);
+equalTilesInput.addEventListener("change", () => {
+  const saved = window.DisplayPreferences.writeEqualTiles(equalTilesInput.checked);
+  displayMsg.classList.toggle("hidden", saved);
+  displayMsg.classList.toggle("error", !saved);
+  displayMsg.textContent = saved ? "" : "Deze browser kan de keuze niet onthouden.";
+  renderDisplaySummary(saved && equalTilesInput.checked);
+  if (!saved) equalTilesInput.checked = false;
 });
 
 // Auto-fill ID slug from title/name on Add Camera form

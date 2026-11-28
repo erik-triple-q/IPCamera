@@ -6,6 +6,14 @@ const multiPipLabel = document.getElementById("multi-pip-label");
 const wsStatus = document.getElementById("ws-status");
 const wsDot = document.getElementById("ws-dot");
 const wsLabel = document.getElementById("ws-label");
+const dashboardAlerts = document.getElementById("dashboard-alerts");
+const latestEventSlot = document.getElementById("latest-event-slot");
+const todayClipsChip = document.getElementById("today-clips-chip");
+const toggleAllTriggersBtn = document.getElementById("toggle-all-triggers");
+
+const streamHealthMap = new Map();
+let lastStorageSummary = null;
+let recentClips = [];
 
 const isMobileClient =
   navigator.userAgentData?.mobile === true ||
@@ -215,15 +223,6 @@ function stopPipTicker() {
 
 function syncPipButtons() {
   const inPip = isSinkInPip() && pipActiveIds.size > 0;
-  orderedCameraIds.forEach((camId) => {
-    const btn = document.getElementById(`pip-${camId}`);
-    if (!btn) return;
-    const active = inPip && pipActiveIds.has(camId);
-    btn.classList.toggle("active", active);
-    btn.setAttribute("aria-pressed", String(active));
-    btn.textContent = active ? "PiP aan" : "PiP";
-  });
-
   if (multiPipBtn && multiPipLabel) {
     multiPipBtn.classList.toggle("hidden", !supportsCompositePip || orderedCameraIds.length === 0);
     const allInPip = inPip && pipActiveIds.size === orderedCameraIds.length;
@@ -312,30 +311,6 @@ async function exitCompositePip() {
   syncPipButtons();
 }
 
-async function toggleCameraInPip(cameraId) {
-  if (!supportsCompositePip) return;
-  const currentlyOpen = isSinkInPip();
-  if (currentlyOpen && pipActiveIds.has(cameraId)) {
-    if (pipActiveIds.size <= 1) {
-      await exitCompositePip();
-      return;
-    }
-    pipActiveIds.delete(cameraId);
-    drawPipComposite();
-    syncPipButtons();
-    return;
-  }
-  if (!currentlyOpen) {
-    pipActiveIds.clear();
-  }
-  pipActiveIds.add(cameraId);
-  try {
-    await enterCompositePip();
-  } catch {
-    handleCompositePipClosed();
-  }
-}
-
 if (multiPipBtn) {
   multiPipBtn.addEventListener("click", async () => {
     if (!supportsCompositePip || orderedCameraIds.length === 0) return;
@@ -359,12 +334,57 @@ function qualityFor(cameraId) {
   return streamTargets.get(cameraId)?.quality || "main";
 }
 
-function setStreamQuality(cameraId, wantMain) {
+function syncQualityButton(cameraId) {
+  const target = streamTargets.get(cameraId);
+  const btn = document.getElementById(`quality-${cameraId}`);
+  if (!target || !btn) return;
+  const isHd = target.quality === "main";
+  const resText =
+    target.videoEl && target.videoEl.videoWidth > 0 && target.videoEl.videoHeight > 0
+      ? ` · ${target.videoEl.videoWidth}×${target.videoEl.videoHeight}`
+      : "";
+  btn.textContent = isHd ? "HD" : "SD";
+  btn.classList.toggle("is-hd", isHd);
+  btn.setAttribute("aria-pressed", String(isHd));
+  btn.title = isHd
+    ? `Hoofdstream (HD${resText}) — klik voor SD`
+    : `Substream (SD${resText}) — klik voor HD`;
+}
+
+// Size the tile to the stream's native aspect ratio (many cameras are 4:3),
+// so a fixed 16:9 box doesn't pillarbox the picture with black bars. The
+// "equal tiles" display preference opts out and keeps the CSS 16:9 default.
+function syncVideoAspect(videoEl) {
+  const wrap = videoEl.closest(".video-wrap");
+  if (!wrap || videoEl.videoWidth <= 0 || videoEl.videoHeight <= 0) return;
+  if (window.DisplayPreferences?.readEqualTiles()) {
+    wrap.style.removeProperty("--video-aspect");
+    return;
+  }
+  wrap.style.setProperty("--video-aspect", `${videoEl.videoWidth} / ${videoEl.videoHeight}`);
+}
+
+function updateLiveStatusBadge(cameraId, proto, videoEl, statusEl) {
+  const hasRes = videoEl && videoEl.videoWidth > 0 && videoEl.videoHeight > 0;
+  const resText = hasRes ? `${videoEl.videoWidth}×${videoEl.videoHeight}` : "";
+  statusEl.textContent = hasRes ? `Live · ${resText}` : `Live (${proto})`;
+  statusEl.title = hasRes ? `Live (${proto}) · ${resText}` : `Live (${proto})`;
+  syncQualityButton(cameraId);
+}
+
+function setStreamQuality(cameraId, wantMain, { manual = false } = {}) {
   const target = streamTargets.get(cameraId);
   if (!target || !target.hasSub) return;
   const quality = wantMain ? "main" : "sub";
-  if (target.quality === quality) return;
+  if (manual) {
+    target.manualQuality = quality;
+  }
+  if (target.quality === quality) {
+    syncQualityButton(cameraId);
+    return;
+  }
   target.quality = quality;
+  syncQualityButton(cameraId);
   startMseStream(cameraId, target.videoEl, target.statusEl);
 }
 
@@ -377,15 +397,60 @@ function isShownLarge(cameraId) {
 }
 
 function syncStreamQualities() {
-  for (const cameraId of streamTargets.keys()) {
+  for (const [cameraId, target] of streamTargets.entries()) {
+    if (target.manualQuality) {
+      syncQualityButton(cameraId);
+      continue;
+    }
     setStreamQuality(cameraId, isShownLarge(cameraId));
   }
+}
+
+function syncExpandButtons() {
+  document.querySelectorAll(".camera-card").forEach((card) => {
+    const expanded = card.classList.contains("expanded");
+    const btn = card.querySelector(".vt-btn-expand");
+    if (!btn) return;
+    btn.classList.toggle("active", expanded);
+    btn.setAttribute("aria-pressed", String(expanded));
+    btn.setAttribute("aria-label", expanded ? "Vergroting sluiten" : "Vergroot weergave");
+    btn.title = expanded ? "Vergroting sluiten (Esc)" : "Vergroot weergave";
+  });
 }
 
 function collapseExpandedCard() {
   document.querySelectorAll(".camera-card.expanded").forEach((el) => el.classList.remove("expanded"));
   expandBackdrop.classList.add("hidden");
+  syncExpandButtons();
   syncStreamQualities();
+}
+
+function captureSnapshot(cameraId, videoEl, title) {
+  if (!videoEl || videoEl.readyState < 2 || videoEl.videoWidth === 0 || videoEl.videoHeight === 0) {
+    return false;
+  }
+  const canvas = document.createElement("canvas");
+  canvas.width = videoEl.videoWidth;
+  canvas.height = videoEl.videoHeight;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return false;
+  ctx.drawImage(videoEl, 0, 0, canvas.width, canvas.height);
+
+  const now = new Date();
+  const pad = (n) => String(n).padStart(2, "0");
+  const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
+  const slug = String(title || cameraId)
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "") || cameraId;
+
+  const link = document.createElement("a");
+  link.href = canvas.toDataURL("image/jpeg", 0.92);
+  link.download = `${slug}-${stamp}.jpg`;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  return true;
 }
 
 document.addEventListener("fullscreenchange", syncStreamQualities);
@@ -490,8 +555,11 @@ function startHlsStream(cameraId, videoEl, statusEl, attempt = 0) {
   const scheduleRetry = (reason) => {
     if (closed) return;
     stop();
+    streamHealthMap.set(cameraId, "offline");
+    renderDashboardAlerts();
     const delay = nextRetryDelay(attempt);
     statusEl.textContent = `${reason} (${attempt + 1})…`;
+    statusEl.title = statusEl.textContent;
     retryTimer = setTimeout(() => {
       startHlsStream(cameraId, videoEl, statusEl, attempt + 1);
     }, delay);
@@ -500,7 +568,11 @@ function startHlsStream(cameraId, videoEl, statusEl, attempt = 0) {
   const onPlaying = () => {
     clearTimeout(startupTimer);
     attempt = 0;
-    statusEl.textContent = "Live (HLS)";
+    streamHealthMap.set(cameraId, "live");
+    const target = streamTargets.get(cameraId);
+    if (target) target.proto = "HLS";
+    updateLiveStatusBadge(cameraId, "HLS", videoEl, statusEl);
+    renderDashboardAlerts();
   };
 
   const onError = () => scheduleRetry("Herverbinden");
@@ -579,7 +651,11 @@ function startMseStream(cameraId, videoEl, statusEl, attempt = 0) {
       clearTimeout(startupTimer);
     }
     lastFrameTime = Date.now();
-    statusEl.textContent = "Live (MSE)";
+    streamHealthMap.set(cameraId, "live");
+    const target = streamTargets.get(cameraId);
+    if (target) target.proto = "MSE";
+    updateLiveStatusBadge(cameraId, "MSE", videoEl, statusEl);
+    renderDashboardAlerts();
   };
 
   const stop = () => {
@@ -602,9 +678,12 @@ function startMseStream(cameraId, videoEl, statusEl, attempt = 0) {
   const scheduleRetry = (reason) => {
     if (closed) return;
     stop();
+    streamHealthMap.set(cameraId, "offline");
+    renderDashboardAlerts();
     const nextAttempt = hasPlayed ? 0 : attempt + 1;
     const delay = nextRetryDelay(nextAttempt);
     statusEl.textContent = `${reason}${nextAttempt > 0 ? ` (poging ${nextAttempt})` : ""}…`;
+    statusEl.title = statusEl.textContent;
     retryTimer = setTimeout(() => {
       startMseStream(cameraId, videoEl, statusEl, nextAttempt);
     }, delay);
@@ -854,6 +933,18 @@ function syncCameraTriggerUi(cam) {
     if (visEl) visEl.classList.add("hidden");
   }
 
+  const audioIcon = document.getElementById(`detect-audio-${cam.id}`);
+  if (audioIcon) {
+    audioIcon.classList.toggle("active", audioActive);
+    audioIcon.title = audioActive ? formatAudioSummary(cam.audio_trigger) : "Audiodetectie uit";
+  }
+
+  const visionIcon = document.getElementById(`detect-vision-${cam.id}`);
+  if (visionIcon) {
+    visionIcon.classList.toggle("active", visionActive);
+    visionIcon.title = visionActive ? formatVisionSummary(cam.vision) : "Beelddetectie uit";
+  }
+
   const stateEl = document.getElementById(`state-${cam.id}`);
   const recBtn = document.getElementById(`rec-${cam.id}`);
   const isManual = recBtn && recBtn.classList.contains("active");
@@ -866,6 +957,8 @@ function syncCameraTriggerUi(cam) {
       stateEl.className = "state-badge idle";
     }
   }
+  syncGlobalTriggersButton();
+  renderDashboardAlerts();
 }
 
 function renderCameraCard(cam) {
@@ -906,6 +999,29 @@ function renderCameraCard(cam) {
         ${cameraDeviceTagHtml(cam)}
       </div>
       <div class="camera-header-right">
+        <span class="detect-icons" aria-label="Actieve detecties">
+          <span
+            class="detect-icon${audioActive ? " active" : ""}"
+            id="detect-audio-${cam.id}"
+            title="${audioActive ? formatAudioSummary(trig) : "Audiodetectie uit"}"
+          >
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/>
+              <path d="M19 10v2a7 7 0 0 1-14 0v-2"/>
+              <line x1="12" y1="19" x2="12" y2="23"/>
+            </svg>
+          </span>
+          <span
+            class="detect-icon${visionActive ? " active" : ""}"
+            id="detect-vision-${cam.id}"
+            title="${visionActive ? formatVisionSummary(cam.vision) : "Beelddetectie uit"}"
+          >
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/>
+              <circle cx="12" cy="12" r="3"/>
+            </svg>
+          </span>
+        </span>
         <label class="trigger-switch">
           <input type="checkbox" id="trig-switch-${cam.id}" ${triggersOn ? "checked" : ""} aria-label="Triggers voor ${displayTitle}" />
           <span class="trigger-switch-track" aria-hidden="true"></span>
@@ -935,19 +1051,41 @@ function renderCameraCard(cam) {
       </div>
     </div>
     <div class="video-wrap" id="wrap-${cam.id}">
-      <video id="video-${cam.id}" autoplay muted playsinline${isMobileClient ? " disablepictureinpicture" : ""}></video>
+      <video id="video-${cam.id}" autoplay muted playsinline controls controlsList="nodownload noplaybackrate"${isMobileClient ? " disablepictureinpicture" : ""}></video>
       <div class="detection-overlay mono" id="det-strip-${cam.id}">
         <span class="ai-tag hidden" id="ai-${cam.id}"></span>
         <span class="ai-tag vision-tag hidden" id="vision-${cam.id}"></span>
       </div>
-      <div class="video-controls-bar">
-        <button class="vc-btn" type="button" id="mute-${cam.id}">Geluid uit</button>
-        <div class="vc-right">
-          ${isMobileClient ? "" : `<button class="vc-btn vc-btn-pip hidden" type="button" id="pip-${cam.id}">PiP</button>`}
-          <button class="vc-btn" type="button" id="fs-${cam.id}">Volledig scherm</button>
+      <div class="video-top-right">
+        <div class="video-status mono" id="vstatus-${cam.id}">Verbinden…</div>
+        <div class="video-toolbar" role="toolbar" aria-label="Speleracties voor ${displayTitle}">
+          ${
+            cam.has_sub_stream
+              ? `<button class="vt-btn vt-btn-quality mono" type="button" id="quality-${cam.id}" aria-pressed="false" title="Substream (SD) — klik voor HD">SD</button>`
+              : ""
+          }
+          <button class="vt-btn" type="button" id="snap-${cam.id}" aria-label="Snapshot opslaan" title="Snapshot opslaan">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z"/>
+              <circle cx="12" cy="13" r="3"/>
+            </svg>
+          </button>
+          <button class="vt-btn" type="button" id="reload-${cam.id}" aria-label="Stream herverbinden" title="Stream herverbinden">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M21 12a9 9 0 1 1-2.64-6.36"/>
+              <polyline points="21 3 21 9 15 9"/>
+            </svg>
+          </button>
+          <button class="vt-btn vt-btn-expand" type="button" id="expand-${cam.id}" aria-pressed="false" aria-label="Vergroot weergave" title="Vergroot weergave">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polyline points="15 3 21 3 21 9"/>
+              <polyline points="9 21 3 21 3 15"/>
+              <line x1="21" y1="3" x2="14" y2="10"/>
+              <line x1="3" y1="21" x2="10" y2="14"/>
+            </svg>
+          </button>
         </div>
       </div>
-      <div class="video-status mono" id="vstatus-${cam.id}">Verbinden…</div>
     </div>
     <div class="card-footer-bar">
       <button type="button" class="btn-tools-toggle${triggersOn ? "" : " is-paused"}" id="tools-toggle-${cam.id}" aria-expanded="false">
@@ -956,6 +1094,7 @@ function renderCameraCard(cam) {
         ${chevronSvg}
       </button>
       <div class="footer-right-actions">
+        <a href="/recordings?camera_id=${encodeURIComponent(cam.id)}" class="last-clip-meta mono hidden" id="last-clip-${cam.id}"></a>
         <button type="button" class="btn-clips-toggle mono" id="clips-toggle-${cam.id}" aria-expanded="false">
           <span class="clips-count-label">0 opnames</span>
           ${chevronSvg}
@@ -1135,66 +1274,52 @@ function renderCameraCard(cam) {
     });
   }
 
-  const videoWrap = card.querySelector(`#wrap-${cam.id}`);
   const videoEl = card.querySelector(`#video-${cam.id}`);
-  const muteBtn = card.querySelector(`#mute-${cam.id}`);
-  const pipBtn = card.querySelector(`#pip-${cam.id}`);
-  const fsBtn = card.querySelector(`#fs-${cam.id}`);
-
-  const syncMuteLabel = () => {
-    if (videoEl.dataset.recording === "true") {
-      muteBtn.textContent = "Geluid uit (opname)";
-      muteBtn.disabled = true;
-    } else {
-      muteBtn.disabled = false;
-      muteBtn.textContent = videoEl.muted ? "Geluid uit" : "Geluid aan";
-    }
-  };
+  const statusEl = card.querySelector(`#vstatus-${cam.id}`);
+  const qualityBtn = card.querySelector(`#quality-${cam.id}`);
+  const snapBtn = card.querySelector(`#snap-${cam.id}`);
+  const reloadBtn = card.querySelector(`#reload-${cam.id}`);
+  const expandBtn = card.querySelector(`#expand-${cam.id}`);
 
   muteVideoElement(videoEl);
-  syncMuteLabel();
-  muteBtn.addEventListener("click", () => {
-    if (videoEl.dataset.recording === "true") return;
-    videoEl.muted = !videoEl.muted;
-    syncMuteLabel();
-  });
   videoEl.addEventListener("volumechange", () => {
     if (videoEl.dataset.recording === "true" && !videoEl.muted) {
       videoEl.muted = true;
     }
-    syncMuteLabel();
   });
 
   if (isMobileClient) {
     videoEl.disablePictureInPicture = true;
   }
 
-  if (!isMobileClient && pipBtn && supportsCompositePip) {
-    pipBtn.classList.remove("hidden");
-    pipBtn.title = "Voeg toe aan of verwijder uit zwevend PiP-venster";
-    pipBtn.addEventListener("click", () => {
-      toggleCameraInPip(cam.id);
+  if (qualityBtn) {
+    qualityBtn.addEventListener("click", () => {
+      triggerHaptic(10);
+      const wantMain = qualityFor(cam.id) !== "main";
+      setStreamQuality(cam.id, wantMain, { manual: true });
     });
   }
 
-  fsBtn.addEventListener("click", () => {
-    if (document.fullscreenElement) {
-      document.exitFullscreen();
-    } else if (typeof videoWrap.requestFullscreen === "function") {
-      videoWrap.requestFullscreen().catch(() => {});
-    } else if (typeof videoEl.webkitEnterFullscreen === "function") {
-      try {
-        videoEl.webkitEnterFullscreen();
-      } catch {
-        // Ignore if iOS video frame is not ready yet
+  if (snapBtn) {
+    snapBtn.addEventListener("click", () => {
+      triggerHaptic(12);
+      if (captureSnapshot(cam.id, videoEl, displayTitle)) {
+        snapBtn.classList.add("is-done");
+        setTimeout(() => snapBtn.classList.remove("is-done"), 700);
       }
-    }
-  });
+    });
+  }
 
-  card.querySelector(`#close-expand-${cam.id}`).addEventListener("click", collapseExpandedCard);
+  if (reloadBtn) {
+    reloadBtn.addEventListener("click", () => {
+      triggerHaptic(10);
+      reloadBtn.classList.add("is-spinning");
+      setTimeout(() => reloadBtn.classList.remove("is-spinning"), 550);
+      startMseStream(cam.id, videoEl, statusEl, 0);
+    });
+  }
 
-  videoWrap.addEventListener("click", (e) => {
-    if (e.target.closest(".video-controls-bar")) return;
+  const toggleExpandCard = () => {
     const willExpand = !card.classList.contains("expanded");
     collapseExpandedCard();
     if (willExpand) {
@@ -1203,20 +1328,50 @@ function renderCameraCard(cam) {
       if (location.hash !== "#expanded") {
         history.pushState({ expanded: true }, "", "#expanded");
       }
+      syncExpandButtons();
+      syncStreamQualities();
     }
-    syncStreamQualities();
+  };
+
+  if (expandBtn) {
+    expandBtn.addEventListener("click", toggleExpandCard);
+  }
+
+  card.querySelector(`#close-expand-${cam.id}`).addEventListener("click", collapseExpandedCard);
+
+  videoEl.addEventListener("webkitbeginfullscreen", () => {
+    if (!streamTargets.get(cam.id)?.manualQuality) {
+      setStreamQuality(cam.id, true);
+    }
+  });
+  videoEl.addEventListener("webkitendfullscreen", () => {
+    if (!streamTargets.get(cam.id)?.manualQuality) {
+      setStreamQuality(cam.id, isShownLarge(cam.id));
+    }
   });
 
-  videoEl.addEventListener("webkitbeginfullscreen", () => setStreamQuality(cam.id, true));
-  videoEl.addEventListener("webkitendfullscreen", () => setStreamQuality(cam.id, isShownLarge(cam.id)));
+  const refreshVideoResolution = () => {
+    syncVideoAspect(videoEl);
+    const target = streamTargets.get(cam.id);
+    if (streamHealthMap.get(cam.id) === "live") {
+      updateLiveStatusBadge(cam.id, target?.proto || "MSE", videoEl, statusEl);
+    } else {
+      syncQualityButton(cam.id);
+    }
+  };
+  videoEl.addEventListener("loadedmetadata", refreshVideoResolution);
+  videoEl.addEventListener("resize", refreshVideoResolution);
 
-  const statusEl = card.querySelector(`#vstatus-${cam.id}`);
+  streamHealthMap.set(cam.id, "connecting");
   streamTargets.set(cam.id, {
     videoEl,
     statusEl,
     hasSub: Boolean(cam.has_sub_stream),
     quality: cam.has_sub_stream ? "sub" : "main",
+    manualQuality: null,
+    proto: "MSE",
   });
+  syncQualityButton(cam.id);
   startMseStream(cam.id, videoEl, statusEl);
 }
 
@@ -1229,6 +1384,7 @@ async function loadCameras() {
       stream.stop();
       activeStreams.delete(cameraId);
       streamTargets.delete(cameraId);
+      streamHealthMap.delete(cameraId);
     }
   }
   cameraGrid.innerHTML = "";
@@ -1239,6 +1395,8 @@ async function loadCameras() {
     ensurePipCompositorReady();
   }
   syncPipButtons();
+  syncGlobalTriggersButton();
+  renderDashboardAlerts();
 
   if (location.hash.startsWith("#camera=")) {
     const targetId = decodeURIComponent(location.hash.slice("#camera=".length));
@@ -1247,6 +1405,7 @@ async function loadCameras() {
       collapseExpandedCard();
       targetCard.classList.add("expanded");
       expandBackdrop.classList.remove("hidden");
+      syncExpandButtons();
       syncStreamQualities();
     }
   }
@@ -1307,6 +1466,7 @@ function connectAudioWs() {
     const msg = JSON.parse(event.data);
     if (msg.type === "clips_changed") {
       loadStorageSummary();
+      loadRecentActivity();
       if (msg.camera_id) {
         const toggle = document.getElementById(`clips-toggle-${msg.camera_id}`);
         const body = document.getElementById(`clips-body-${msg.camera_id}`);
@@ -1533,11 +1693,252 @@ async function loadCameraClipsTable(cameraId, container) {
   });
 }
 
+function formatRelativeTime(isoString) {
+  const dt = new Date(isoString);
+  const diffSec = Math.max(0, Math.floor((Date.now() - dt.getTime()) / 1000));
+  if (diffSec < 60) return "zojuist";
+  const mins = Math.floor(diffSec / 60);
+  if (mins < 60) return `${mins}m geleden`;
+  const hours = Math.floor(mins / 60);
+  if (hours < 24) return `${hours}u geleden`;
+  const days = Math.floor(hours / 24);
+  if (days === 1) return "gisteren";
+  return dt.toLocaleDateString("nl-NL", { day: "2-digit", month: "2-digit" });
+}
+
+function formatClipDuration(seconds) {
+  if (seconds >= 60) {
+    const mins = Math.floor(Math.round(seconds) / 60);
+    const secs = String(Math.round(seconds) % 60).padStart(2, "0");
+    return `${mins}m ${secs}s`;
+  }
+  return `${Math.max(1, Math.round(seconds))}s`;
+}
+
+function areAllTriggersPaused() {
+  if (orderedCameraIds.length === 0) return false;
+  return orderedCameraIds.every((id) => {
+    const cam = cameraStateMap.get(id);
+    return cam && cam.triggers_enabled === false;
+  });
+}
+
+function syncGlobalTriggersButton() {
+  if (!toggleAllTriggersBtn) return;
+  if (orderedCameraIds.length === 0) {
+    toggleAllTriggersBtn.classList.add("hidden");
+    return;
+  }
+  toggleAllTriggersBtn.classList.remove("hidden");
+  const allPaused = areAllTriggersPaused();
+  toggleAllTriggersBtn.classList.toggle("is-paused", allPaused);
+  toggleAllTriggersBtn.textContent = allPaused ? "Triggers hervatten" : "Triggers pauzeren";
+}
+
+async function setAllTriggersEnabled(nextEnabled) {
+  if (orderedCameraIds.length === 0) return;
+  triggerHaptic(14);
+  if (toggleAllTriggersBtn) toggleAllTriggersBtn.disabled = true;
+  try {
+    await Promise.all(
+      orderedCameraIds.map(async (id) => {
+        const cam = cameraStateMap.get(id);
+        if (!cam || (cam.triggers_enabled !== false) === nextEnabled) return;
+        const sw = document.getElementById(`trig-switch-${id}`);
+        if (sw) {
+          sw.checked = nextEnabled;
+          sw.disabled = true;
+        }
+        try {
+          const res = await fetch(`/api/cameras/${encodeURIComponent(id)}/triggers`, {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ triggers_enabled: nextEnabled }),
+          });
+          if (res.ok) {
+            const updated = await res.json();
+            syncCameraTriggerUi(updated);
+          } else if (sw) {
+            sw.checked = !nextEnabled;
+          }
+        } catch {
+          if (sw) sw.checked = !nextEnabled;
+        } finally {
+          if (sw) sw.disabled = false;
+        }
+      }),
+    );
+  } finally {
+    if (toggleAllTriggersBtn) toggleAllTriggersBtn.disabled = false;
+    syncGlobalTriggersButton();
+    renderDashboardAlerts();
+  }
+}
+
+if (toggleAllTriggersBtn) {
+  toggleAllTriggersBtn.addEventListener("click", () => {
+    setAllTriggersEnabled(areAllTriggersPaused());
+  });
+}
+
+function renderDashboardAlerts() {
+  if (!dashboardAlerts) return;
+  const alerts = [];
+
+  const offlineIds = orderedCameraIds.filter((id) => streamHealthMap.get(id) === "offline");
+  if (offlineIds.length > 0) {
+    const names = offlineIds.map((id) => {
+      const cam = cameraStateMap.get(id);
+      return cam ? cam.title || cam.name : id;
+    });
+    const label =
+      offlineIds.length === 1
+        ? `Stream verbroken: ${names[0]} (herverbinden…)`
+        : `${offlineIds.length} camera's offline: ${names.join(", ")}`;
+    alerts.push({
+      severity: "danger",
+      text: label,
+      actionType: "reconnect-offline",
+      actionLabel: "Herverbinden",
+    });
+  }
+
+  if (lastStorageSummary) {
+    const { recordings_gb, max_recordings_gb, disk_free_gb, disk_used_pct } = lastStorageSummary;
+    const quotaRatio = max_recordings_gb > 0 ? recordings_gb / max_recordings_gb : 0;
+    if (disk_used_pct >= 95 || quotaRatio >= 0.95) {
+      const cap = max_recordings_gb > 0 ? ` / ${max_recordings_gb} GB` : " GB";
+      alerts.push({
+        severity: "danger",
+        text: `Opslag kritiek vol: ${recordings_gb.toFixed(1)}${cap} gebruikt (${disk_free_gb.toFixed(0)} GB vrij)`,
+        href: "/recordings",
+        actionLabel: "Opnames beheren →",
+      });
+    } else if (disk_used_pct >= 85 || quotaRatio >= 0.85) {
+      const cap = max_recordings_gb > 0 ? ` / ${max_recordings_gb} GB` : " GB";
+      alerts.push({
+        severity: "warn",
+        text: `Opslag bijna vol: ${recordings_gb.toFixed(1)}${cap} gebruikt (${disk_free_gb.toFixed(0)} GB vrij)`,
+        href: "/recordings",
+        actionLabel: "Opnames bekijken →",
+      });
+    }
+  }
+
+  if (areAllTriggersPaused()) {
+    alerts.push({
+      severity: "info",
+      text: "Alle opnametriggers staan uit — er wordt niets automatisch opgenomen.",
+      actionType: "resume-triggers",
+      actionLabel: "Triggers hervatten",
+    });
+  }
+
+  if (alerts.length === 0) {
+    dashboardAlerts.classList.add("hidden");
+    dashboardAlerts.innerHTML = "";
+    return;
+  }
+
+  dashboardAlerts.classList.remove("hidden");
+  dashboardAlerts.innerHTML = alerts
+    .map((a) => {
+      const actionHtml = a.href
+        ? `<a class="alert-action" href="${a.href}">${a.actionLabel}</a>`
+        : `<button class="alert-action" type="button" data-alert-action="${a.actionType}">${a.actionLabel}</button>`;
+      return `
+        <div class="alert-banner alert-${a.severity}" role="status">
+          <span class="alert-dot" aria-hidden="true"></span>
+          <span class="alert-text">${a.text}</span>
+          ${actionHtml}
+        </div>
+      `;
+    })
+    .join("");
+
+  dashboardAlerts.querySelectorAll("[data-alert-action]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const action = btn.dataset.alertAction;
+      if (action === "resume-triggers") {
+        setAllTriggersEnabled(true);
+      } else if (action === "reconnect-offline") {
+        offlineIds.forEach((id) => {
+          const target = streamTargets.get(id);
+          if (target) startMseStream(id, target.videoEl, target.statusEl, 0);
+        });
+      }
+    });
+  });
+}
+
+function renderRecentActivity() {
+  const now = new Date();
+  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  let todayCount = 0;
+  const latestByCam = new Map();
+
+  for (const clip of recentClips) {
+    const ts = new Date(clip.started_at).getTime();
+    if (ts >= startOfToday) todayCount += 1;
+    if (!latestByCam.has(clip.camera_id)) {
+      latestByCam.set(clip.camera_id, clip);
+    }
+  }
+
+  if (todayClipsChip) {
+    todayClipsChip.textContent = `Vandaag: ${todayCount}`;
+  }
+
+  if (latestEventSlot) {
+    if (recentClips.length === 0) {
+      latestEventSlot.textContent = "Nog geen opnames geregistreerd";
+    } else {
+      const latest = recentClips[0];
+      const cam = cameraStateMap.get(latest.camera_id);
+      const camLabel = cam ? cam.title || cam.name : latest.camera_id;
+      const dt = new Date(latest.started_at);
+      const timeStr = dt.toLocaleTimeString("nl-NL", { hour: "2-digit", minute: "2-digit" });
+      const reason = formatReasonTag(latest.trigger_reason) || "volume";
+      const dur = formatClipDuration(latest.duration_seconds);
+      const href = `/recordings?camera_id=${encodeURIComponent(latest.camera_id)}&clip_id=${encodeURIComponent(latest.id)}`;
+      latestEventSlot.innerHTML = `<span class="activity-label">Laatste opname:</span> <a class="latest-event-link" href="${href}">${timeStr} · ${camLabel} · ${reason} (${dur}) →</a>`;
+    }
+  }
+
+  orderedCameraIds.forEach((camId) => {
+    const el = document.getElementById(`last-clip-${camId}`);
+    if (!el) return;
+    const clip = latestByCam.get(camId);
+    if (!clip) {
+      el.classList.add("hidden");
+      return;
+    }
+    const reason = formatReasonTag(clip.trigger_reason) || "volume";
+    const rel = formatRelativeTime(clip.started_at);
+    el.textContent = `${rel} · ${reason}`;
+    el.href = `/recordings?camera_id=${encodeURIComponent(camId)}&clip_id=${encodeURIComponent(clip.id)}`;
+    el.title = `Laatste opname: ${new Date(clip.started_at).toLocaleString("nl-NL")} (${reason})`;
+    el.classList.remove("hidden");
+  });
+}
+
+async function loadRecentActivity() {
+  try {
+    const res = await fetch("/api/clips?limit=100");
+    if (!res.ok) return;
+    recentClips = await res.json();
+    renderRecentActivity();
+  } catch {
+    // Ignore transient network errors
+  }
+}
+
 async function loadStorageSummary() {
   try {
     const res = await fetch("/api/storage");
     if (!res.ok) return;
     const data = await res.json();
+    lastStorageSummary = data;
     if (storageChip) {
       const cap = data.max_recordings_gb > 0 ? `/${data.max_recordings_gb} GB` : " GB";
       storageChip.textContent = `${data.recordings_gb.toFixed(1)}${cap} · ${data.disk_free_gb.toFixed(0)} GB vrij`;
@@ -1563,14 +1964,21 @@ async function loadStorageSummary() {
         btn.textContent = `${count} ${noun}`;
       }
     });
+    renderDashboardAlerts();
   } catch {
     // Ignore transient network errors during poll
   }
 }
 
-loadCameras().then(loadStorageSummary);
+loadCameras().then(() => {
+  loadStorageSummary();
+  loadRecentActivity();
+});
 connectAudioWs();
-setInterval(loadStorageSummary, 30000);
+setInterval(() => {
+  loadStorageSummary();
+  loadRecentActivity();
+}, 30000);
 window.addEventListener("popstate", () => {
   collapseExpandedCard();
 });
