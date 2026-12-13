@@ -3,6 +3,8 @@ const settingsDetail = document.getElementById("settings-detail");
 const cameraNavList = document.getElementById("settings-camera-nav");
 const notifNavWrap = document.getElementById("notif-nav-wrap");
 const navNotificationsBtn = document.getElementById("nav-notifications-btn");
+const recAudioNavWrap = document.getElementById("recording-audio-nav-wrap");
+const navRecAudioBtn = document.getElementById("nav-recording-audio-btn");
 const displayNavWrap = document.getElementById("display-nav-wrap");
 const navDisplayBtn = document.getElementById("nav-display-btn");
 const toggleAddBtn = document.getElementById("toggle-add-camera");
@@ -11,6 +13,7 @@ const cancelAddBtn = document.getElementById("cancel-add-camera");
 const cameraDetailPanel = document.getElementById("camera-detail-panel");
 const addCameraPanel = document.getElementById("add-camera-panel");
 const notificationsPanel = document.getElementById("notifications-panel");
+const recAudioPanel = document.getElementById("recording-audio-panel");
 const displayPanel = document.getElementById("display-panel");
 
 const addForm = document.getElementById("add-camera-form");
@@ -149,7 +152,11 @@ function syncUrlState() {
   if (activeView === "camera" && selectedCameraId) {
     params.set("camera_id", selectedCameraId);
     params.set("tab", activeTab);
-  } else if (activeView === "notifications" || activeView === "display") {
+  } else if (
+    activeView === "notifications" ||
+    activeView === "recording-audio" ||
+    activeView === "display"
+  ) {
     params.delete("camera_id");
     params.set("tab", activeView);
   }
@@ -159,7 +166,13 @@ function syncUrlState() {
 }
 
 function parkSettingsPanelsInDesktop() {
-  for (const panel of [cameraDetailPanel, addCameraPanel, notificationsPanel, displayPanel]) {
+  for (const panel of [
+    cameraDetailPanel,
+    addCameraPanel,
+    notificationsPanel,
+    recAudioPanel,
+    displayPanel,
+  ]) {
     if (!panel) continue;
     panel.classList.remove("is-inline");
     if (settingsDetail && panel.parentElement !== settingsDetail) {
@@ -184,6 +197,14 @@ function syncSettingsPlacement() {
   if (notifNavWrap) {
     notifNavWrap.classList.toggle("active", notifActive && isMobile);
   }
+  const recAudioActive = activeView === "recording-audio";
+  if (navRecAudioBtn) {
+    navRecAudioBtn.classList.toggle("active", recAudioActive);
+    navRecAudioBtn.setAttribute("aria-expanded", String(recAudioActive && isMobile));
+  }
+  if (recAudioNavWrap) {
+    recAudioNavWrap.classList.toggle("active", recAudioActive && isMobile);
+  }
   const displayActive = activeView === "display";
   navDisplayBtn.classList.toggle("active", displayActive);
   navDisplayBtn.setAttribute("aria-expanded", String(displayActive && isMobile));
@@ -206,6 +227,9 @@ function syncSettingsPlacement() {
   } else if (activeView === "notifications" && notifNavWrap) {
     notificationsPanel.classList.add("is-inline");
     notifNavWrap.appendChild(notificationsPanel);
+  } else if (activeView === "recording-audio" && recAudioNavWrap && recAudioPanel) {
+    recAudioPanel.classList.add("is-inline");
+    recAudioNavWrap.appendChild(recAudioPanel);
   } else if (activeView === "display") {
     displayPanel.classList.add("is-inline");
     displayNavWrap.appendChild(displayPanel);
@@ -220,6 +244,7 @@ function showPanel(view, { scrollMobile = false } = {}) {
   cameraDetailPanel.classList.toggle("hidden", view !== "camera");
   addCameraPanel.classList.toggle("hidden", view !== "add");
   notificationsPanel.classList.toggle("hidden", view !== "notifications");
+  if (recAudioPanel) recAudioPanel.classList.toggle("hidden", view !== "recording-audio");
   displayPanel.classList.toggle("hidden", view !== "display");
   syncSettingsPlacement();
   syncUrlState();
@@ -230,11 +255,13 @@ function showPanel(view, { scrollMobile = false } = {}) {
         ? addCameraPanel
         : view === "notifications"
           ? notifNavWrap
-          : view === "display"
-            ? displayNavWrap
-            : cameraNavList.querySelector(
-              `.settings-nav-cam[data-camera-id="${CSS.escape(selectedCameraId || "")}"]`,
-            );
+          : view === "recording-audio"
+            ? recAudioNavWrap
+            : view === "display"
+              ? displayNavWrap
+              : cameraNavList.querySelector(
+                `.settings-nav-cam[data-camera-id="${CSS.escape(selectedCameraId || "")}"]`,
+              );
     if (anchorEl) {
       requestAnimationFrame(() => {
         anchorEl.scrollIntoView({
@@ -738,8 +765,8 @@ function renderCameraDetail() {
             <div class="field">
               <label for="conn-audio-${escapeHtml(cam.id)}">Audio-verwerking bij opname</label>
               <select id="conn-audio-${escapeHtml(cam.id)}" name="audio_mode" class="select-input">
-                <option value="auto" ${cam.audio_mode === "auto" || !cam.audio_mode ? "selected" : ""}>Automatisch (aanbevolen)</option>
-                <option value="resample" ${cam.audio_mode === "resample" ? "selected" : ""}>48 kHz AAC synchroniseren</option>
+                <option value="auto" ${cam.audio_mode === "auto" || !cam.audio_mode ? "selected" : ""}>Standaard (volgt Opname-audio)</option>
+                <option value="resample" ${cam.audio_mode === "resample" ? "selected" : ""}>Altijd AAC hercoderen</option>
                 <option value="copy" ${cam.audio_mode === "copy" ? "selected" : ""}>Origineel audiospoor kopiëren</option>
               </select>
             </div>
@@ -1255,7 +1282,11 @@ async function loadSetupCameras() {
     const params = new URLSearchParams(location.search);
     const targetCamId = params.get("camera_id");
     const requestedTab = params.get("tab");
-    if (requestedTab === "notifications" || requestedTab === "display") {
+    if (
+      requestedTab === "notifications" ||
+      requestedTab === "recording-audio" ||
+      requestedTab === "display"
+    ) {
       activeView = requestedTab;
       selectedCameraId = loadedCameras[0]?.id ?? null;
     } else {
@@ -1337,6 +1368,16 @@ navNotificationsBtn.addEventListener("click", () => {
   }
   showPanel("notifications", { scrollMobile: true });
 });
+
+if (navRecAudioBtn) {
+  navRecAudioBtn.addEventListener("click", () => {
+    if (mobileSettingsQuery.matches && activeView === "recording-audio") {
+      showPanel("none");
+      return;
+    }
+    showPanel("recording-audio", { scrollMobile: true });
+  });
+}
 
 navDisplayBtn.addEventListener("click", () => {
   if (mobileSettingsQuery.matches && activeView === "display") {
@@ -1614,6 +1655,94 @@ if (notifForm) {
   });
 }
 
+// --- Global Recording Audio Panel ---
+const recAudioForm = document.getElementById("recording-audio-form");
+const recAudioSummary = document.getElementById("rec-audio-summary");
+const recAudioMsg = document.getElementById("rec-audio-msg");
+const recAudioAutosavePill = document.getElementById("rec-audio-autosave-pill");
+
+function updateRecAudioSummary(s) {
+  if (!recAudioSummary) return;
+  if (s.mode === "off") {
+    recAudioSummary.textContent = "Uit (geen geluid)";
+  } else if (s.mode === "copy") {
+    recAudioSummary.textContent = "Origineel kopiëren";
+  } else {
+    const khz = Math.round(Number(s.sample_rate || 16000) / 1000);
+    recAudioSummary.textContent = `AAC · ${khz} kHz · ${s.bitrate}`;
+  }
+}
+
+function syncRecAudioFieldVisibility() {
+  if (!recAudioForm) return;
+  const isAac = recAudioForm.querySelector('select[name="mode"]').value === "aac";
+  for (const id of ["rec-audio-rate-wrap", "rec-audio-bitrate-wrap"]) {
+    const el = document.getElementById(id);
+    if (el) el.classList.toggle("hidden", !isAac);
+  }
+}
+
+async function loadRecordingAudioSettings() {
+  if (!recAudioForm) return;
+  const res = await fetch("/api/setup/recording-audio");
+  if (!res.ok) return;
+  const s = await res.json();
+  recAudioForm.querySelector('select[name="mode"]').value = s.mode || "aac";
+  recAudioForm.querySelector('select[name="sample_rate"]').value = String(s.sample_rate || 16000);
+  recAudioForm.querySelector('select[name="bitrate"]').value = s.bitrate || "64k";
+  syncRecAudioFieldVisibility();
+  updateRecAudioSummary(s);
+}
+
+async function saveRecordingAudioSettings() {
+  const payload = {
+    mode: recAudioForm.querySelector('select[name="mode"]').value,
+    sample_rate: Number(recAudioForm.querySelector('select[name="sample_rate"]').value || 16000),
+    bitrate: recAudioForm.querySelector('select[name="bitrate"]').value || "64k",
+  };
+  const res = await fetch("/api/setup/recording-audio", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.detail || "Fout bij opslaan van opname-audio");
+  }
+  const saved = await res.json();
+  updateRecAudioSummary(saved);
+  return saved;
+}
+
+if (recAudioForm) {
+  const autoSaveRecAudio = async () => {
+    syncRecAudioFieldVisibility();
+    if (recAudioAutosavePill) recAudioAutosavePill.textContent = "Opslaan…";
+    try {
+      await saveRecordingAudioSettings();
+      if (recAudioAutosavePill) recAudioAutosavePill.textContent = "Opgeslagen ✓";
+    } catch (err) {
+      if (recAudioAutosavePill) recAudioAutosavePill.textContent = "Fout";
+      setBanner(recAudioMsg, err.message, "error");
+    }
+  };
+  recAudioForm.querySelectorAll("select, input").forEach((el) => {
+    el.addEventListener("change", autoSaveRecAudio);
+  });
+  recAudioForm.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    setBanner(recAudioMsg, "Opslaan…");
+    try {
+      await saveRecordingAudioSettings();
+      if (recAudioAutosavePill) recAudioAutosavePill.textContent = "Opgeslagen ✓";
+      setBanner(recAudioMsg, "Opname-audio opgeslagen ✓", "ok");
+    } catch (err) {
+      setBanner(recAudioMsg, err.message, "error");
+    }
+  });
+}
+
 loadSetupCameras();
 loadNotificationSettings();
+loadRecordingAudioSettings();
 connectSettingsTelemetryWs();

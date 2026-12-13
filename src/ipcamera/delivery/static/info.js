@@ -8,12 +8,17 @@ function escapeHtml(str) {
     .replace(/"/g, "&quot;");
 }
 
-function modeLabel(mode, effective) {
-  const effText = effective === "copy"
-    ? "bron kopiëren (copy)"
-    : "opschalen & resync (48 kHz AAC 128k)";
+function modeLabel(mode, effective, aacProfile) {
+  let effText;
+  if (effective === "off") {
+    effText = "geen geluid (uit)";
+  } else if (effective === "copy") {
+    effText = "bron kopiëren (copy)";
+  } else {
+    effText = aacProfile || "AAC 16 kHz mono 64k";
+  }
   if (mode === "auto" || !mode) {
-    return `Auto → ${effText}`;
+    return `Standaard → ${effText}`;
   }
   return effText;
 }
@@ -64,7 +69,7 @@ async function loadInfo() {
           <div class="info-cam-meta">
             ${videoParts.length ? `<div class="info-meta-kv"><span class="info-meta-k">Video</span><code>${escapeHtml(videoParts.join(" · "))}</code></div>` : ""}
             <div class="info-meta-kv"><span class="info-meta-k">Bron-audio</span><code>${escapeHtml(audioSrc)}</code></div>
-            <div class="info-meta-kv"><span class="info-meta-k">Opname-modus</span><code>${escapeHtml(modeLabel(cam.audio_mode, cam.effective_audio_mode))}</code></div>
+            <div class="info-meta-kv"><span class="info-meta-k">Opname-modus</span><code>${escapeHtml(modeLabel(cam.audio_mode, cam.effective_audio_mode, data.audio_resample_profile))}</code></div>
             ${cam.probe_detail ? `<div class="info-meta-kv"><span class="info-meta-k">Stream</span><span class="mono">${escapeHtml(cam.probe_detail)}</span></div>` : ""}
           </div>
           ${warningHtml}

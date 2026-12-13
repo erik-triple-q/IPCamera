@@ -360,3 +360,132 @@ async def test_concat_tags_hevc_as_hvc1_so_safari_can_play_it(tmp_path: Path) ->
     assert ok
     assert await _codec_tag(parts[0]) == "hev1"
     assert await _codec_tag(final) == "hvc1"
+
+
+async def test_concat_mkv_g711_segments_produces_clean_aac_mp4(tmp_path: Path) -> None:
+    from ipcamera.domain.models import RecordingAudioSettings
+    from ipcamera.infrastructure.ffmpeg_recorder import build_audio_args
+
+    parts_dir = tmp_path / "mkv_parts"
+    await asyncio.to_thread(parts_dir.mkdir)
+    await _run(
+        "ffmpeg", "-hide_banner", "-loglevel", "error",
+        "-f", "lavfi", "-i", "testsrc2=size=160x120:rate=15",
+        "-f", "lavfi", "-i", "sine=f=440:r=8000",
+        "-t", "6",
+        "-c:v", "libx264", "-pix_fmt", "yuv420p", "-g", "30", "-keyint_min", "30",
+        "-sc_threshold", "0", "-bf", "0",
+        "-c:a", "pcm_mulaw", "-ar", "8000", "-ac", "1",
+        "-f", "segment", "-segment_time", "2", "-reset_timestamps", "1",
+        "-segment_format", "matroska",
+        str(parts_dir / "part_%06d.mkv"),
+    )  # fmt: skip
+    parts = sorted(await asyncio.to_thread(lambda: list(parts_dir.glob("part_*.mkv"))))
+    final = tmp_path / "clean_aac.mp4"
+
+    ok = await concat_parts(
+        parts,
+        final,
+        audio_args=build_audio_args(
+            RecordingAudioSettings(mode="aac", sample_rate=16000, bitrate="64k")
+        ),
+    )
+
+    assert ok
+    audio_info = await _run(
+        "ffprobe", "-v", "error", "-select_streams", "a:0",
+        "-show_entries", "stream=codec_name,sample_rate,channels",
+        "-of", "csv=p=0", str(final),
+    )  # fmt: skip
+    assert audio_info.decode().strip() == "aac,16000,1"
+
+
+async def test_concat_copy_mode_falls_back_to_aac_for_g711_mkv_segments(tmp_path: Path) -> None:
+    from ipcamera.domain.models import RecordingAudioSettings
+    from ipcamera.infrastructure.ffmpeg_recorder import build_audio_args
+
+    parts_dir = tmp_path / "g711_parts"
+    await asyncio.to_thread(parts_dir.mkdir)
+    await _run(
+        "ffmpeg", "-hide_banner", "-loglevel", "error",
+        "-f", "lavfi", "-i", "testsrc2=size=160x120:rate=10",
+        "-f", "lavfi", "-i", "sine=f=440:r=8000",
+        "-t", "4",
+        "-c:v", "libx264", "-pix_fmt", "yuv420p", "-g", "20", "-keyint_min", "20",
+        "-sc_threshold", "0", "-bf", "0",
+        "-c:a", "pcm_mulaw", "-ar", "8000", "-ac", "1",
+        "-f", "segment", "-segment_time", "2", "-reset_timestamps", "1",
+        "-segment_format", "matroska",
+        str(parts_dir / "part_%06d.mkv"),
+    )  # fmt: skip
+    parts = sorted(await asyncio.to_thread(lambda: list(parts_dir.glob("part_*.mkv"))))
+    final = tmp_path / "fallback_aac.mp4"
+
+    ok = await concat_parts(
+        parts,
+        final,
+        audio_args=("-c:a", "copy"),
+        fallback_audio_args=build_audio_args(
+            RecordingAudioSettings(mode="aac", sample_rate=16000, bitrate="64k")
+        ),
+    )
+
+    assert ok
+    audio_info = await _run(
+        "ffprobe", "-v", "error", "-select_streams", "a:0",
+        "-show_entries", "stream=codec_name,sample_rate,channels",
+        "-of", "csv=p=0", str(final),
+    )  # fmt: skip
+    assert audio_info.decode().strip() == "aac,16000,1"
+
+
+async def test_manual_segmented_recording_uses_mkv_buffer_without_freeze_or_noise(
+    tmp_path: Path,
+) -> None:
+    buffer_dir = tmp_path / "preroll" / "cam_g711"
+    await asyncio.to_thread(buffer_dir.mkdir, parents=True)
+    await _run(
+        "ffmpeg", "-hide_banner", "-loglevel", "error",
+        "-f", "lavfi", "-i", "testsrc2=size=160x120:rate=10",
+        "-f", "lavfi", "-i", "sine=f=440:r=8000",
+        "-t", "8",
+        "-c:v", "libx264", "-pix_fmt", "yuv420p", "-g", "20", "-keyint_min", "20",
+        "-sc_threshold", "0", "-bf", "0",
+        "-c:a", "pcm_mulaw", "-ar", "8000", "-ac", "1",
+        "-f", "segment", "-segment_time", "2", "-reset_timestamps", "1",
+        "-segment_format", "matroska",
+        str(buffer_dir / "seg_%08d.mkv"),
+    )  # fmt: skip
+    rec = FfmpegClipRecorder(
+        recordings_dir=tmp_path / "recordings",
+        clock=SystemClock(),
+        preroll_dir=tmp_path / "preroll",
+    )
+    rec._buffers["cam_g711"] = _PreRollBuffer(
+        camera_id="cam_g711",
+        pre_roll_seconds=5.0,
+        buffer_dir=buffer_dir,
+        process=await _exited_process(),
+    )
+
+    started = await rec.start(
+        "cam_g711",
+        datetime.now(UTC),
+        trigger_reason="manual",
+        segment_seconds=1800.0,
+        holder="audio",
+    )
+    clip = await rec.stop("cam_g711", -90.0, holder="audio", cut=True)
+
+    assert started is True
+    assert clip is not None
+    pts = await _video_pts(clip.file_path)
+    largest_gap = max(b - a for a, b in zip(pts, pts[1:], strict=False))
+    assert largest_gap <= _MAX_FRAME_GAP_SECONDS
+    assert 5.0 <= pts[-1] - pts[0] <= 9.0
+    audio_info = await _run(
+        "ffprobe", "-v", "error", "-select_streams", "a:0",
+        "-show_entries", "stream=codec_name,sample_rate,channels",
+        "-of", "csv=p=0", str(clip.file_path),
+    )  # fmt: skip
+    assert audio_info.decode().strip() == "aac,16000,1"

@@ -107,8 +107,8 @@
         </div>
       </div>
       <dl class="info-glossary">
-        <dt>Audio-modus: Auto (aanbevolen)</dt>
-        <dd>Meet de camerastream door bij opstarten of testen. Levert de camera al schone <strong>AAC</strong> (≥ 16 kHz), dan wordt het originele geluid zonder kwaliteitsverlies gekopieerd (<code>copy</code>). Levert de camera <strong>G.711 / PCM</strong> of een lage sample rate (8 kHz), dan wordt het opgeschaald en gesynchroniseerd naar 48 kHz AAC.</dd>
+        <dt>Opname-audio (Instellingen → Systeem)</dt>
+        <dd>De pre-roll buffer slaat beeld en geluid ongewijzigd op (Matroska). Bij het samenvoegen van een clip wordt audio standaard één keer schoon naar <strong>AAC (16 kHz mono, 64 kbps)</strong> omgezet — zonder naden op segmentgrenzen en zonder jitter van camera-timestamps. Sample rate, bitrate en optionele async-sync zijn aanpasbaar onder <strong>Instellingen → Opname-audio</strong>.</dd>
 
         <dt>AAC vs. G.711 (pcm_mulaw / pcm_alaw)</dt>
         <dd><strong>AAC</strong> is een moderne, heldere audiocodec die elke browser direct kan afspelen. <strong>G.711 (PCMU/PCMA)</strong> is een oude telefooncodec (max. 8 kHz): alles boven 4 kHz ontbreekt, waardoor geluid dof of blikkerig klinkt. Kun je in de webinterface van je camera zelf voor AAC kiezen, dan geeft dat het grootste kwaliteitsverschil.</dd>
@@ -136,7 +136,7 @@
 
   <script src="/static/camera-identity.js?v=2" defer></script>
 
-  <script src="/static/info.js?v=3" defer></script>
+  <script src="/static/info.js?v=4" defer></script>
 </body>
 
 </html>

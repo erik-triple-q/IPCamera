@@ -11,6 +11,10 @@ from ipcamera.domain.models import (
     AudioTriggerConfig,
     Camera,
     NotificationSettings,
+    RecordingAudioBitrate,
+    RecordingAudioMode,
+    RecordingAudioSampleRate,
+    RecordingAudioSettings,
     RecordingClip,
     TriggerMode,
     VisionConfig,
@@ -358,3 +362,32 @@ class NotificationSettingsUpdateIn(BaseModel):
     webhook_enabled: bool = False
     webhook_url: str = ""
     webhook_secret: str | None = None
+
+
+class RecordingAudioSettingsOut(BaseModel):
+    """Global recording audio profile returned by the settings API."""
+
+    model_config = ConfigDict(frozen=True)
+
+    mode: RecordingAudioMode
+    sample_rate: RecordingAudioSampleRate
+    bitrate: RecordingAudioBitrate
+
+    @classmethod
+    def from_domain(cls, s: RecordingAudioSettings) -> RecordingAudioSettingsOut:
+        """Convert domain RecordingAudioSettings to an API DTO."""
+        return cls(
+            mode=s.mode,
+            sample_rate=s.sample_rate,
+            bitrate=s.bitrate,
+        )
+
+
+class RecordingAudioSettingsUpdateIn(BaseModel):
+    """Update payload for global recording audio settings."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    mode: RecordingAudioMode = "aac"
+    sample_rate: RecordingAudioSampleRate = 16000
+    bitrate: RecordingAudioBitrate = "64k"

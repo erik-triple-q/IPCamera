@@ -235,9 +235,9 @@ class AudioMonitorService:
 
     async def _run_camera_loop(self, camera_id: str, detector: AudioTriggerDetector) -> None:
         try:
+            # Always the native stream: copy is free, HEVC included (no transcode).
+            await self._recorder.start_buffer(camera_id, detector.config.pre_roll_seconds)
             while True:
-                # Always the native stream: copy is free, HEVC included (no transcode).
-                await self._recorder.start_buffer(camera_id, detector.config.pre_roll_seconds)
                 try:
                     async for chunk in self._audio_source.stream_pcm(
                         camera_id,
@@ -252,7 +252,7 @@ class AudioMonitorService:
                     logger.exception("Audio stream error for camera %s; retrying in 3s", camera_id)
                     if detector.state == TriggerState.RECORDING:
                         await self._finalize_recording(camera_id, -90.0)
-                    await asyncio.sleep(3.0)
+                await asyncio.sleep(3.0)
         finally:
             await self._recorder.stop_buffer(camera_id)
 

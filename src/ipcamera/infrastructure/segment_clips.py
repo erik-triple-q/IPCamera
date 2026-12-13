@@ -9,16 +9,18 @@ import asyncio
 import logging
 import re
 import shutil
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
-from ipcamera.infrastructure.ffmpeg_process import hevc_tag_args
+from ipcamera.domain.models import RecordingClip
+from ipcamera.infrastructure.ffmpeg_process import probe_media_codecs
 
 logger = logging.getLogger(__name__)
 
-SEGMENT_PATTERN = "seg_%08d.mp4"
-_SEGMENT_RE = re.compile(r"^seg_(\d+)\.mp4$")
+SEGMENT_PATTERN = "seg_%08d.mkv"
+_SEGMENT_RE = re.compile(r"^seg_(\d+)\.(?:mkv|mp4)$")
 _VIDEO_TIMESCALE = "90000"
 
 
@@ -33,6 +35,8 @@ class BufferedRecording:
     parts_dir: Path
     next_index: int
     parts: list[Path] = field(default_factory=list)
+    segment_seconds: float | None = None
+    on_chunk_ready: Callable[[RecordingClip], Awaitable[None]] | None = None
 
 
 def list_segments(buffer_dir: Path) -> list[tuple[int, Path]]:
@@ -76,7 +80,7 @@ def harvest_segments(
         if idx < recording.next_index:
             continue
         if path.stat().st_size > 0:
-            dst = recording.parts_dir / f"part_{len(recording.parts):06d}.mp4"
+            dst = recording.parts_dir / f"part_{len(recording.parts):06d}{path.suffix}"
             # Buffer usually lives in RAM (/dev/shm); move to disk to keep memory bounded.
             shutil.move(path, dst)
             recording.parts.append(dst)
@@ -93,8 +97,14 @@ def prune_segments(buffer_dir: Path, keep_completed: int) -> None:
         path.unlink(missing_ok=True)
 
 
-async def concat_parts(parts: list[Path], final_path: Path) -> bool:
-    """Stream-copy concatenate keyframe-aligned parts into ``final_path``.
+async def concat_parts(
+    parts: list[Path],
+    final_path: Path,
+    *,
+    audio_args: Sequence[str] = ("-c:a", "copy"),
+    fallback_audio_args: Sequence[str] | None = None,
+) -> bool:
+    """Stream-copy video and encode/copy audio across keyframe-aligned parts into ``final_path``.
 
     A part written while ffmpeg was killed can be truncated; retry once without the last part.
     """
@@ -103,17 +113,41 @@ async def concat_parts(parts: list[Path], final_path: Path) -> bool:
     for attempt in attempts:
         if not attempt:
             continue
-        if await _concat(attempt, final_path):
+        if await _concat(
+            attempt,
+            final_path,
+            audio_args=audio_args,
+            fallback_audio_args=fallback_audio_args,
+        ):
             return True
     await asyncio.to_thread(final_path.unlink, missing_ok=True)
     return False
 
 
-async def _concat(parts: list[Path], final_path: Path) -> bool:
+async def _concat(
+    parts: list[Path],
+    final_path: Path,
+    *,
+    audio_args: Sequence[str] = ("-c:a", "copy"),
+    fallback_audio_args: Sequence[str] | None = None,
+) -> bool:
     concat_list = parts[0].parent / "concat.txt"
     lines = [f"file '{_escape_concat_path(p.resolve())}'" for p in parts]
     concat_list.write_text("\n".join(lines) + "\n", encoding="utf-8")
-    tag_args = await hevc_tag_args(parts[0])
+    video_codec, audio_codec = await probe_media_codecs(parts[0])
+    tag_args = ["-tag:v", "hvc1"] if video_codec == "hevc" else []
+    effective_audio_args = audio_args
+    if (
+        tuple(audio_args) == ("-c:a", "copy")
+        and fallback_audio_args is not None
+        and audio_codec not in (None, "aac")
+    ):
+        logger.warning(
+            "Source audio codec '%s' is not MP4-copy compatible for %s; encoding to AAC",
+            audio_codec,
+            final_path.name,
+        )
+        effective_audio_args = fallback_audio_args
     proc = await asyncio.create_subprocess_exec(
         "ffmpeg",
         "-hide_banner",
@@ -128,9 +162,14 @@ async def _concat(parts: list[Path], final_path: Path) -> bool:
         "0",
         "-i",
         str(concat_list),
-        "-c",
+        "-map",
+        "0:v:0",
+        "-map",
+        "0:a:0?",
+        "-c:v",
         "copy",
         *tag_args,
+        *effective_audio_args,
         "-video_track_timescale",
         _VIDEO_TIMESCALE,
         "-movflags",

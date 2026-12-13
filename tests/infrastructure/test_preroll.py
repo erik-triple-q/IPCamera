@@ -1,54 +1,25 @@
-"""Unit tests for pre-roll buffer snapshotting and clip assembly."""
+"""Unit tests for pre-roll buffer, chunked buffered clips, and audio encoding args."""
 
 import asyncio
-import os
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from ipcamera.domain.models import RecordingClip
+from ipcamera.domain.models import RecordingAudioSettings, RecordingClip
 from ipcamera.infrastructure.clock import SystemClock
 from ipcamera.infrastructure.ffmpeg_recorder import (
     FfmpegClipRecorder,
     _ActiveRecording,
     _PreRollBuffer,
+    build_audio_args,
 )
+from ipcamera.infrastructure.segment_clips import BufferedRecording
 
 
 async def _dummy_proc() -> asyncio.subprocess.Process:
     return await asyncio.create_subprocess_exec("true")
 
 
-async def test_snapshot_preroll_excludes_newest_active_segment(tmp_path: Path) -> None:
-    preroll_dir = tmp_path / "preroll"
-    rec = FfmpegClipRecorder(
-        recordings_dir=tmp_path / "recordings",
-        clock=SystemClock(),
-        preroll_dir=preroll_dir,
-    )
-    cam_buf = preroll_dir / "cam_front"
-    cam_buf.mkdir(parents=True)
-
-    # Create 4 segments with increasing mtime; seg_03 is newest (active)
-    for idx in range(4):
-        seg = cam_buf / f"seg_{idx:02d}.mp4"
-        seg.write_bytes(b"mp4data")
-        os.utime(seg, (1000 + idx, 1000 + idx))
-
-    proc = await _dummy_proc()
-    await proc.wait()
-    rec._buffers["cam_front"] = _PreRollBuffer(
-        camera_id="cam_front",
-        pre_roll_seconds=4.0,  # ceil(4/2) = 2 completed segments
-        buffer_dir=cam_buf,
-        process=proc,
-    )
-
-    snapped = rec._snapshot_preroll("cam_front", "clip1")
-    assert len(snapped) == 2
-    assert all(p.exists() for p in snapped)
-
-
-async def test_assemble_clip_without_preroll_moves_main_to_final(tmp_path: Path) -> None:
+async def test_assemble_clip_moves_main_to_final(tmp_path: Path) -> None:
     rec = FfmpegClipRecorder(
         recordings_dir=tmp_path / "recordings",
         clock=SystemClock(),
@@ -69,7 +40,6 @@ async def test_assemble_clip_without_preroll_moves_main_to_final(tmp_path: Path)
         cam_dir=cam_dir,
         main_path=main_path,
         final_path=final_path,
-        preroll_files=[],
         process=proc,
     )
 
@@ -109,7 +79,6 @@ async def test_flush_completed_segments_emits_finished_chunks_and_keeps_active(
         cam_dir=cam_dir,
         main_path=cam_dir / ".manual1_main.mp4",
         final_path=cam_dir / "manual1.mp4",
-        preroll_files=[],
         process=proc,
         segment_seconds=1800.0,
         segment_prefix=prefix,
@@ -132,159 +101,143 @@ async def test_flush_completed_segments_emits_finished_chunks_and_keeps_active(
     assert len(saved) == 1
 
 
-def test_audio_args_respects_camera_audio_mode(tmp_path: Path) -> None:
+def test_audio_args_respects_global_settings_and_camera_overrides(tmp_path: Path) -> None:
     modes = {"cam_front": "copy", "cam_garden": "resample"}
+    cfg = [RecordingAudioSettings(mode="aac", sample_rate=16000, bitrate="64k")]
     rec = FfmpegClipRecorder(
         recordings_dir=tmp_path / "recordings",
         clock=SystemClock(),
         preroll_dir=tmp_path / "preroll",
         audio_mode_for=lambda cid: modes.get(cid, "auto"),
+        recording_audio_for=lambda: cfg[0],
     )
 
     assert rec._audio_args("cam_front") == ("-c:a", "copy")
-    assert "-ar" in rec._audio_args("cam_garden")
-    assert "48000" in rec._audio_args("cam_garden")
-    assert "aresample=async=1:first_pts=0" in rec._audio_args("unknown")
+    expected_default_aac = (
+        "-af",
+        "aresample=async=1:first_pts=0",
+        "-c:a",
+        "aac",
+        "-ar",
+        "16000",
+        "-ac",
+        "1",
+        "-b:a",
+        "64k",
+    )
+    assert rec._audio_args("cam_garden") == expected_default_aac
+    assert rec._audio_args("unknown") == expected_default_aac
+    assert rec.effective_audio_mode("unknown") == "aac"
 
-    rec.set_auto_audio_mode("unknown", "copy")
-    assert rec.effective_audio_mode("unknown") == "copy"
-    assert rec._audio_args("unknown") == ("-c:a", "copy")
+    # Copy falls back to AAC when the camera was probed as non-AAC / low-rate
+    rec.set_auto_audio_mode("cam_front", "resample")
+    assert rec.effective_audio_mode("cam_front") == "aac"
+    assert rec._audio_args("cam_front") == expected_default_aac
+
+    # Legacy SQLite JSON containing obsolete async_sync=false still parses cleanly
+    legacy = RecordingAudioSettings.model_validate_json(
+        '{"mode":"aac","sample_rate":16000,"bitrate":"64k","async_sync":false}'
+    )
+    assert build_audio_args(legacy) == expected_default_aac
+
+    cfg[0] = RecordingAudioSettings(mode="aac", sample_rate=24000, bitrate="96k")
+    assert rec._audio_args("unknown") == (
+        "-af",
+        "aresample=async=1:first_pts=0",
+        "-c:a",
+        "aac",
+        "-ar",
+        "24000",
+        "-ac",
+        "1",
+        "-b:a",
+        "96k",
+    )
+
+    cfg[0] = RecordingAudioSettings(mode="off")
+    assert rec.effective_audio_mode("unknown") == "off"
+    assert rec._audio_args("unknown") == ("-an",)
+    assert build_audio_args(RecordingAudioSettings(mode="copy")) == ("-c:a", "copy")
+    assert build_audio_args(RecordingAudioSettings()) == expected_default_aac
 
 
-async def test_snapshot_preroll_skips_segments_when_audio_mode_mismatches(
-    tmp_path: Path,
-) -> None:
-    preroll_dir = tmp_path / "preroll"
+async def test_buffered_manual_recording_flushes_chunk_through_buffer(tmp_path: Path) -> None:
+    class FixedClock:
+        def __init__(self, now: datetime) -> None:
+            self.current = now
+
+        def now(self) -> datetime:
+            return self.current
+
+    t0 = datetime(2026, 12, 1, 10, 0, 0, tzinfo=UTC)
+    clock = FixedClock(t0)
     rec = FfmpegClipRecorder(
         recordings_dir=tmp_path / "recordings",
-        clock=SystemClock(),
-        preroll_dir=preroll_dir,
+        clock=clock,
+        preroll_dir=tmp_path / "preroll",
     )
-    cam_buf = preroll_dir / "cam_front"
+    cam_buf = tmp_path / "preroll" / "cam1"
     cam_buf.mkdir(parents=True)
+    parts_dir = tmp_path / "recordings" / "cam1" / ".chunk_parts"
+    parts_dir.mkdir(parents=True)
 
-    for idx in range(3):
-        seg = cam_buf / f"seg_{idx:02d}.mp4"
-        seg.write_bytes(b"mp4data")
-        os.utime(seg, (1000 + idx, 1000 + idx))
+    # Write a real 1s MKV segment as part_000000.mkv
+    part0 = parts_dir / "part_000000.mkv"
+    p = await asyncio.create_subprocess_exec(
+        "ffmpeg",
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-f",
+        "lavfi",
+        "-i",
+        "testsrc2=size=160x120:rate=10",
+        "-t",
+        "1",
+        "-c:v",
+        "libx264",
+        "-pix_fmt",
+        "yuv420p",
+        str(part0),
+    )
+    await p.wait()
 
     proc = await _dummy_proc()
     await proc.wait()
-    rec._buffers["cam_front"] = _PreRollBuffer(
-        camera_id="cam_front",
-        pre_roll_seconds=4.0,
-        buffer_dir=cam_buf,
-        process=proc,
-        audio_mode="resample",
+    emitted: list[RecordingClip] = []
+
+    async def on_chunk(clip: RecordingClip) -> None:
+        emitted.append(clip)
+
+    recording = BufferedRecording(
+        clip_id="chunk_0",
+        started_at=t0,
+        trigger_reason="manual",
+        final_path=tmp_path / "recordings" / "cam1" / "chunk_0.mp4",
+        parts_dir=parts_dir,
+        next_index=1,
+        parts=[part0],
+        segment_seconds=1800.0,
+        on_chunk_ready=on_chunk,
     )
-    rec.set_auto_audio_mode("cam_front", "copy")
-
-    snapped = rec._snapshot_preroll("cam_front", "clip_mismatch")
-    assert snapped == []
-
-
-async def test_apply_auto_audio_mode_restarts_stale_preroll_buffer(
-    tmp_path: Path,
-) -> None:
-    preroll_dir = tmp_path / "preroll"
-    rec = FfmpegClipRecorder(
-        recordings_dir=tmp_path / "recordings",
-        clock=SystemClock(),
-        preroll_dir=preroll_dir,
-    )
-    cam_buf = preroll_dir / "cam_front"
-    cam_buf.mkdir(parents=True)
-    proc = await _dummy_proc()
-    await proc.wait()
-    rec._buffers["cam_front"] = _PreRollBuffer(
-        camera_id="cam_front",
+    buf = _PreRollBuffer(
+        camera_id="cam1",
         pre_roll_seconds=5.0,
         buffer_dir=cam_buf,
         process=proc,
-        audio_mode="resample",
+        recording=recording,
     )
 
-    restarted: list[tuple[str, float]] = []
+    clock.current = t0 + timedelta(seconds=1801)
+    await rec._maybe_flush_buffered_chunk(buf)
 
-    async def fake_start_buffer(camera_id: str, pre_roll_seconds: float) -> None:
-        restarted.append((camera_id, pre_roll_seconds))
-        rec._buffers[camera_id] = _PreRollBuffer(
-            camera_id=camera_id,
-            pre_roll_seconds=pre_roll_seconds,
-            buffer_dir=cam_buf,
-            process=proc,
-            audio_mode=rec.effective_audio_mode(camera_id),
-        )
-
-    rec.start_buffer = fake_start_buffer  # type: ignore[method-assign]
-
-    await rec.apply_auto_audio_mode("cam_front", "copy")
-    assert restarted == [("cam_front", 5.0)]
-    assert rec._buffers["cam_front"].audio_mode == "copy"
-
-    # Calling again with the same mode should be a no-op
-    await rec.apply_auto_audio_mode("cam_front", "copy")
-    assert restarted == [("cam_front", 5.0)]
-
-
-async def test_concat_preroll_unifies_timescale_and_duration(tmp_path: Path) -> None:
-    rec = FfmpegClipRecorder(
-        recordings_dir=tmp_path / "recordings",
-        clock=SystemClock(),
-        preroll_dir=tmp_path / "preroll",
-    )
-    snap_dir = tmp_path / "preroll" / ".snap_c1"
-    snap_dir.mkdir(parents=True)
-    pre_seg = snap_dir / "pre_00.mp4"
-    main_clip = tmp_path / "main.mp4"
-    final_clip = tmp_path / "final.mp4"
-
-    p1 = await asyncio.create_subprocess_exec(
-        "ffmpeg",
-        "-hide_banner",
-        "-loglevel",
-        "error",
-        "-f",
-        "lavfi",
-        "-i",
-        "testsrc=size=160x120:rate=25:duration=1",
-        "-c:v",
-        "libx264",
-        "-pix_fmt",
-        "yuv420p",
-        "-video_track_timescale",
-        "90000",
-        str(pre_seg),
-    )
-    await p1.wait()
-
-    p2 = await asyncio.create_subprocess_exec(
-        "ffmpeg",
-        "-hide_banner",
-        "-loglevel",
-        "error",
-        "-f",
-        "lavfi",
-        "-i",
-        "testsrc=size=160x120:rate=25:duration=1",
-        "-c:v",
-        "libx264",
-        "-pix_fmt",
-        "yuv420p",
-        "-video_track_timescale",
-        "90000",
-        "-movflags",
-        "+frag_keyframe+empty_moov",
-        "-f",
-        "mp4",
-        str(main_clip),
-    )
-    await p2.wait()
-
-    await rec._concat_preroll([pre_seg], main_clip, final_clip, "c1")
-    assert final_clip.exists()
-    duration = await rec._probe_duration(final_clip)
-    assert 1.8 <= duration <= 2.5
+    assert len(emitted) == 1
+    assert emitted[0].id == "chunk_0"
+    assert emitted[0].trigger_reason == "manual"
+    assert emitted[0].file_path.exists()
+    assert not part0.exists()
+    assert recording.parts == []
+    assert recording.clip_id != "chunk_0"
 
 
 def test_video_copy_args_tag_hevc_as_hvc1_once_codec_is_known(tmp_path: Path) -> None:

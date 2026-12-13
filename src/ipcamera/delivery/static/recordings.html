@@ -13,7 +13,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600;700&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/styles.css?v=59" />
+  <link rel="stylesheet" href="/static/styles.css?v=60" />
 </head>
 <body>
   <header class="topbar">
@@ -112,6 +112,10 @@
         </div>
         <div class="player-stage">
           <video id="clip-player" controls playsinline preload="metadata"></video>
+          <div id="clip-player-loading" class="player-loading hidden" role="status" aria-live="polite">
+            <span class="player-spinner" aria-hidden="true"></span>
+            <span class="mono">Opname laden…</span>
+          </div>
         </div>
         <div class="player-footer">
           <div id="clip-player-meta" class="player-meta"></div>
@@ -122,6 +126,6 @@
 
   <script src="/static/camera-identity.js?v=2" defer></script>
 
-  <script src="/static/recordings.js?v=25" defer></script>
+  <script src="/static/recordings.js?v=28" defer></script>
 </body>
 </html>

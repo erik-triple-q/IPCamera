@@ -31,6 +31,9 @@ All variables use the `IPCAM_` prefix and may also be set in the process environ
 | `IPCAM_RETENTION_DAYS` | `14` | Delete clips older than this (`0` disables). |
 | `IPCAM_MAX_RECORDINGS_GB` | `20.0` | Delete oldest clips above this total size (`0` disables). |
 | `IPCAM_MANUAL_CHUNK_MINUTES` | `30` | Split manual recordings into chunks of this length (`0` disables). |
+| `IPCAM_RECORDING_AUDIO_MODE` | `aac` | Default recording audio mode: `aac`, `copy` or `off`. Also editable in `/settings`. |
+| `IPCAM_RECORDING_AUDIO_SAMPLE_RATE` | `16000` | AAC sample rate in Hz (`8000`, `16000`, `24000` or `48000`). |
+| `IPCAM_RECORDING_AUDIO_BITRATE` | `64k` | AAC mono bitrate (`32k`, `64k`, `96k` or `128k`). |
 
 Deployment helpers in the `Makefile` additionally read `PI_HOST` and `PI_DIR` from `.env`, see [deployment.md](deployment.md).
 

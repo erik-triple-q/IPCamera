@@ -12,7 +12,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from ipcamera.application.ports import Clock
-from ipcamera.domain.models import RecordingClip
+from ipcamera.domain.models import RecordingAudioSettings, RecordingClip
 from ipcamera.infrastructure.ffmpeg_process import StderrTail, hevc_tag_args, rtsp_input_args
 from ipcamera.infrastructure.segment_clips import (
     SEGMENT_PATTERN,
@@ -33,18 +33,32 @@ _SEGMENT_CLOSE_POLL_SECONDS = 0.25
 _VIDEO_TIMESCALE = "90000"
 _BUFFER_RESTART_MAX_BACKOFF_SECONDS = 60.0
 _BUFFER_HEALTHY_AFTER_SECONDS = 60.0
-_AUDIO_ENCODE_ARGS = (
-    "-af",
-    "aresample=async=1:first_pts=0",
-    "-c:a",
-    "aac",
-    "-ar",
-    "48000",
-    "-ac",
-    "1",
-    "-b:a",
-    "128k",
-)
+
+
+def build_audio_args(
+    settings: RecordingAudioSettings,
+    *,
+    camera_mode: str = "auto",
+) -> tuple[str, ...]:
+    """Build FFmpeg audio arguments from global settings and optional per-camera override."""
+    effective = settings.mode if camera_mode == "auto" else camera_mode
+    if effective == "off":
+        return ("-an",)
+    if effective == "copy":
+        return ("-c:a", "copy")
+    args: list[str] = [
+        "-af",
+        "aresample=async=1:first_pts=0",
+        "-c:a",
+        "aac",
+        "-ar",
+        str(settings.sample_rate),
+        "-ac",
+        "1",
+        "-b:a",
+        settings.bitrate,
+    ]
+    return tuple(args)
 
 
 @dataclass
@@ -86,7 +100,6 @@ class _ActiveRecording:
     cam_dir: Path
     main_path: Path
     final_path: Path
-    preroll_files: list[Path]
     process: asyncio.subprocess.Process
     segment_seconds: float | None = None
     segment_prefix: str = ""
@@ -108,6 +121,7 @@ class FfmpegClipRecorder:
         rtsp_host: str = "127.0.0.1",
         rtsp_port: int = 8554,
         audio_mode_for: Callable[[str], str] | None = None,
+        recording_audio_for: Callable[[], RecordingAudioSettings] | None = None,
     ) -> None:
         self._recordings_dir = recordings_dir
         self._clock = clock
@@ -115,6 +129,7 @@ class FfmpegClipRecorder:
         self._rtsp_host = rtsp_host
         self._rtsp_port = rtsp_port
         self._audio_mode_for = audio_mode_for
+        self._recording_audio_for = recording_audio_for
         self._auto_modes: dict[str, str] = {}
         self._video_codecs: dict[str, str] = {}
         self._buffers: dict[str, _PreRollBuffer] = {}
@@ -140,20 +155,8 @@ class FfmpegClipRecorder:
         self._auto_modes[camera_id] = mode
 
     async def apply_auto_audio_mode(self, camera_id: str, mode: str) -> None:
-        """Store probed audio mode and restart any running pre-roll buffer if mode changed."""
+        """Store probed audio mode; buffer always copies raw streams so no restart is needed."""
         self.set_auto_audio_mode(camera_id, mode)
-        buf = self._buffers.get(camera_id)
-        if buf is None:
-            return
-        new_mode = self.effective_audio_mode(camera_id)
-        if buf.audio_mode != new_mode:
-            logger.info(
-                "Restarting pre-roll buffer for %s after audio mode change (%s -> %s)",
-                camera_id,
-                buf.audio_mode,
-                new_mode,
-            )
-            await self.start_buffer(camera_id, buf.pre_roll_seconds)
 
     def active_clip_ids(self) -> set[str]:
         """Return IDs of clips being recorded right now (their temp files must survive)."""
@@ -165,17 +168,36 @@ class FfmpegClipRecorder:
         """Return camera IDs with a running pre-roll buffer."""
         return set(self._buffers)
 
+    def recording_audio_settings(self) -> RecordingAudioSettings:
+        """Return the active global recording audio settings."""
+        if self._recording_audio_for is not None:
+            return self._recording_audio_for()
+        return RecordingAudioSettings()
+
     def effective_audio_mode(self, camera_id: str) -> str:
-        """Resolve the active recording audio mode ('copy' or 'resample') for a camera."""
+        """Resolve the active recording audio mode ('aac', 'copy', or 'off') for a camera."""
         configured = self._audio_mode_for(camera_id) if self._audio_mode_for else "auto"
-        if configured == "auto":
-            return self._auto_modes.get(camera_id, "resample")
-        return configured
+        effective = self.recording_audio_settings().mode if configured == "auto" else configured
+        if effective == "resample":
+            return "aac"
+        if effective == "copy" and self._auto_modes.get(camera_id) == "resample":
+            return "aac"
+        return effective
+
+    def _aac_fallback_args(self) -> tuple[str, ...]:
+        return build_audio_args(self.recording_audio_settings(), camera_mode="resample")
 
     def _audio_args(self, camera_id: str) -> tuple[str, ...]:
-        if self.effective_audio_mode(camera_id) == "copy":
-            return ("-c:a", "copy")
-        return _AUDIO_ENCODE_ARGS
+        settings = self.recording_audio_settings()
+        configured = self._audio_mode_for(camera_id) if self._audio_mode_for else "auto"
+        effective = settings.mode if configured == "auto" else configured
+        if effective == "copy" and self._auto_modes.get(camera_id) == "resample":
+            logger.warning(
+                "Falling back to AAC for %s: source audio is not MP4-compatible for copy",
+                camera_id,
+            )
+            return build_audio_args(settings, camera_mode="resample")
+        return build_audio_args(settings, camera_mode=configured)
 
     async def start_buffer(self, camera_id: str, pre_roll_seconds: float) -> None:
         """Start a rolling pre-roll segment buffer in RAM/temp storage."""
@@ -221,9 +243,12 @@ class FfmpegClipRecorder:
             "-loglevel",
             "error",
             *rtsp_input_args(rtsp_url),
-            "-c:v",
+            "-map",
+            "0:v:0",
+            "-map",
+            "0:a:0?",
+            "-c",
             "copy",
-            *self._audio_args(camera_id),
             "-avoid_negative_ts",
             "make_zero",
             "-f",
@@ -235,9 +260,7 @@ class FfmpegClipRecorder:
             "-reset_timestamps",
             "1",
             "-segment_format",
-            "mp4",
-            "-segment_format_options",
-            f"video_track_timescale={_VIDEO_TIMESCALE}",
+            "matroska",
             str(buffer_dir / SEGMENT_PATTERN),
             stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.DEVNULL,
@@ -318,6 +341,14 @@ class FfmpegClipRecorder:
             if holder in holders:
                 return False
             holders[holder] = request
+            if (
+                segment_seconds is not None
+                and segment_seconds > 0
+                and (buffered := self._buffered.get(camera_id)) is not None
+                and buffered.segment_seconds is None
+            ):
+                buffered.segment_seconds = segment_seconds
+                buffered.on_chunk_ready = on_chunk_ready
             logger.info("%s joined running recording for %s", holder, camera_id)
             return True
         # Claim before the first await so a concurrent start joins instead of spawning twice.
@@ -336,7 +367,6 @@ class FfmpegClipRecorder:
         request: _HolderRequest,
         *,
         resume_index: int | None = None,
-        with_preroll: bool = True,
     ) -> None:
         """Start the camera's recording; ``resume_index`` continues a cut buffered clip."""
         trigger_reason = request.trigger_reason
@@ -349,20 +379,21 @@ class FfmpegClipRecorder:
         clip_id = f"{started_at.strftime('%Y%m%d_%H%M%S')}_{trigger_reason}_{uuid.uuid4().hex[:8]}"
         segmented = segment_seconds is not None and segment_seconds > 0
         buf = self._buffers.get(camera_id)
-        if (
-            not segmented
-            and buf is not None
-            and buf.recording is None
-            and (stream_name or camera_id) == camera_id
-        ):
+        if buf is not None and buf.recording is None and (stream_name or camera_id) == camera_id:
             await self._start_from_buffer(
-                buf, clip_id, started_at, trigger_reason, cam_dir, resume_index=resume_index
+                buf,
+                clip_id,
+                started_at,
+                trigger_reason,
+                cam_dir,
+                resume_index=resume_index,
+                segment_seconds=segment_seconds if segmented else None,
+                on_chunk_ready=on_chunk_ready if segmented else None,
             )
             return
 
         main_path = cam_dir / f".{clip_id}_main.mp4"
         final_path = cam_dir / f"{clip_id}.mp4"
-        preroll_files = self._snapshot_preroll(camera_id, clip_id) if with_preroll else []
         rtsp_url = f"rtsp://{self._rtsp_host}:{self._rtsp_port}/{stream_name or camera_id}"
 
         segment_prefix = f".{clip_id}_part_"
@@ -374,6 +405,10 @@ class FfmpegClipRecorder:
                 "-loglevel",
                 "error",
                 *rtsp_input_args(rtsp_url),
+                "-map",
+                "0:v:0",
+                "-map",
+                "0:a:0?",
                 *self._video_copy_args(camera_id),
                 *self._audio_args(camera_id),
                 "-avoid_negative_ts",
@@ -397,8 +432,11 @@ class FfmpegClipRecorder:
                 "-loglevel",
                 "error",
                 *rtsp_input_args(rtsp_url),
-                "-c:v",
-                "copy",
+                "-map",
+                "0:v:0",
+                "-map",
+                "0:a:0?",
+                *self._video_copy_args(camera_id),
                 *self._audio_args(camera_id),
                 "-avoid_negative_ts",
                 "make_zero",
@@ -425,7 +463,6 @@ class FfmpegClipRecorder:
             cam_dir=cam_dir,
             main_path=main_path,
             final_path=final_path,
-            preroll_files=preroll_files,
             process=proc,
             segment_seconds=segment_seconds if segmented else None,
             segment_prefix=segment_prefix if segmented else "",
@@ -486,7 +523,6 @@ class FfmpegClipRecorder:
             self._clock.now(),
             next(iter(remaining.values())),
             resume_index=buffered.next_index if buffered is not None else None,
-            with_preroll=False,
         )
         return clip
 
@@ -522,7 +558,6 @@ class FfmpegClipRecorder:
                 active.stderr.summary() if active.stderr is not None else "(no output)",
             )
             active.main_path.unlink(missing_ok=True)
-            self._cleanup_preroll_snapshot(active.preroll_files)
             return None
 
         await self._assemble_clip(active)
@@ -549,6 +584,8 @@ class FfmpegClipRecorder:
         cam_dir: Path,
         *,
         resume_index: int | None = None,
+        segment_seconds: float | None = None,
+        on_chunk_ready: Callable[[RecordingClip], Awaitable[None]] | None = None,
     ) -> None:
         parts_dir = cam_dir / f".{clip_id}_parts"
         parts_dir.mkdir(parents=True, exist_ok=True)
@@ -566,6 +603,8 @@ class FfmpegClipRecorder:
                         buf.buffer_dir, buf.pre_roll_seconds, now_ts=started_at.timestamp()
                     )
                 ),
+                segment_seconds=segment_seconds,
+                on_chunk_ready=on_chunk_ready,
             )
             buf.recording = recording
             self._buffered[buf.camera_id] = recording
@@ -583,7 +622,12 @@ class FfmpegClipRecorder:
             await self._harvest(buf, include_newest=buf.process.returncode is not None)
             buf.recording = None
 
-        ok = await concat_parts(recording.parts, recording.final_path)
+        ok = await concat_parts(
+            recording.parts,
+            recording.final_path,
+            audio_args=self._audio_args(camera_id),
+            fallback_audio_args=self._aac_fallback_args(),
+        )
         shutil.rmtree(recording.parts_dir, ignore_errors=True)
         if not ok:
             logger.warning("Buffered recording discarded for %s (no usable segments)", camera_id)
@@ -635,45 +679,61 @@ class FfmpegClipRecorder:
             try:
                 await self._ensure_buffer_alive(buf)
                 await self._harvest(buf, include_newest=False)
+                await self._maybe_flush_buffered_chunk(buf)
             except asyncio.CancelledError:
                 raise
             except Exception:
                 logger.exception("Pre-roll janitor error for camera %s", buf.camera_id)
 
-    def _snapshot_preroll(self, camera_id: str, clip_id: str) -> list[Path]:
-        buf = self._buffers.get(camera_id)
-        if buf is None or not buf.buffer_dir.exists():
-            return []
-        current_mode = self.effective_audio_mode(camera_id)
-        if buf.audio_mode != current_mode:
-            logger.warning(
-                "Skipping pre-roll for %s: buffer audio mode (%s) != recording mode (%s)",
-                camera_id,
-                buf.audio_mode,
-                current_mode,
-            )
-            return []
+    async def _maybe_flush_buffered_chunk(self, buf: _PreRollBuffer) -> None:
+        async with buf.lock:
+            recording = buf.recording
+            if (
+                recording is None
+                or recording.segment_seconds is None
+                or recording.segment_seconds <= 0.0
+                or not recording.parts
+            ):
+                return
+            now = self._clock.now()
+            elapsed = (now - recording.started_at).total_seconds()
+            if elapsed < recording.segment_seconds:
+                return
+            parts = list(recording.parts)
+            recording.parts.clear()
+            chunk_id = recording.clip_id
+            chunk_started_at = recording.started_at
+            chunk_path = recording.final_path
+            trigger_reason = recording.trigger_reason
+            on_chunk_ready = recording.on_chunk_ready
+            next_id = f"{now.strftime('%Y%m%d_%H%M%S')}_{trigger_reason}_{uuid.uuid4().hex[:8]}"
+            recording.clip_id = next_id
+            recording.started_at = now
+            recording.final_path = chunk_path.parent / f"{next_id}.mp4"
 
-        segments = sorted(
-            (p for p in buf.buffer_dir.glob("seg_*.mp4") if p.stat().st_size > 0),
-            key=lambda p: p.stat().st_mtime,
+        ok = await concat_parts(
+            parts,
+            chunk_path,
+            audio_args=self._audio_args(buf.camera_id),
+            fallback_audio_args=self._aac_fallback_args(),
         )
-        # Exclude the newest segment because ffmpeg may still be writing to it
-        completed = segments[:-1]
-        if not completed:
-            return []
-
-        max_segments = max(1, math.ceil(buf.pre_roll_seconds / _SEGMENT_SECONDS))
-        selected = completed[-max_segments:]
-
-        snap_dir = buf.buffer_dir / f".snap_{clip_id}"
-        snap_dir.mkdir(parents=True, exist_ok=True)
-        copied: list[Path] = []
-        for idx, src in enumerate(selected):
-            dst = snap_dir / f"pre_{idx:02d}.mp4"
-            shutil.copy2(src, dst)
-            copied.append(dst)
-        return copied
+        for part in parts:
+            await asyncio.to_thread(part.unlink, missing_ok=True)
+        if not ok:
+            logger.warning("Buffered chunk discarded for %s (concat failed)", buf.camera_id)
+            return
+        if on_chunk_ready is not None:
+            await on_chunk_ready(
+                RecordingClip(
+                    id=chunk_id,
+                    camera_id=buf.camera_id,
+                    started_at=chunk_started_at,
+                    duration_seconds=round(max(0.0, elapsed), 2),
+                    peak_dbfs=-90.0,
+                    file_path=chunk_path,
+                    trigger_reason=trigger_reason,
+                )
+            )
 
     async def _watch_segments(self, camera_id: str, active: _ActiveRecording) -> None:
         while True:
@@ -720,11 +780,7 @@ class FfmpegClipRecorder:
                 f"{uuid.uuid4().hex[:8]}"
             )
             final_path = active.cam_dir / f"{chunk_id}.mp4"
-            if active.next_segment_idx == 0 and active.preroll_files:
-                await self._concat_preroll(active.preroll_files, part_path, final_path, chunk_id)
-                active.preroll_files = []
-            else:
-                part_path.replace(final_path)
+            part_path.replace(final_path)
             active.next_segment_idx += 1
 
             if not final_path.exists() or final_path.stat().st_size == 0:
@@ -744,9 +800,6 @@ class FfmpegClipRecorder:
                 await active.on_chunk_ready(clip)
             last_clip = clip
 
-        if include_last:
-            self._cleanup_preroll_snapshot(active.preroll_files)
-            active.preroll_files = []
         return last_clip
 
     @staticmethod
@@ -770,64 +823,12 @@ class FfmpegClipRecorder:
                 val = float(stdout.decode().strip())
                 if math.isfinite(val) and val > 0.0:
                     return val
-        except (OSError, ValueError, TimeoutError):
+        except OSError, ValueError, TimeoutError:
             pass
         return 0.0
 
     async def _assemble_clip(self, active: _ActiveRecording) -> None:
-        if not active.preroll_files:
-            tag_args = await hevc_tag_args(active.main_path)
-            proc = await asyncio.create_subprocess_exec(
-                "ffmpeg",
-                "-hide_banner",
-                "-loglevel",
-                "error",
-                "-fflags",
-                "+genpts",
-                "-i",
-                str(active.main_path),
-                "-c",
-                "copy",
-                *tag_args,
-                "-video_track_timescale",
-                _VIDEO_TIMESCALE,
-                "-movflags",
-                "+faststart",
-                str(active.final_path),
-                stdin=asyncio.subprocess.DEVNULL,
-                stdout=asyncio.subprocess.DEVNULL,
-                stderr=asyncio.subprocess.DEVNULL,
-            )
-            await proc.communicate()
-            if (
-                proc.returncode == 0
-                and active.final_path.exists()
-                and active.final_path.stat().st_size > 0
-            ):
-                active.main_path.unlink(missing_ok=True)
-            else:
-                active.final_path.unlink(missing_ok=True)
-                active.main_path.replace(active.final_path)
-            return
-        await self._concat_preroll(
-            active.preroll_files,
-            active.main_path,
-            active.final_path,
-            active.clip_id,
-        )
-
-    async def _concat_preroll(
-        self,
-        preroll_files: list[Path],
-        main_path: Path,
-        final_path: Path,
-        clip_id: str,
-    ) -> None:
-        concat_list = preroll_files[0].parent / "concat.txt"
-        lines = [f"file '{p.resolve()}'" for p in [*preroll_files, main_path]]
-        concat_list.write_text("\n".join(lines) + "\n", encoding="utf-8")
-        tag_args = await hevc_tag_args(main_path)
-
+        tag_args = await hevc_tag_args(active.main_path)
         proc = await asyncio.create_subprocess_exec(
             "ffmpeg",
             "-hide_banner",
@@ -835,12 +836,8 @@ class FfmpegClipRecorder:
             "error",
             "-fflags",
             "+genpts",
-            "-f",
-            "concat",
-            "-safe",
-            "0",
             "-i",
-            str(concat_list),
+            str(active.main_path),
             "-c",
             "copy",
             *tag_args,
@@ -848,47 +845,21 @@ class FfmpegClipRecorder:
             _VIDEO_TIMESCALE,
             "-movflags",
             "+faststart",
-            str(final_path),
+            str(active.final_path),
             stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.DEVNULL,
-            stderr=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.DEVNULL,
         )
-        _, stderr = await proc.communicate()
-        await asyncio.to_thread(
-            self._finalize_concat_files,
-            preroll_files,
-            main_path,
-            final_path,
-            clip_id,
-            proc.returncode == 0,
-            stderr.decode(errors="replace").strip(),
-        )
-
-    def _finalize_concat_files(
-        self,
-        preroll_files: list[Path],
-        main_path: Path,
-        final_path: Path,
-        clip_id: str,
-        ok: bool,
-        stderr_text: str,
-    ) -> None:
-        self._cleanup_preroll_snapshot(preroll_files)
-        if not ok or not final_path.exists():
-            logger.warning(
-                "Pre-roll concat failed for %s (%s); keeping main clip",
-                clip_id,
-                stderr_text,
-            )
-            final_path.unlink(missing_ok=True)
-            main_path.replace(final_path)
+        await proc.communicate()
+        if (
+            proc.returncode == 0
+            and active.final_path.exists()
+            and active.final_path.stat().st_size > 0
+        ):
+            active.main_path.unlink(missing_ok=True)
         else:
-            main_path.unlink(missing_ok=True)
-
-    @staticmethod
-    def _cleanup_preroll_snapshot(preroll_files: list[Path]) -> None:
-        if preroll_files:
-            shutil.rmtree(preroll_files[0].parent, ignore_errors=True)
+            active.final_path.unlink(missing_ok=True)
+            active.main_path.replace(active.final_path)
 
     @staticmethod
     async def _stop_process(proc: asyncio.subprocess.Process, camera_id: str) -> None:

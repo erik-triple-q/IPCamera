@@ -32,6 +32,8 @@ from ipcamera.delivery.schemas import (
     ClipOut,
     NotificationSettingsOut,
     NotificationSettingsUpdateIn,
+    RecordingAudioSettingsOut,
+    RecordingAudioSettingsUpdateIn,
     SetupCameraCreateIn,
     SetupCameraOut,
     SetupCameraQuickPatchIn,
@@ -46,7 +48,12 @@ from ipcamera.delivery.schemas import (
     build_rtsp_url,
     parse_rtsp_url,
 )
-from ipcamera.domain.models import Camera, NotificationSettings
+from ipcamera.domain.models import (
+    Camera,
+    NotificationSettings,
+    RecordingAudioSettings,
+    RecordingClip,
+)
 from ipcamera.infrastructure.camera_config import YamlCameraRepository
 from ipcamera.infrastructure.clip_transcoder import ClipTranscoder
 from ipcamera.infrastructure.clock import SystemClock
@@ -116,9 +123,18 @@ def create_app(
     cfg = settings or AppSettings()
     clock = SystemClock()
     broadcaster = AudioStatusBroadcaster()
+    clip_transcoder = ClipTranscoder(cache_dir=cfg.data_dir / "compat_cache")
+    app_loop: list[asyncio.AbstractEventLoop | None] = [None]
+
+    def _on_clip_saved(clip: RecordingClip) -> None:
+        loop = app_loop[0]
+        if start_monitor and loop is not None and not loop.is_closed():
+            loop.call_soon_threadsafe(clip_transcoder.schedule_warm, clip.file_path, clip.id)
+
     storage = SqliteStorage(
         cfg.data_dir / "ipcamera.db",
         on_clips_changed=broadcaster.publish_clips_changed,
+        on_clip_saved=_on_clip_saved,
     )
     camera_repo = YamlCameraRepository(cfg.cameras_file, storage)
     go2rtc = Go2RtcClient(
@@ -127,13 +143,16 @@ def create_app(
         rtsp_port=cfg.go2rtc_rtsp_port,
     )
     probe_cache: dict[str, ProbeResult] = {}
+    recording_audio_default = cfg.default_recording_audio_settings()
+    recording_audio_state = [storage.load_recording_audio_settings(recording_audio_default)]
     audio_source = FfmpegAudioSource(rtsp_port=cfg.go2rtc_rtsp_port)
     recorder = FfmpegClipRecorder(
         recordings_dir=cfg.recordings_dir,
         clock=clock,
         preroll_dir=cfg.preroll_dir,
         rtsp_port=cfg.go2rtc_rtsp_port,
-        audio_mode_for=lambda cid: (c.audio_mode if (c := camera_repo.get(cid)) else "auto"),
+        audio_mode_for=lambda cid: c.audio_mode if (c := camera_repo.get(cid)) else "auto",
+        recording_audio_for=lambda: recording_audio_state[0],
     )
     classifier = YamnetOnnxClassifier(cfg.models_dir)
     vision_detector = YoloOnnxDetector(cfg.models_dir)
@@ -160,7 +179,7 @@ def create_app(
         on_status=broadcaster.publish_vision,
         notifier=notifier,
     )
-    clip_transcoder = ClipTranscoder()
+    clip_codec_cache: dict[str, str | None] = {}
     janitor = RecordingsJanitor(cfg.recordings_dir, cfg.preroll_dir)
     maintenance = MaintenanceService(
         clock=clock,
@@ -174,9 +193,11 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        app_loop[0] = asyncio.get_running_loop()
         cameras = camera_repo.list_all()
         maintenance_task: asyncio.Task[None] | None = None
         probe_task: asyncio.Task[None] | None = None
+        warm_task: asyncio.Task[None] | None = None
         if start_monitor:
             go2rtc.set_hardware_encoding(await detect_hardware_encoding())
             await go2rtc.sync_streams(cameras)
@@ -191,14 +212,23 @@ def create_app(
                 _probe_cameras(camera_repo, recorder, probe_cache, cfg.go2rtc_rtsp_port),
                 name="camera-probe",
             )
+
+            async def _warm_recent_hevc() -> None:
+                await asyncio.sleep(5.0)
+                recent = await asyncio.to_thread(storage.list_recent, None, 5)
+                for recent_clip in recent:
+                    clip_transcoder.schedule_warm(recent_clip.file_path, recent_clip.id)
+
+            warm_task = asyncio.create_task(_warm_recent_hevc(), name="compat-warm-recent")
         try:
             yield
         finally:
-            for bg_task in (maintenance_task, probe_task):
+            for bg_task in (maintenance_task, probe_task, warm_task):
                 if bg_task is not None:
                     bg_task.cancel()
                     with contextlib.suppress(asyncio.CancelledError):
                         await bg_task
+            await clip_transcoder.close()
             await monitor.stop_all()
             await vision_monitor.stop_all()
 
@@ -331,9 +361,13 @@ def create_app(
                     "audio_warning": probed.audio_warning if probed else None,
                 }
             )
+        rec_audio = recording_audio_state[0]
         return {
             "cameras": camera_rows,
-            "audio_resample_profile": "aresample=async=1:first_pts=0 -> AAC 48 kHz mono 128 kbps",
+            "recording_audio": RecordingAudioSettingsOut.from_domain(rec_audio).model_dump(),
+            "audio_resample_profile": (
+                f"AAC {rec_audio.sample_rate // 1000} kHz mono {rec_audio.bitrate}"
+            ),
             "audio_copy_profile": "copy (originele AAC stream zonder hercodering)",
         }
 
@@ -506,6 +540,23 @@ def create_app(
             monitor.start_camera(new_cam)
             vision_monitor.start_camera(new_cam)
         return SetupCameraOut.from_domain(new_cam)
+
+    @app.get("/api/setup/recording-audio", response_model=RecordingAudioSettingsOut)
+    async def get_recording_audio_settings() -> RecordingAudioSettingsOut:
+        return RecordingAudioSettingsOut.from_domain(recording_audio_state[0])
+
+    @app.put("/api/setup/recording-audio", response_model=RecordingAudioSettingsOut)
+    async def update_recording_audio_settings(
+        payload: RecordingAudioSettingsUpdateIn,
+    ) -> RecordingAudioSettingsOut:
+        updated = RecordingAudioSettings(
+            mode=payload.mode,
+            sample_rate=payload.sample_rate,
+            bitrate=payload.bitrate,
+        )
+        await asyncio.to_thread(storage.save_recording_audio_settings, updated)
+        recording_audio_state[0] = updated
+        return RecordingAudioSettingsOut.from_domain(updated)
 
     @app.get("/api/setup/notifications", response_model=NotificationSettingsOut)
     async def get_notification_settings() -> NotificationSettingsOut:
@@ -802,11 +853,18 @@ def create_app(
         clip = await asyncio.to_thread(storage.get, clip_id)
         if clip is None or not clip.file_path.exists():
             raise HTTPException(status_code=404, detail="Clip not found")
-        # compat: the browser cannot decode HEVC; transcode on demand, never for H.264.
-        if compat and await probe_video_codec(clip.file_path) == "hevc":
-            return StreamingResponse(
-                clip_transcoder.stream_h264(clip.file_path), media_type="video/mp4"
-            )
+        cam = camera_repo.get(clip.camera_id)
+        force_compat = compat or (cam is not None and cam.transcode_h264)
+        # Transcode HEVC on demand to a seekable H.264 MP4 so iOS Safari gets 206 Range support.
+        if force_compat:
+            if clip_id not in clip_codec_cache:
+                clip_codec_cache[clip_id] = await probe_video_codec(clip.file_path)
+            if clip_codec_cache[clip_id] == "hevc":
+                try:
+                    compat_path = await clip_transcoder.ensure_h264(clip.file_path, clip_id)
+                except RuntimeError as exc:
+                    raise HTTPException(status_code=500, detail=str(exc)) from exc
+                return FileResponse(compat_path, media_type="video/mp4")
         return FileResponse(clip.file_path, media_type="video/mp4")
 
     @app.delete("/api/clips/{clip_id}", status_code=204)
@@ -814,6 +872,8 @@ def create_app(
         deleted = await asyncio.to_thread(storage.delete, clip_id)
         if deleted is None:
             raise HTTPException(status_code=404, detail="Clip not found")
+        clip_codec_cache.pop(clip_id, None)
+        clip_transcoder.evict(clip_id)
         return Response(status_code=204)
 
     @app.websocket("/ws/audio-levels")

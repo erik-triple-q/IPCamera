@@ -10,6 +10,7 @@ from ipcamera.domain.models import (
     AudioTriggerConfig,
     Camera,
     NotificationSettings,
+    RecordingAudioSettings,
     RecordingClip,
 )
 
@@ -21,9 +22,11 @@ class SqliteStorage:
         self,
         db_path: Path,
         on_clips_changed: Callable[[str | None], None] | None = None,
+        on_clip_saved: Callable[[RecordingClip], None] | None = None,
     ) -> None:
         self._db_path = db_path
         self._on_clips_changed = on_clips_changed
+        self._on_clip_saved = on_clip_saved
         self._db_path.parent.mkdir(parents=True, exist_ok=True)
         self._init_schema()
 
@@ -83,6 +86,8 @@ class SqliteStorage:
                     clip.trigger_reason,
                 ),
             )
+        if self._on_clip_saved is not None:
+            self._on_clip_saved(clip)
         if self._on_clips_changed is not None:
             self._on_clips_changed(clip.camera_id)
 
@@ -137,6 +142,8 @@ class SqliteStorage:
         with self._connect() as conn:
             conn.execute("DELETE FROM clips WHERE id = ?", (clip_id,))
         clip.file_path.unlink(missing_ok=True)
+        if self._on_clip_saved is not None:
+            self._on_clip_saved(clip)
         if self._on_clips_changed is not None:
             self._on_clips_changed(clip.camera_id)
         return clip
@@ -228,6 +235,28 @@ class SqliteStorage:
         with self._connect() as conn:
             conn.execute(
                 "INSERT OR REPLACE INTO app_settings (key, value_json) VALUES ('notifications', ?)",
+                (settings.model_dump_json(),),
+            )
+
+    def load_recording_audio_settings(
+        self,
+        default: RecordingAudioSettings | None = None,
+    ) -> RecordingAudioSettings:
+        """Load persisted global recording audio settings, or ``default`` if unset."""
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT value_json FROM app_settings WHERE key = 'recording_audio'"
+            ).fetchone()
+        if row is None:
+            return default or RecordingAudioSettings()
+        return RecordingAudioSettings.model_validate_json(str(row["value_json"]))
+
+    def save_recording_audio_settings(self, settings: RecordingAudioSettings) -> None:
+        """Persist global recording audio settings."""
+        with self._connect() as conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO app_settings (key, value_json) "
+                "VALUES ('recording_audio', ?)",
                 (settings.model_dump_json(),),
             )
 

@@ -64,9 +64,8 @@ The composition root is `create_app()` in `src/ipcamera/delivery/app.py`.
 
 ### Recording
 
-- Per enabled camera, FFmpeg continuously writes short keyframe-aligned segments into a RAM-backed ring buffer (`/dev/shm` when available).
-- On a trigger, the recorder snapshots the segments covering `pre_roll_seconds`, keeps recording, and concatenates everything with `-c copy` into one MP4 under `recordings/<camera_id>/`. Video is never re-encoded.
-- Audio follows the camera's `audio_mode`: `copy` keeps the source track, `resample` converts to 48 kHz AAC 128 kbps, `auto` copies clean AAC ≥ 16 kHz and resamples 8 kHz G.711/PCM.
+- Per enabled camera, FFmpeg continuously writes short keyframe-aligned Matroska (`.mkv`) segments into a RAM-backed ring buffer (`/dev/shm` when available) with `-c copy` (zero audio or video re-encoding while idle).
+- On a trigger, the recorder harvests the segments covering `pre_roll_seconds`, keeps recording, and concatenates them into one MP4 under `recordings/<camera_id>/` with `-c:v copy` (video is never re-encoded) and a single clean AAC audio encode pass (configurable under **Instellingen → Opname-audio** or via `IPCAM_RECORDING_AUDIO_*`).
 - Audio, vision and manual triggers share one active recording per camera; a manual **Stop** always produces its own clip.
 - A notification is sent only when a new recording actually starts, rate-limited by a cooldown.
 

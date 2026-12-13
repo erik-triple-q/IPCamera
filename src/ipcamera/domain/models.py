@@ -22,6 +22,19 @@ class TriggerMode(StrEnum):
 
 
 AudioMode = Literal["auto", "copy", "resample"]
+RecordingAudioMode = Literal["aac", "copy", "off"]
+RecordingAudioSampleRate = Literal[8000, 16000, 24000, 48000]
+RecordingAudioBitrate = Literal["32k", "64k", "96k", "128k"]
+
+
+class RecordingAudioSettings(BaseModel):
+    """Global audio encoding profile for recorded MP4 clips."""
+
+    model_config = ConfigDict(frozen=True, extra="ignore")
+
+    mode: RecordingAudioMode = "aac"
+    sample_rate: RecordingAudioSampleRate = 16000
+    bitrate: RecordingAudioBitrate = "64k"
 
 
 class AudioTriggerConfig(BaseModel):

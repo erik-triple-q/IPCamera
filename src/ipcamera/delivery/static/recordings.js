@@ -7,6 +7,7 @@ const clipEmpty = document.getElementById("clip-empty");
 const playerPanel = document.getElementById("player-panel");
 const clipPlayerWrap = document.getElementById("clip-player-wrap");
 const clipPlayer = document.getElementById("clip-player");
+const clipPlayerLoading = document.getElementById("clip-player-loading");
 const clipPlayerTitle = document.getElementById("clip-player-title");
 const clipPlayerMeta = document.getElementById("clip-player-meta");
 const downloadActiveBtn = document.getElementById("download-active-clip");
@@ -248,8 +249,22 @@ function syncPlayerPlacement() {
   }
 }
 
+function setPlayerLoading(isLoading) {
+  if (clipPlayerLoading) {
+    clipPlayerLoading.classList.toggle("hidden", !isLoading);
+  }
+}
+
+if (clipPlayer) {
+  clipPlayer.addEventListener("waiting", () => setPlayerLoading(true));
+  clipPlayer.addEventListener("canplay", () => setPlayerLoading(false));
+  clipPlayer.addEventListener("playing", () => setPlayerLoading(false));
+  clipPlayer.addEventListener("error", () => setPlayerLoading(false));
+}
+
 function clearPlayer() {
   activeClipId = null;
+  setPlayerLoading(false);
   clipPlayer.pause();
   clipPlayer.removeAttribute("src");
   clipPlayer.load();
@@ -272,15 +287,25 @@ function selectClip(clip, { autoplay = true } = {}) {
   syncPlayerPlacement();
 
   const src = playbackUrl(clip);
+  clipPlayer.preload = "metadata";
   if (clipPlayer.getAttribute("src") !== src) {
+    if (autoplay) {
+      setPlayerLoading(true);
+    }
     clipPlayer.src = src;
+  } else if (clipPlayer.ended) {
+    clipPlayer.currentTime = 0;
   }
   if (autoplay) {
     if (mobilePlayerQuery.matches) {
       autoScrollGuardUntil = performance.now() + 650;
     }
-    clipPlayer.play().catch(() => {});
+    if (clipPlayer.readyState < 3) {
+      setPlayerLoading(true);
+    }
+    clipPlayer.play().catch(() => setPlayerLoading(false));
   } else {
+    setPlayerLoading(false);
     clipPlayer.pause();
   }
 
@@ -461,6 +486,7 @@ function buildClipRow(clip, showDateInTime) {
 }
 
 function renderClips(clips) {
+  const wasPlaying = Boolean(clipPlayer && !clipPlayer.paused && !clipPlayer.ended);
   parkPlayerInDesktopPanel();
   clipsList.innerHTML = "";
   const groups = groupClipsByCamera(clips);
@@ -587,6 +613,9 @@ function renderClips(clips) {
     clipsList.appendChild(groupLi);
   }
   syncPlayerPlacement();
+  if (wasPlaying && clipPlayer && clipPlayer.paused && !clipPlayerWrap.classList.contains("hidden")) {
+    clipPlayer.play().catch(() => {});
+  }
 }
 
 let clipsRequestSeq = 0;

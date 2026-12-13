@@ -79,6 +79,19 @@
             </span>
           </button>
         </div>
+        <div id="recording-audio-nav-wrap" class="settings-notif-wrap">
+          <button type="button" id="nav-recording-audio-btn" class="settings-nav-item" aria-expanded="false">
+            <div class="settings-nav-item-main">
+              <span class="settings-nav-title">Opname-audio</span>
+              <span class="settings-nav-sub" id="rec-audio-summary">Laden…</span>
+            </div>
+            <span class="settings-nav-cam-badges">
+              <svg class="settings-inline-chevron" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polyline points="6 9 12 15 18 9" />
+              </svg>
+            </span>
+          </button>
+        </div>
         <div id="display-nav-wrap" class="settings-notif-wrap">
           <button type="button" id="nav-display-btn" class="settings-nav-item" aria-expanded="false">
             <div class="settings-nav-item-main">
@@ -347,6 +360,60 @@
         </form>
       </div>
 
+      <div id="recording-audio-panel" class="settings-panel hidden">
+        <div class="settings-detail-header">
+          <div>
+            <h2>Opname-audio</h2>
+            <p class="panel-sub">Bepaalt hoe geluid wordt vastgelegd in MP4-opnames. Geldt direct voor alle nieuwe opnames.</p>
+          </div>
+          <span class="autosave-pill mono" id="rec-audio-autosave-pill" role="status" aria-live="polite">Klaar</span>
+        </div>
+
+        <form class="settings-form-stack" id="recording-audio-form" novalidate autocomplete="off">
+          <section class="settings-group">
+            <div class="settings-group-head">
+              <h3 class="settings-group-title">Audio-codering</h3>
+              <p class="form-section-help">De pre-roll buffer bewaart de ruwe stream; pas bij het samenvoegen van de clip wordt audio één keer schoon naar AAC omgezet.</p>
+            </div>
+            <div class="setup-form">
+              <div class="field wide">
+                <label for="rec-audio-mode">Modus</label>
+                <select id="rec-audio-mode" name="mode" class="select-input">
+                  <option value="aac">AAC hercoderen (aanbevolen)</option>
+                  <option value="copy">Origineel audiospoor kopiëren (alleen schone AAC)</option>
+                  <option value="off">Geen geluid opnemen</option>
+                </select>
+              </div>
+              <div class="field" id="rec-audio-rate-wrap">
+                <label for="rec-audio-rate">Sample rate</label>
+                <select id="rec-audio-rate" name="sample_rate" class="select-input">
+                  <option value="8000">8 kHz (telefoon / G.711)</option>
+                  <option value="16000">16 kHz (aanbevolen)</option>
+                  <option value="24000">24 kHz</option>
+                  <option value="48000">48 kHz (hoog)</option>
+                </select>
+              </div>
+              <div class="field" id="rec-audio-bitrate-wrap">
+                <label for="rec-audio-bitrate">Bitrate (mono)</label>
+                <select id="rec-audio-bitrate" name="bitrate" class="select-input">
+                  <option value="32k">32 kbps (compact)</option>
+                  <option value="64k">64 kbps (aanbevolen)</option>
+                  <option value="96k">96 kbps</option>
+                  <option value="128k">128 kbps</option>
+                </select>
+              </div>
+            </div>
+          </section>
+
+          <div class="settings-form-footer">
+            <div class="setup-status-banner mono hidden" id="rec-audio-msg" role="status" aria-live="polite"></div>
+            <div class="form-actions">
+              <button type="submit" class="btn-primary">Opname-audio opslaan</button>
+            </div>
+          </div>
+        </form>
+      </div>
+
       <div id="display-panel" class="settings-panel hidden">
         <div class="settings-detail-header">
           <div>
@@ -376,7 +443,7 @@
 
   <script src="/static/display-preferences.js?v=1" defer></script>
   <script src="/static/audio-sensitivity.js?v=2" defer></script>
-  <script src="/static/settings.js?v=37" defer></script>
+  <script src="/static/settings.js?v=39" defer></script>
 </body>
 
 </html>

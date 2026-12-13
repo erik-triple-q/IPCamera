@@ -422,7 +422,31 @@ def test_info_page_and_api_return_camera_audio_profiles(tmp_path: Path) -> None:
         body = api_res.json()
         assert len(body["cameras"]) == 1
         assert body["cameras"][0]["audio_mode"] == "auto"
-        assert body["cameras"][0]["effective_audio_mode"] == "resample"
+        assert body["cameras"][0]["effective_audio_mode"] == "aac"
+        assert body["recording_audio"]["sample_rate"] == 16000
+
+
+def test_recording_audio_settings_roundtrip(tmp_path: Path) -> None:
+    with _make_client(tmp_path) as client:
+        initial = client.get("/api/setup/recording-audio")
+        assert initial.status_code == 200
+        assert initial.json() == {
+            "mode": "aac",
+            "sample_rate": 16000,
+            "bitrate": "64k",
+        }
+
+        updated = client.put(
+            "/api/setup/recording-audio",
+            json={"mode": "aac", "sample_rate": 24000, "bitrate": "96k"},
+        )
+        assert updated.status_code == 200
+        assert updated.json()["sample_rate"] == 24000
+        assert updated.json()["bitrate"] == "96k"
+
+        reloaded = client.get("/api/setup/recording-audio")
+        assert reloaded.status_code == 200
+        assert reloaded.json() == updated.json()
 
 
 def test_info_api_when_camera_has_title_returns_title_and_device_name(tmp_path: Path) -> None:
@@ -552,11 +576,39 @@ def test_clip_video_compat_transcodes_hevc_to_h264(tmp_path: Path) -> None:
     with _make_client(tmp_path) as client:
         native = client.get("/api/clips/hevc1/video")
         compat = client.get("/api/clips/hevc1/video?compat=1")
+        ios_probe = client.get("/api/clips/hevc1/video?compat=1", headers={"Range": "bytes=0-1"})
 
     assert native.status_code == 200
     assert _codec_of(native.content, tmp_path) == "hevc"
     assert compat.status_code == 200
+    assert compat.headers.get("accept-ranges") == "bytes"
     assert _codec_of(compat.content, tmp_path) == "h264"
+    assert ios_probe.status_code == 206
+    assert len(ios_probe.content) == 2
+
+
+def test_clip_video_transcodes_hevc_when_camera_forces_h264(tmp_path: Path) -> None:
+    _clip_with_video(tmp_path, "hevc_forced", "hevc")
+
+    with _make_client(tmp_path) as client:
+        client.put(
+            "/api/setup/cameras/cam_front",
+            json={
+                "name": "Front Door Camera",
+                "vendor": "generic",
+                "model": "Bullet-4MP",
+                "enabled": True,
+                "transcode_h264": True,
+                "host": "192.0.2.100",
+                "port": 554,
+                "path": "/h264Preview_01_main",
+                "username": "admin",
+            },
+        )
+        resp = client.get("/api/clips/hevc_forced/video")
+
+    assert resp.status_code == 200
+    assert _codec_of(resp.content, tmp_path) == "h264"
 
 
 def test_clip_video_compat_serves_h264_clip_unchanged(tmp_path: Path) -> None:
@@ -569,6 +621,29 @@ def test_clip_video_compat_serves_h264_clip_unchanged(tmp_path: Path) -> None:
     assert compat.status_code == 200
     assert compat.content == native.content
     assert compat.headers.get("accept-ranges") == "bytes"
+
+
+async def test_clip_transcoder_schedule_warm_precodes_hevc_and_skips_h264(tmp_path: Path) -> None:
+    import asyncio
+
+    from ipcamera.infrastructure.clip_transcoder import ClipTranscoder
+
+    _clip_with_video(tmp_path, "hevc_warm", "hevc")
+    _clip_with_video(tmp_path, "avc_warm", "h264")
+    cache_dir = tmp_path / "compat_cache"
+    transcoder = ClipTranscoder(cache_dir=cache_dir)
+
+    hevc_src = tmp_path / "recordings" / "cam_front" / "hevc_warm.mp4"
+    avc_src = tmp_path / "recordings" / "cam_front" / "avc_warm.mp4"
+    transcoder.schedule_warm(hevc_src, "hevc_warm")
+    transcoder.schedule_warm(avc_src, "avc_warm")
+    await asyncio.gather(*list(transcoder._warm_tasks.values()))
+
+    cached_hevc = cache_dir / "hevc_warm.mp4"
+    assert cached_hevc.is_file()
+    assert _codec_of(cached_hevc.read_bytes(), tmp_path) == "h264"
+    assert not (cache_dir / "avc_warm.mp4").exists()
+    await transcoder.close()
 
 
 def test_live_stream_quality_selects_sub_stream_only_when_camera_has_one(

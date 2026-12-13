@@ -7,6 +7,13 @@ from pathlib import Path
 from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from ipcamera.domain.models import (
+    RecordingAudioBitrate,
+    RecordingAudioMode,
+    RecordingAudioSampleRate,
+    RecordingAudioSettings,
+)
+
 
 def _default_preroll_dir() -> Path:
     shm = Path("/dev/shm")
@@ -38,10 +45,21 @@ class AppSettings(BaseSettings):
     retention_days: int = Field(default=14, ge=0)
     max_recordings_gb: float = Field(default=20.0, ge=0.0)
     manual_chunk_minutes: int = Field(default=30, ge=0)
+    recording_audio_mode: RecordingAudioMode = "aac"
+    recording_audio_sample_rate: RecordingAudioSampleRate = 16000
+    recording_audio_bitrate: RecordingAudioBitrate = "64k"
     auth_enabled: bool = True
     auth_username: str = "admin"
     auth_password: str = "ipcamera"
     auth_secret: str = ""
+
+    def default_recording_audio_settings(self) -> RecordingAudioSettings:
+        """Build default recording audio settings from environment/config values."""
+        return RecordingAudioSettings(
+            mode=self.recording_audio_mode,
+            sample_rate=self.recording_audio_sample_rate,
+            bitrate=self.recording_audio_bitrate,
+        )
 
     @model_validator(mode="after")
     def _ensure_persisted_auth_secret(self) -> AppSettings:

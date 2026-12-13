@@ -37,14 +37,18 @@ async def hevc_tag_args(path: Path) -> list[str]:
 
 async def probe_video_codec(path: Path) -> str | None:
     """Return the codec name of the first video stream in ``path``, or None."""
+    video_codec, _ = await probe_media_codecs(path)
+    return video_codec
+
+
+async def probe_media_codecs(path: Path) -> tuple[str | None, str | None]:
+    """Return ``(video_codec, audio_codec)`` for the first video and audio stream in ``path``."""
     proc = await asyncio.create_subprocess_exec(
         "ffprobe",
         "-v",
         "error",
-        "-select_streams",
-        "v:0",
         "-show_entries",
-        "stream=codec_name",
+        "stream=codec_type,codec_name",
         "-of",
         "csv=p=0",
         str(path),
@@ -56,8 +60,19 @@ async def probe_video_codec(path: Path) -> str | None:
         stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=10.0)
     except TimeoutError:
         proc.kill()
-        return None
-    return stdout.decode().strip() or None
+        return None, None
+    video_codec: str | None = None
+    audio_codec: str | None = None
+    for line in stdout.decode(errors="replace").splitlines():
+        parts = [p.strip().lower() for p in line.split(",")]
+        if len(parts) < 2:
+            continue
+        codec, kind = parts[0], parts[1]
+        if kind == "video" and video_codec is None and codec:
+            video_codec = codec
+        elif kind == "audio" and audio_codec is None and codec:
+            audio_codec = codec
+    return video_codec, audio_codec
 
 
 class StderrTail:

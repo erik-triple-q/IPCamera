@@ -41,7 +41,7 @@ Prepare `.env` and `cameras.yaml` once on the remote host itself. Use SSH key au
 ## Storage
 
 - Put `recordings/` on an SSD or NVMe drive; SD cards wear out quickly under continuous writes.
-- The pre-roll buffer lives in `/dev/shm` (RAM). The compose file sets `shm_size: 256m`; increase it for many cameras or long pre-roll.
+- The pre-roll buffer lives in `/dev/shm` (RAM). The compose file sets `shm_size: 512m`; increase it for many cameras or long pre-roll.
 - Retention is controlled by `IPCAM_RETENTION_DAYS` and `IPCAM_MAX_RECORDINGS_GB`.
 
 ## Remote access and HTTPS
