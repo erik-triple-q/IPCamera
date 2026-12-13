@@ -1,0 +1,14 @@
+{
+  "detector": {
+    "ignoreRules": [],
+    "ignoreFiles": [],
+    "ignoreValues": [
+      {
+        "rule": "overused-font",
+        "value": "plus jakarta sans",
+        "createdAt": "2026-11-28T14:40:06.239Z",
+        "reason": "Existing brand font in styles.css; user asked to keep the current look and feel (2026-11-28 header/layout pass)"
+      }
+    ]
+  }
+}
