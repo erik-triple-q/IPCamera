@@ -237,6 +237,9 @@ class VisionUpdateIn(BaseModel):
     motion_threshold: float | None = Field(default=None, ge=0.0, le=0.5)
     record_on_detect: bool | None = None
     record_duration_seconds: float | None = Field(default=None, gt=0.0, le=3600.0)
+    extend_tail_seconds: float | None = Field(default=None, ge=0.0, le=600.0)
+    max_duration_seconds: float | None = Field(default=None, gt=0.0, le=7200.0)
+    extend_on_retrigger: bool | None = None
 
 
 class ClipOut(BaseModel):

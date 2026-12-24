@@ -99,6 +99,28 @@ class VisionConfig(BaseModel):
     min_consecutive_frames: int = Field(default=2, ge=1, le=10)
     record_on_detect: bool = True
     record_duration_seconds: float = Field(default=30.0, gt=0.0, le=3600.0)
+    extend_tail_seconds: float = Field(default=15.0, ge=0.0, le=600.0)
+    max_duration_seconds: float = Field(default=120.0, gt=0.0, le=7200.0)
+    extend_on_retrigger: bool = True
+
+    @model_validator(mode="before")
+    @classmethod
+    def _migrate_legacy_max_duration(cls, data: Any) -> Any:
+        if not isinstance(data, dict) or "max_duration_seconds" in data:
+            return data
+        rec = data.get("record_duration_seconds")
+        if isinstance(rec, (int, float)) and rec > 120.0:
+            raw = dict(data)
+            raw["max_duration_seconds"] = float(rec)
+            return raw
+        return data
+
+    @model_validator(mode="after")
+    def _validate_max_duration(self) -> VisionConfig:
+        if self.max_duration_seconds < self.record_duration_seconds:
+            msg = "max_duration_seconds must be >= record_duration_seconds"
+            raise ValueError(msg)
+        return self
 
 
 class Camera(BaseModel):

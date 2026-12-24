@@ -164,6 +164,7 @@ async def test_vision_motion_gate_skips_yolo_on_still_frames_and_triggers_on_mat
             motion_threshold=0.05,
             min_consecutive_frames=1,
             record_duration_seconds=30.0,
+            extend_on_retrigger=False,
         ),
     )
 
@@ -354,13 +355,206 @@ async def test_vision_confirms_pending_detection_even_when_second_frame_is_still
     assert events[-1].label == "person"
     assert events[-1].recording is True
 
-    # Frame 3: once confirmed, identical still frame is gated again
+    # Frame 3: while recording with extend_on_retrigger=True, still frame still runs YOLO
     clock.advance(1.0)
-    await service.process_snapshot(cam, frame_a)
-    assert detector.calls == 2
+    still_confirmed = await service.process_snapshot(cam, frame_a)
+    assert len(still_confirmed) == 1
+    assert detector.calls == 3
 
-    # Motion resumes and object is gone -> consecutive hits reset
+    # Object leaves and recording expires -> motion gate resumes for idle still frames
     detector.detections = []
+    clock.advance(31.0)
+    assert await service.process_snapshot(cam, frame_b) == []
+    assert detector.calls == 4
+    assert recorder.stopped == ["cam_hall"]
+
     clock.advance(1.0)
     assert await service.process_snapshot(cam, frame_b) == []
+    assert detector.calls == 4
+
+
+async def test_vision_extends_recording_for_still_object_using_tail_and_max_duration() -> None:
+    clock = FakeClock(datetime(2026, 11, 28, 12, 0, 0, tzinfo=UTC))
+    person = VisionDetection(
+        label="person",
+        confidence=0.84,
+        category=VisionClass.PERSON,
+        bbox=BoundingBox(0.2, 0.2, 0.5, 0.8),
+    )
+    detector = FakeVisionDetector([person])
+    recorder = FakeRecorder()
+    clip_repo = FakeClipRepo()
+    events: list[VisionStatusEvent] = []
+    service = VisionMonitorService(
+        clock=clock,
+        snapshot_source=FakeSnapshotSource(),
+        detector=detector,
+        recorder=recorder,
+        clip_repo=clip_repo,
+        on_status=events.append,
+    )
+    cam = Camera(
+        id="cam_living",
+        name="Woonkamer",
+        vendor="generic",
+        model="Bullet-4MP",
+        rtsp_url="rtsp://example/main",
+        vision=VisionConfig(
+            enabled=True,
+            classes=[VisionClass.PERSON],
+            motion_threshold=0.05,
+            min_consecutive_frames=1,
+            record_on_detect=True,
+            record_duration_seconds=30.0,
+            extend_tail_seconds=15.0,
+            max_duration_seconds=60.0,
+            extend_on_retrigger=True,
+        ),
+    )
+    still_frame = _make_jpeg((90, 90, 90))
+
+    # t=0: person enters and starts 30s recording
+    await service.process_snapshot(cam, still_frame)
+    assert recorder.started == [("cam_living", "person")]
+    assert events[-1].remaining_seconds == 30.0
+    assert events[-1].max_remaining_seconds == 60.0
+
+    # t=10: person stands completely still; YOLO still runs, initial 30s is not shortened
+    clock.advance(10.0)
+    await service.process_snapshot(cam, still_frame)
+    assert detector.calls == 2
+    assert events[-1].remaining_seconds == 20.0
+
+    # t=20: person still standing still; extends to 20 + 15 = 35s
+    clock.advance(10.0)
+    await service.process_snapshot(cam, still_frame)
     assert detector.calls == 3
+    assert events[-1].recording is True
+    assert events[-1].remaining_seconds == 15.0
+    assert events[-1].max_remaining_seconds == 40.0
+
+    # t=32: person leaves; still recording until extended 35s
+    detector.detections = []
+    clock.advance(12.0)
+    await service.process_snapshot(cam, still_frame)
+    assert recorder.stopped == []
+    assert events[-1].recording is True
+    assert events[-1].remaining_seconds == 3.0
+
+    # t=35: stops and persists clip
+    clock.advance(3.0)
+    await service.process_snapshot(cam, still_frame)
+    assert recorder.stopped == ["cam_living"]
+    assert len(clip_repo.saved) == 1
+    assert events[-1].recording is False
+
+
+async def test_vision_respects_configured_max_duration_cap() -> None:
+    clock = FakeClock(datetime(2026, 11, 28, 12, 0, 0, tzinfo=UTC))
+    detector = FakeVisionDetector(
+        [
+            VisionDetection(
+                label="dog",
+                confidence=0.80,
+                category=VisionClass.DOG,
+                bbox=BoundingBox(0.2, 0.2, 0.6, 0.7),
+            )
+        ]
+    )
+    recorder = FakeRecorder()
+    service = VisionMonitorService(
+        clock=clock,
+        snapshot_source=FakeSnapshotSource(),
+        detector=detector,
+        recorder=recorder,
+        clip_repo=FakeClipRepo(),
+    )
+    cam = Camera(
+        id="cam_dog",
+        name="Tuin",
+        vendor="generic",
+        model="Bullet-4MP",
+        rtsp_url="rtsp://example/main",
+        vision=VisionConfig(
+            enabled=True,
+            classes=[VisionClass.DOG],
+            motion_threshold=0.0,
+            min_consecutive_frames=1,
+            record_on_detect=True,
+            record_duration_seconds=20.0,
+            extend_tail_seconds=15.0,
+            max_duration_seconds=45.0,
+            extend_on_retrigger=True,
+        ),
+    )
+    frame = _make_jpeg((100, 100, 100))
+
+    await service.process_snapshot(cam, frame)
+    for _ in range(4):
+        clock.advance(10.0)
+        await service.process_snapshot(cam, frame)
+    assert recorder.stopped == []
+
+    # At t=45s hard cap is reached even though dog is still detected
+    clock.advance(5.0)
+    await service.process_snapshot(cam, frame)
+    assert recorder.stopped == ["cam_dog"]
+
+
+async def test_vision_does_not_extend_when_extend_on_retrigger_is_false() -> None:
+    clock = FakeClock(datetime(2026, 11, 28, 12, 0, 0, tzinfo=UTC))
+    detector = FakeVisionDetector(
+        [
+            VisionDetection(
+                label="person",
+                confidence=0.85,
+                category=VisionClass.PERSON,
+                bbox=BoundingBox(0.2, 0.2, 0.5, 0.8),
+            )
+        ]
+    )
+    recorder = FakeRecorder()
+    service = VisionMonitorService(
+        clock=clock,
+        snapshot_source=FakeSnapshotSource(),
+        detector=detector,
+        recorder=recorder,
+        clip_repo=FakeClipRepo(),
+    )
+    cam = Camera(
+        id="cam_noext",
+        name="Gang",
+        vendor="generic",
+        model="Bullet-4MP",
+        rtsp_url="rtsp://example/main",
+        vision=VisionConfig(
+            enabled=True,
+            classes=[VisionClass.PERSON],
+            motion_threshold=0.05,
+            min_consecutive_frames=1,
+            record_on_detect=True,
+            record_duration_seconds=30.0,
+            extend_tail_seconds=15.0,
+            max_duration_seconds=120.0,
+            extend_on_retrigger=False,
+        ),
+    )
+    frame_a = _make_jpeg((40, 40, 40))
+    frame_b = _make_jpeg((220, 220, 220))
+
+    await service.process_snapshot(cam, frame_a)
+    assert recorder.started == [("cam_noext", "person")]
+
+    # Still frame is still gated when extend_on_retrigger is False
+    clock.advance(5.0)
+    await service.process_snapshot(cam, frame_a)
+    assert detector.calls == 1
+
+    # Moving frame with person at t=25s does NOT extend beyond 30s
+    clock.advance(20.0)
+    await service.process_snapshot(cam, frame_b)
+    assert recorder.stopped == []
+
+    clock.advance(5.0)
+    await service.process_snapshot(cam, frame_a)
+    assert recorder.stopped == ["cam_noext"]

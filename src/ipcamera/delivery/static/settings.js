@@ -690,11 +690,16 @@ function renderCameraDetail() {
           <div class="field">
             <label>Opnameduur bij detectie</label>
             <div class="preset-pills" id="vision-dur-presets-${escapeHtml(cam.id)}">
-              <button type="button" class="preset-pill${visRecSec === 15 ? " active" : ""}" data-vrec="15">Kort (15s)</button>
-              <button type="button" class="preset-pill${visRecSec === 30 ? " active" : ""}" data-vrec="30">Standaard (30s)</button>
-              <button type="button" class="preset-pill${visRecSec === 60 ? " active" : ""}" data-vrec="60">Lang (1 min)</button>
+              <button type="button" class="preset-pill${visRecSec === 15 ? " active" : ""}" data-vrec="15" data-vtail="10" data-vmax="60">Kort (15s)</button>
+              <button type="button" class="preset-pill${visRecSec === 30 ? " active" : ""}" data-vrec="30" data-vtail="15" data-vmax="120">Standaard (30s)</button>
+              <button type="button" class="preset-pill${visRecSec === 60 ? " active" : ""}" data-vrec="60" data-vtail="30" data-vmax="300">Lang (1 min)</button>
+              ${![15, 30, 60].includes(visRecSec) ? `<button type="button" class="preset-pill active" data-custom="true">Aangepast (${visRecSec}s)</button>` : ""}
             </div>
           </div>
+          <label class="checkbox-row">
+            <input type="checkbox" name="vision_extend_on_retrigger" ${vis.extend_on_retrigger !== false ? "checked" : ""} />
+            <span>Blijf doorfilmen zolang het object in beeld blijft</span>
+          </label>
         </div>
 
         <details class="advanced-details">
@@ -713,8 +718,16 @@ function renderCameraDetail() {
               <input id="vis-poll-${escapeHtml(cam.id)}" type="number" name="poll_interval_seconds" min="0.5" max="10" step="0.5" value="${vis.poll_interval_seconds ?? 1.0}" />
             </div>
             <div class="field">
-              <label for="vis-dur-${escapeHtml(cam.id)}">Opnameduur (sec)</label>
+              <label for="vis-dur-${escapeHtml(cam.id)}">Startduur opname (sec)</label>
               <input id="vis-dur-${escapeHtml(cam.id)}" type="number" name="record_duration_seconds" min="5" max="3600" step="1" value="${vis.record_duration_seconds ?? 30}" />
+            </div>
+            <div class="field">
+              <label for="vis-tail-${escapeHtml(cam.id)}">Uitloop bij verlenging (sec)</label>
+              <input id="vis-tail-${escapeHtml(cam.id)}" type="number" name="extend_tail_seconds" min="0" max="600" step="1" value="${vis.extend_tail_seconds ?? 15}" />
+            </div>
+            <div class="field">
+              <label for="vis-maxdur-${escapeHtml(cam.id)}">Maximale opnameduur (sec)</label>
+              <input id="vis-maxdur-${escapeHtml(cam.id)}" type="number" name="max_duration_seconds" min="10" max="7200" step="5" value="${vis.max_duration_seconds ?? 120}" />
             </div>
           </div>
         </details>
@@ -1039,9 +1052,14 @@ function bindCameraInteractiveControls(cam) {
   const visMotInput = document.getElementById(`vis-mot-${camId}`);
   const visPollInput = document.getElementById(`vis-poll-${camId}`);
   const visDurInput = document.getElementById(`vis-dur-${camId}`);
+  const visTailInput = document.getElementById(`vis-tail-${camId}`);
+  const visMaxDurInput = document.getElementById(`vis-maxdur-${camId}`);
 
   const collectAndSaveVision = async () => {
     setAutosaveState(camId, "saving");
+    const visRecDur = Math.max(5, Number(visDurInput.value || 30));
+    const visMaxDur = Math.max(visRecDur, Number(visMaxDurInput.value || 120));
+    visMaxDurInput.value = String(visMaxDur);
     const payload = {
       enabled: visionEnabledCb.checked,
       record_on_detect: visionPane.querySelector('input[name="record_on_detect"]').checked,
@@ -1051,7 +1069,11 @@ function bindCameraInteractiveControls(cam) {
       min_confidence: Number(visConfInput.value || 0.6),
       motion_threshold: Number(visMotInput.value || 0.008),
       poll_interval_seconds: Number(visPollInput.value || 1.0),
-      record_duration_seconds: Number(visDurInput.value || 30),
+      record_duration_seconds: visRecDur,
+      extend_tail_seconds: Number(visTailInput.value || 15),
+      max_duration_seconds: visMaxDur,
+      extend_on_retrigger: visionPane.querySelector('input[name="vision_extend_on_retrigger"]')
+        .checked,
     };
     try {
       const res = await fetch(`/api/cameras/${encodeURIComponent(camId)}/vision`, {
@@ -1102,8 +1124,11 @@ function bindCameraInteractiveControls(cam) {
   });
 
   visionPane.querySelectorAll(`#vision-dur-presets-${CSS.escape(camId)} .preset-pill`).forEach((btn) => {
+    if (btn.dataset.custom) return;
     btn.addEventListener("click", () => {
       visDurInput.value = btn.dataset.vrec;
+      visTailInput.value = btn.dataset.vtail;
+      visMaxDurInput.value = btn.dataset.vmax;
       visionPane
         .querySelectorAll(`#vision-dur-presets-${CSS.escape(camId)} .preset-pill`)
         .forEach((b) => b.classList.toggle("active", b === btn));
@@ -1112,7 +1137,9 @@ function bindCameraInteractiveControls(cam) {
   });
 
   visionPane
-    .querySelectorAll('input[name="vision_class"], input[name="record_on_detect"]')
+    .querySelectorAll(
+      'input[name="vision_class"], input[name="record_on_detect"], input[name="vision_extend_on_retrigger"]',
+    )
     .forEach((cb) => cb.addEventListener("change", collectAndSaveVision));
 
   visionPane.querySelectorAll(".advanced-details input").forEach((inp) => {

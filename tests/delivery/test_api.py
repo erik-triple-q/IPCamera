@@ -305,6 +305,33 @@ def test_update_vision_persists_settings(tmp_path: Path) -> None:
         assert vision["record_duration_seconds"] == 45.0
 
 
+def test_update_vision_persists_extension_settings_and_validates_max_duration(
+    tmp_path: Path,
+) -> None:
+    with _make_client(tmp_path) as client:
+        res = client.patch(
+            "/api/cameras/cam_front/vision",
+            json={
+                "enabled": True,
+                "record_duration_seconds": 30.0,
+                "extend_tail_seconds": 20.0,
+                "max_duration_seconds": 180.0,
+                "extend_on_retrigger": False,
+            },
+        )
+        assert res.status_code == 200
+        vision = res.json()["vision"]
+        assert vision["extend_tail_seconds"] == 20.0
+        assert vision["max_duration_seconds"] == 180.0
+        assert vision["extend_on_retrigger"] is False
+
+        bad = client.patch(
+            "/api/cameras/cam_front/vision",
+            json={"record_duration_seconds": 60.0, "max_duration_seconds": 30.0},
+        )
+        assert bad.status_code == 422
+
+
 def test_storage_summary_returns_disk_and_clip_counts(tmp_path: Path) -> None:
     clip_file = tmp_path / "recordings" / "cam_front" / "s1.mp4"
     clip_file.parent.mkdir(parents=True, exist_ok=True)

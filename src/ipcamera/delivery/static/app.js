@@ -1555,6 +1555,7 @@ function connectAudioWs() {
         visionHoldUntil: 0,
         visionRecording: false,
         visionRemaining: null,
+        visionMaxRemaining: null,
         visionReason: null,
         smoothedRms: msg.rms_dbfs ?? -90.0,
       };
@@ -1565,6 +1566,7 @@ function connectAudioWs() {
       const visionAllowed = !cam || (cam.triggers_enabled !== false && cam.vision && cam.vision.enabled);
       camUi.visionRecording = visionAllowed && Boolean(msg.recording);
       camUi.visionRemaining = visionAllowed ? (msg.remaining_seconds ?? null) : null;
+      camUi.visionMaxRemaining = visionAllowed ? (msg.max_remaining_seconds ?? null) : null;
       camUi.visionReason = visionAllowed ? (msg.trigger_reason || null) : null;
       const visEl = document.getElementById(`vision-${msg.camera_id}`);
       if (visEl) {
@@ -1582,11 +1584,18 @@ function connectAudioWs() {
       }
       const stateEl = document.getElementById(`state-${msg.camera_id}`);
       if (stateEl && camUi.visionRecording) {
-        const rem = camUi.visionRemaining != null ? ` · ${Math.ceil(camUi.visionRemaining)}s` : "";
+        const rem = camUi.visionRemaining != null ? Math.ceil(camUi.visionRemaining) : null;
+        const maxRem = camUi.visionMaxRemaining != null ? Math.ceil(camUi.visionMaxRemaining) : rem;
+        const remPart = rem != null ? ` · ${rem}s` : "";
         const why = formatReasonTag(camUi.visionReason) || "beeld";
-        const nextText = `rec · ${why}${rem}`;
+        const nextText = `rec · ${why}${remPart}`;
+        const nextTitle =
+          rem != null && maxRem != null && maxRem > rem
+            ? `Opname · ${why} · nog ${rem}s (max ${maxRem}s)`
+            : nextText;
         if (stateEl.textContent !== nextText) stateEl.textContent = nextText;
         if (stateEl.className !== "state-badge recording") stateEl.className = "state-badge recording";
+        if (stateEl.title !== nextTitle) stateEl.title = nextTitle;
       }
       return;
     }
@@ -1666,9 +1675,15 @@ function connectAudioWs() {
         nextText = `rec · handmatig${elapsed}`;
         nextClass = "state-badge recording";
       } else if (camUi.visionRecording && msg.state !== "recording") {
-        const rem = camUi.visionRemaining != null ? ` · ${Math.ceil(camUi.visionRemaining)}s` : "";
+        const rem = camUi.visionRemaining != null ? Math.ceil(camUi.visionRemaining) : null;
+        const maxRem = camUi.visionMaxRemaining != null ? Math.ceil(camUi.visionMaxRemaining) : rem;
+        const remPart = rem != null ? ` · ${rem}s` : "";
         const why = formatReasonTag(camUi.visionReason) || "beeld";
-        nextText = `rec · ${why}${rem}`;
+        nextText = `rec · ${why}${remPart}`;
+        nextTitle =
+          rem != null && maxRem != null && maxRem > rem
+            ? `Opname · ${why} · nog ${rem}s (max ${maxRem}s)`
+            : "";
         nextClass = "state-badge recording";
       } else if (
         msg.trigger_enabled === false &&

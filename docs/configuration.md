@@ -84,7 +84,9 @@ cameras:
 | `poll_interval_seconds` | `1.0` | Snapshot interval (0.5–10). |
 | `motion_threshold` | `0.008` | Fraction of changed pixels needed before running the detector. |
 | `min_consecutive_frames` | `2` | Frames a detection must persist. |
-| `record_on_detect` / `record_duration_seconds` | `true` / `30.0` | Start a clip on detection. |
+| `record_on_detect` / `record_duration_seconds` | `true` / `30.0` | Start a clip on detection (initial clip length). |
+| `extend_on_retrigger` / `extend_tail_seconds` | `true` / `15.0` | Keep extending while a target object remains in view. |
+| `max_duration_seconds` | `120.0` | Hard cap per clip. |
 
 ## Notifications
 

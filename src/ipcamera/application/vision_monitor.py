@@ -24,7 +24,6 @@ from ipcamera.infrastructure.yolo_vision import compute_motion_score, decode_gra
 logger = logging.getLogger(__name__)
 
 
-_MAX_VISION_RECORDING_SECONDS = 120.0
 _RECORDER_HOLDER = "vision"
 
 
@@ -39,6 +38,7 @@ class VisionStatusEvent:
     count: int = 0
     recording: bool = False
     remaining_seconds: float | None = None
+    max_remaining_seconds: float | None = None
     trigger_reason: str | None = None
 
 
@@ -67,6 +67,7 @@ class VisionMonitorService:
         self._prev_thumbs: dict[str, npt.NDArray[np.uint8]] = {}
         self._recording_started_at: dict[str, datetime] = {}
         self._recording_until: dict[str, datetime] = {}
+        self._recording_hard_cap: dict[str, datetime] = {}
         self._recording_reason: dict[str, str] = {}
         self._consecutive_hits: dict[str, int] = {}
 
@@ -151,6 +152,7 @@ class VisionMonitorService:
         """Evaluate a JPEG snapshot through motion gate and YOLO detector."""
         now = self._clock.now()
         vision_cfg = camera.vision
+        already_recording = camera.id in self._recording_until
 
         if vision_cfg.motion_threshold > 0.0:
             thumb = await asyncio.to_thread(decode_gray_thumb, jpeg_bytes)
@@ -159,9 +161,11 @@ class VisionMonitorService:
             pending_confirm = (
                 0 < self._consecutive_hits.get(camera.id, 0) < vision_cfg.min_consecutive_frames
             )
+            keep_checking = already_recording and vision_cfg.extend_on_retrigger
             if (
                 prev is not None
                 and not pending_confirm
+                and not keep_checking
                 and compute_motion_score(prev, thumb) < vision_cfg.motion_threshold
             ):
                 self._consecutive_hits[camera.id] = 0
@@ -185,7 +189,6 @@ class VisionMonitorService:
             hits = 0
             self._consecutive_hits[camera.id] = 0
 
-        already_recording = camera.id in self._recording_until
         confirmed = (
             matched if (already_recording or hits >= vision_cfg.min_consecutive_frames) else []
         )
@@ -209,9 +212,21 @@ class VisionMonitorService:
             return
         top = detections[0] if detections else None
         until = self._recording_until.get(camera_id)
-        recording = until is not None and now < until
+        hard_cap = self._recording_hard_cap.get(camera_id)
+        effective_until = min(until, hard_cap) if until and hard_cap else until
+        recording = effective_until is not None and now < effective_until
         remaining = (
-            max(0.0, round((until - now).total_seconds(), 1)) if recording and until else None
+            max(0.0, round((effective_until - now).total_seconds(), 1))
+            if recording and effective_until
+            else None
+        )
+        max_remaining = (
+            max(0.0, round((hard_cap - now).total_seconds(), 1)) if recording and hard_cap else None
+        )
+        max_remaining = (
+            max(0.0, round((hard_cap - now).total_seconds(), 1))
+            if recording and hard_cap
+            else None
         )
         self._on_status(
             VisionStatusEvent(
@@ -222,6 +237,7 @@ class VisionMonitorService:
                 count=len(detections),
                 recording=recording,
                 remaining_seconds=remaining,
+                max_remaining_seconds=max_remaining,
                 trigger_reason=self._recording_reason.get(camera_id) if recording else None,
             )
         )
@@ -233,6 +249,7 @@ class VisionMonitorService:
         reason: str,
     ) -> None:
         assert self._recorder is not None
+        vision_cfg = camera.vision
         is_new = camera.id not in self._recording_until
         if is_new:
             started = await self._recorder.start(
@@ -245,7 +262,10 @@ class VisionMonitorService:
                 return
             self._recording_started_at[camera.id] = now
             self._recording_until[camera.id] = now + timedelta(
-                seconds=min(camera.vision.record_duration_seconds, _MAX_VISION_RECORDING_SECONDS)
+                seconds=vision_cfg.record_duration_seconds
+            )
+            self._recording_hard_cap[camera.id] = now + timedelta(
+                seconds=vision_cfg.max_duration_seconds
             )
             self._recording_reason[camera.id] = reason
             logger.info("Vision trigger START for %s (reason=%s)", camera.id, reason)
@@ -263,23 +283,38 @@ class VisionMonitorService:
             return
 
         started_at = self._recording_started_at[camera.id]
-        hard_cap = started_at + timedelta(seconds=_MAX_VISION_RECORDING_SECONDS)
-        if now >= hard_cap:
+        hard_cap = started_at + timedelta(seconds=vision_cfg.max_duration_seconds)
+        self._recording_hard_cap[camera.id] = hard_cap
+        current_until = self._recording_until[camera.id]
+        if now >= current_until or now >= hard_cap:
             await self._finalize_recording(camera.id)
             return
-        self._recording_until[camera.id] = min(
-            now + timedelta(seconds=camera.vision.record_duration_seconds),
-            hard_cap,
-        )
+        if vision_cfg.extend_on_retrigger:
+            desired_until = min(
+                hard_cap,
+                now + timedelta(seconds=vision_cfg.extend_tail_seconds),
+            )
+            if desired_until > current_until:
+                self._recording_until[camera.id] = desired_until
+                logger.debug(
+                    "Vision trigger EXTEND for %s (reason=%s, remaining=%.1fs)",
+                    camera.id,
+                    reason,
+                    max(0.0, (desired_until - now).total_seconds()),
+                )
 
     async def _maybe_stop_recording(self, camera_id: str, now: datetime) -> None:
         until = self._recording_until.get(camera_id)
-        if until is not None and now >= until:
+        if until is None:
+            return
+        hard_cap = self._recording_hard_cap.get(camera_id)
+        if now >= until or (hard_cap is not None and now >= hard_cap):
             await self._finalize_recording(camera_id)
 
     async def _finalize_recording(self, camera_id: str) -> None:
         self._recording_started_at.pop(camera_id, None)
         self._recording_until.pop(camera_id, None)
+        self._recording_hard_cap.pop(camera_id, None)
         self._recording_reason.pop(camera_id, None)
         if self._recorder is None:
             return

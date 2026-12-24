@@ -460,3 +460,100 @@ async def test_manual_recording_uses_native_stream_even_for_legacy_transcode_cam
     await service.start_manual_recording(cam)
 
     assert recorder.start_kwargs[0]["stream_name"] in (None, "cam1")
+
+
+async def test_ai_mode_extends_recording_on_ongoing_sound_above_gate_without_reclassification() -> (
+    None
+):
+    clock = FakeClock(datetime(2026, 11, 28, 20, 0, 0, tzinfo=UTC))
+    recorder = FakeRecorder()
+    clip_repo = FakeClipRepo()
+    classifier = FakeClassifier(
+        AudioClassification(label="Bark", confidence=0.85, category=AudioClassGroup.DOG)
+    )
+    service = AudioMonitorService(
+        clock=clock,
+        audio_source=FakeAudioSource(),
+        recorder=recorder,
+        clip_repo=clip_repo,
+        classifier=classifier,
+    )
+    detector = AudioTriggerDetector(
+        AudioTriggerConfig(
+            mode=TriggerMode.AI,
+            ai_noise_floor_dbfs=-60.0,
+            min_duration_seconds=0.0,
+            record_duration_seconds=30.0,
+            extend_tail_seconds=15.0,
+            max_duration_seconds=120.0,
+            cooldown_seconds=0.0,
+            extend_on_retrigger=True,
+            ai_classes=[AudioClassGroup.DOG],
+            ai_min_confidence=0.50,
+        )
+    )
+    loud_pcm = struct.pack("<4h", 8000, -8000, 8000, -8000)
+    quiet_pcm = struct.pack("<4h", 0, 0, 0, 0)
+
+    # Dog bark starts the recording
+    await service.process_pcm_chunk("cam_front", loud_pcm, detector)
+    assert recorder.started == ["cam_front"]
+    assert detector.state == TriggerState.RECORDING
+
+    # At t=20s sound continues above the gate, but YAMNet classifies non-target chatter/music
+    clock.advance(20.0)
+    classifier.result = AudioClassification(label="Music", confidence=0.70, category=None)
+    await service.process_pcm_chunk("cam_front", loud_pcm, detector)
+    assert detector.state == TriggerState.RECORDING
+    assert recorder.stopped == []
+
+    # At t=32s (past initial 30s) recording is still active because t=20s extended until t=35s
+    clock.advance(12.0)
+    await service.process_pcm_chunk("cam_front", quiet_pcm, detector)
+    assert detector.state == TriggerState.RECORDING
+    assert recorder.stopped == []
+
+    # At t=35s silence reaches extended end and stops cleanly
+    clock.advance(3.0)
+    await service.process_pcm_chunk("cam_front", quiet_pcm, detector)
+    assert recorder.stopped == ["cam_front"]
+    assert len(clip_repo.saved) == 1
+
+
+async def test_ai_mode_respects_extend_on_retrigger_false_during_ongoing_sound() -> None:
+    clock = FakeClock(datetime(2026, 11, 28, 20, 0, 0, tzinfo=UTC))
+    recorder = FakeRecorder()
+    classifier = FakeClassifier(
+        AudioClassification(label="Bark", confidence=0.85, category=AudioClassGroup.DOG)
+    )
+    service = AudioMonitorService(
+        clock=clock,
+        audio_source=FakeAudioSource(),
+        recorder=recorder,
+        clip_repo=FakeClipRepo(),
+        classifier=classifier,
+    )
+    detector = AudioTriggerDetector(
+        AudioTriggerConfig(
+            mode=TriggerMode.AI,
+            ai_noise_floor_dbfs=-60.0,
+            min_duration_seconds=0.0,
+            record_duration_seconds=30.0,
+            extend_tail_seconds=15.0,
+            max_duration_seconds=120.0,
+            cooldown_seconds=0.0,
+            extend_on_retrigger=False,
+            ai_classes=[AudioClassGroup.DOG],
+            ai_min_confidence=0.50,
+        )
+    )
+    loud_pcm = struct.pack("<4h", 8000, -8000, 8000, -8000)
+
+    await service.process_pcm_chunk("cam_front", loud_pcm, detector)
+    assert recorder.started == ["cam_front"]
+
+    clock.advance(20.0)
+    await service.process_pcm_chunk("cam_front", loud_pcm, detector)
+    clock.advance(10.0)
+    await service.process_pcm_chunk("cam_front", loud_pcm, detector)
+    assert recorder.stopped == ["cam_front"]

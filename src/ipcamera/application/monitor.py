@@ -308,7 +308,12 @@ class AudioMonitorService:
                     and classification.category is not None
                 ):
                     trigger_reason = classification.category.value
-                if detector.config.ai_classes and not is_volume_fallback and not confident_match:
+                if (
+                    detector.state != TriggerState.RECORDING
+                    and detector.config.ai_classes
+                    and not is_volume_fallback
+                    and not confident_match
+                ):
                     effective_rms = -90.0
 
         sample = AudioLevelSample(
@@ -348,6 +353,13 @@ class AudioMonitorService:
                                 )
                             )
                         )
+            elif decision.action == TriggerAction.EXTEND_RECORDING:
+                logger.debug(
+                    "Audio trigger EXTEND for %s (rms=%.1f dBFS, remaining=%ss)",
+                    camera_id,
+                    rms_dbfs,
+                    decision.remaining_seconds,
+                )
             elif decision.action == TriggerAction.STOP_RECORDING:
                 self._active_reason.pop(camera_id, None)
                 logger.info(

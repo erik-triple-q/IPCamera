@@ -69,6 +69,7 @@ class AudioStatusBroadcaster:
                 "count": event.count,
                 "recording": event.recording,
                 "remaining_seconds": event.remaining_seconds,
+                "max_remaining_seconds": event.max_remaining_seconds,
                 "trigger_reason": event.trigger_reason,
             }
         )
