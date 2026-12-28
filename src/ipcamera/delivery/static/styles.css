@@ -660,10 +660,12 @@ code {
 
 .camera-header-right {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 0.4rem;
-  flex-shrink: 0;
+  gap: 0.35rem 0.4rem;
+  flex: 0 1 auto;
   min-width: 0;
+  max-width: 100%;
 }
 
 /* One control height for everything in the card header. */
@@ -692,10 +694,30 @@ code {
 
   .camera-header-right {
     justify-content: flex-start;
+    width: 100%;
   }
 
   .camera-header-right .state-badge {
     margin-left: auto;
+  }
+}
+
+@container (max-width: 460px) {
+  .camera-header-right {
+    gap: 0.3rem;
+  }
+
+  .camera-header-right .trigger-switch {
+    padding: 0.16rem 0.4rem 0.16rem 0.3rem;
+  }
+
+  .camera-header-right .btn-rec {
+    padding: 0.2rem 0.48rem;
+  }
+
+  .camera-header-right .state-badge {
+    padding: 0.2rem 0.45rem;
+    font-size: 0.69rem;
   }
 }
 
@@ -1036,11 +1058,20 @@ code {
   position: absolute;
   top: 0.55rem;
   left: 0.55rem;
+  max-width: calc(100% - 15rem);
   z-index: 3;
   display: flex;
   flex-wrap: wrap;
   gap: 0.35rem;
   pointer-events: none;
+}
+
+@container (max-width: 540px) {
+  .detection-overlay {
+    top: 2.55rem;
+    right: 0.55rem;
+    max-width: none;
+  }
 }
 
 .detection-overlay:not(:has(.ai-tag:not(.hidden))) {
@@ -1124,6 +1155,11 @@ code {
   flex-direction: row;
   flex-wrap: wrap;
   gap: 0.35rem 0.75rem;
+}
+
+.tools-drawer .summary-chip {
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .tools-drawer .meter-bar {
@@ -1473,10 +1509,27 @@ code {
 
 .meter-info {
   display: flex;
-  gap: 1rem;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 0.25rem 0.85rem;
+  min-width: 0;
+  max-width: 100%;
+  font-size: 0.8rem;
   color: var(--text-secondary);
-  white-space: nowrap;
   font-variant-numeric: tabular-nums;
+}
+
+.meter-info > span {
+  min-width: 0;
+  white-space: nowrap;
+}
+
+@container (max-width: 520px) {
+  .meter-info {
+    flex: 1 1 100%;
+    font-size: 0.76rem;
+  }
 }
 
 .meter-track {
@@ -1549,7 +1602,8 @@ code {
 .threshold-status {
   color: var(--text-muted);
   white-space: nowrap;
-  min-width: 112px;
+  min-width: 0;
+  max-width: 100%;
   text-align: right;
   font-size: 0.8rem;
   font-variant-numeric: tabular-nums;
