@@ -41,17 +41,29 @@ const canPlayHevc = Boolean(
   clipPlayer?.canPlayType('video/mp4; codecs="hvc1.1.6.L153.B0"') ||
     window.MediaSource?.isTypeSupported?.('video/mp4; codecs="hvc1.1.6.L153.B0"'),
 );
-const canPlayNativeHls = Boolean(clipPlayer?.canPlayType("application/vnd.apple.mpegurl"));
+// Chrome 142+ reports native HLS support via canPlayType(), but its native demuxer
+// stalls on growing MPEG-TS EVENT playlists (206 Partial Content). Restrict native
+// HLS to Safari/iOS WebKit; Chrome/Edge/Firefox stream fragmented H.264 MP4 directly.
+const isAppleWebKit =
+  /iPhone|iPad|iPod/i.test(navigator.userAgent || "") ||
+  (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1) ||
+  /^((?!chrome|android|crios|fxios|edgios|edg).)*safari/i.test(navigator.userAgent || "");
+const useNativeHls =
+  isAppleWebKit && Boolean(clipPlayer?.canPlayType("application/vnd.apple.mpegurl"));
 const LONG_CLIP_STREAM_SECONDS = 120;
 
 const cameraForcesH264 = new Map();
 
+function directVideoUrl(clip) {
+  return canPlayHevc ? clip.video_url : `${clip.video_url}?compat=1`;
+}
+
 function playbackUrl(clip) {
   const needsCompat = !canPlayHevc || Boolean(cameraForcesH264.get(clip.camera_id));
-  if (needsCompat && canPlayNativeHls && Number(clip.duration_seconds || 0) > LONG_CLIP_STREAM_SECONDS) {
+  if (needsCompat && useNativeHls && Number(clip.duration_seconds || 0) > LONG_CLIP_STREAM_SECONDS) {
     return `/api/clips/${encodeURIComponent(clip.id)}/hls/index.m3u8`;
   }
-  return canPlayHevc ? clip.video_url : `${clip.video_url}?compat=1`;
+  return directVideoUrl(clip);
 }
 
 let activeClipId = null;
@@ -270,7 +282,19 @@ if (clipPlayer) {
   clipPlayer.addEventListener("waiting", () => setPlayerLoading(true));
   clipPlayer.addEventListener("canplay", () => setPlayerLoading(false));
   clipPlayer.addEventListener("playing", () => setPlayerLoading(false));
-  clipPlayer.addEventListener("error", () => setPlayerLoading(false));
+  clipPlayer.addEventListener("error", () => {
+    const currentSrc = clipPlayer.getAttribute("src") || "";
+    if (currentSrc.includes("/hls/index.m3u8") && activeClipId) {
+      const clip = loadedClips.find((c) => c.id === activeClipId);
+      if (clip) {
+        const fallbackUrl = directVideoUrl(clip);
+        clipPlayer.src = fallbackUrl;
+        clipPlayer.play().catch(() => setPlayerLoading(false));
+        return;
+      }
+    }
+    setPlayerLoading(false);
+  });
 }
 
 function clearPlayer() {
