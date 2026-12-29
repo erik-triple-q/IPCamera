@@ -309,3 +309,31 @@ def test_write_go2rtc_config_unauthenticated_ports_bind_to_loopback_only(tmp_pat
     assert parsed["rtsp"]["listen"] == "127.0.0.1:8554"
     # WebRTC media must stay reachable for browsers on the LAN.
     assert parsed["webrtc"]["listen"] == ":8555"
+
+
+def test_sqlite_oldest_clip_ids_for_bytes_respects_order_and_exclusions(tmp_path: Path) -> None:
+    store = SqliteStorage(tmp_path / "disk_free.db")
+    _saved_clip(store, tmp_path, "c_old", age_days=4, size=100)
+    _saved_clip(store, tmp_path, "c_active", age_days=3, size=100)
+    _saved_clip(store, tmp_path, "c_mid", age_days=2, size=100)
+    _saved_clip(store, tmp_path, "c_new", age_days=1, size=100)
+
+    selected = store.oldest_clip_ids_for_bytes(150, exclude_ids={"c_active"})
+
+    assert selected == ["c_old", "c_mid"]
+
+
+def test_sqlite_storage_settings_roundtrip(tmp_path: Path) -> None:
+    from ipcamera.domain.models import StorageSettings
+
+    store = SqliteStorage(tmp_path / "settings.db")
+    default = StorageSettings(
+        retention_days=7, max_recordings_gb=10.0, min_free_disk_pct=12.0, free_disk_buffer_pct=8.0
+    )
+    assert store.load_storage_settings(default) == default
+
+    updated = StorageSettings(
+        retention_days=21, max_recordings_gb=40.0, min_free_disk_pct=15.0, free_disk_buffer_pct=10.0
+    )
+    store.save_storage_settings(updated)
+    assert store.load_storage_settings(default) == updated

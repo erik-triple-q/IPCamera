@@ -5,6 +5,8 @@ const notifNavWrap = document.getElementById("notif-nav-wrap");
 const navNotificationsBtn = document.getElementById("nav-notifications-btn");
 const recAudioNavWrap = document.getElementById("recording-audio-nav-wrap");
 const navRecAudioBtn = document.getElementById("nav-recording-audio-btn");
+const storageNavWrap = document.getElementById("storage-nav-wrap");
+const navStorageBtn = document.getElementById("nav-storage-btn");
 const displayNavWrap = document.getElementById("display-nav-wrap");
 const navDisplayBtn = document.getElementById("nav-display-btn");
 const toggleAddBtn = document.getElementById("toggle-add-camera");
@@ -14,6 +16,7 @@ const cameraDetailPanel = document.getElementById("camera-detail-panel");
 const addCameraPanel = document.getElementById("add-camera-panel");
 const notificationsPanel = document.getElementById("notifications-panel");
 const recAudioPanel = document.getElementById("recording-audio-panel");
+const storagePanel = document.getElementById("storage-panel");
 const displayPanel = document.getElementById("display-panel");
 
 const addForm = document.getElementById("add-camera-form");
@@ -155,6 +158,7 @@ function syncUrlState() {
   } else if (
     activeView === "notifications" ||
     activeView === "recording-audio" ||
+    activeView === "storage" ||
     activeView === "display"
   ) {
     params.delete("camera_id");
@@ -171,6 +175,7 @@ function parkSettingsPanelsInDesktop() {
     addCameraPanel,
     notificationsPanel,
     recAudioPanel,
+    storagePanel,
     displayPanel,
   ]) {
     if (!panel) continue;
@@ -205,6 +210,14 @@ function syncSettingsPlacement() {
   if (recAudioNavWrap) {
     recAudioNavWrap.classList.toggle("active", recAudioActive && isMobile);
   }
+  const storageActive = activeView === "storage";
+  if (navStorageBtn) {
+    navStorageBtn.classList.toggle("active", storageActive);
+    navStorageBtn.setAttribute("aria-expanded", String(storageActive && isMobile));
+  }
+  if (storageNavWrap) {
+    storageNavWrap.classList.toggle("active", storageActive && isMobile);
+  }
   const displayActive = activeView === "display";
   navDisplayBtn.classList.toggle("active", displayActive);
   navDisplayBtn.setAttribute("aria-expanded", String(displayActive && isMobile));
@@ -230,6 +243,9 @@ function syncSettingsPlacement() {
   } else if (activeView === "recording-audio" && recAudioNavWrap && recAudioPanel) {
     recAudioPanel.classList.add("is-inline");
     recAudioNavWrap.appendChild(recAudioPanel);
+  } else if (activeView === "storage" && storageNavWrap && storagePanel) {
+    storagePanel.classList.add("is-inline");
+    storageNavWrap.appendChild(storagePanel);
   } else if (activeView === "display") {
     displayPanel.classList.add("is-inline");
     displayNavWrap.appendChild(displayPanel);
@@ -245,6 +261,7 @@ function showPanel(view, { scrollMobile = false } = {}) {
   addCameraPanel.classList.toggle("hidden", view !== "add");
   notificationsPanel.classList.toggle("hidden", view !== "notifications");
   if (recAudioPanel) recAudioPanel.classList.toggle("hidden", view !== "recording-audio");
+  if (storagePanel) storagePanel.classList.toggle("hidden", view !== "storage");
   displayPanel.classList.toggle("hidden", view !== "display");
   syncSettingsPlacement();
   syncUrlState();
@@ -257,7 +274,9 @@ function showPanel(view, { scrollMobile = false } = {}) {
           ? notifNavWrap
           : view === "recording-audio"
             ? recAudioNavWrap
-            : view === "display"
+            : view === "storage"
+              ? storageNavWrap
+              : view === "display"
               ? displayNavWrap
               : cameraNavList.querySelector(
                 `.settings-nav-cam[data-camera-id="${CSS.escape(selectedCameraId || "")}"]`,
@@ -1312,6 +1331,7 @@ async function loadSetupCameras() {
     if (
       requestedTab === "notifications" ||
       requestedTab === "recording-audio" ||
+      requestedTab === "storage" ||
       requestedTab === "display"
     ) {
       activeView = requestedTab;
@@ -1403,6 +1423,17 @@ if (navRecAudioBtn) {
       return;
     }
     showPanel("recording-audio", { scrollMobile: true });
+  });
+}
+
+if (navStorageBtn) {
+  navStorageBtn.addEventListener("click", () => {
+    if (mobileSettingsQuery.matches && activeView === "storage") {
+      showPanel("none");
+      return;
+    }
+    showPanel("storage", { scrollMobile: true });
+    loadStorageOverview();
   });
 }
 
@@ -1769,7 +1800,184 @@ if (recAudioForm) {
   });
 }
 
+// --- Global Storage & Cleanup Panel ---
+const storageForm = document.getElementById("storage-form");
+const storageSummaryEl = document.getElementById("storage-summary");
+const storageMsg = document.getElementById("storage-msg");
+const storageAutosavePill = document.getElementById("storage-autosave-pill");
+const storageHysteresisHelp = document.getElementById("storage-hysteresis-help");
+const storageDiskDesc = document.getElementById("storage-disk-desc");
+const storageDiskMeta = document.getElementById("storage-disk-meta");
+const storageDiskFill = document.getElementById("storage-disk-fill");
+const storageDiskThresh = document.getElementById("storage-disk-thresh");
+const runCleanupBtn = document.getElementById("run-storage-cleanup-btn");
+
+function updateStorageSummaryText(s) {
+  if (storageSummaryEl) {
+    const parts = [];
+    if (Number(s.min_free_disk_pct) > 0) {
+      parts.push(`Min. ${s.min_free_disk_pct}% vrij (+${s.free_disk_buffer_pct}%)`);
+    } else {
+      parts.push("Schijflimiet uit");
+    }
+    if (Number(s.retention_days) > 0) parts.push(`${s.retention_days}d`);
+    if (Number(s.max_recordings_gb) > 0) parts.push(`${s.max_recordings_gb} GB`);
+    storageSummaryEl.textContent = parts.join(" · ");
+  }
+  if (storageHysteresisHelp) {
+    const minFree = Number(s.min_free_disk_pct || 0);
+    const buf = Number(s.free_disk_buffer_pct || 0);
+    if (minFree <= 0) {
+      storageHysteresisHelp.textContent =
+        "Automatisch opschonen op basis van vrije schijfruimte staat uit (0%).";
+    } else {
+      const target = Math.min(90, Math.round((minFree + buf) * 10) / 10);
+      storageHysteresisHelp.textContent = `Wanneer de vrije schijfruimte onder ${minFree}% zakt, wordt eerst de HEVC-cache geleegd en worden daarna de oudste opnames verwijderd tot ${target}% vrij is.`;
+    }
+  }
+  if (storageDiskThresh) {
+    const minFree = Number(s.min_free_disk_pct || 0);
+    storageDiskThresh.classList.toggle("hidden", minFree <= 0);
+    storageDiskThresh.style.left = `${Math.max(0, Math.min(100, 100 - minFree))}%`;
+    storageDiskThresh.title = `Opschoongrens: ${100 - minFree}% gebruikt (${minFree}% vrij)`;
+  }
+}
+
+function paintStorageDiskOverview(data) {
+  if (!data) return;
+  const freePct = Math.max(0, Math.round((100 - Number(data.disk_used_pct || 0)) * 10) / 10);
+  if (storageDiskDesc) {
+    storageDiskDesc.textContent = `${freePct}% vrij (${Number(data.disk_free_gb).toFixed(1)} GB van ${Number(data.disk_total_gb).toFixed(1)} GB)`;
+  }
+  if (storageDiskMeta) {
+    storageDiskMeta.textContent = `Opnames: ${Number(data.recordings_gb).toFixed(2)} GB (${data.total_clips} clips)`;
+  }
+  if (storageDiskFill) {
+    storageDiskFill.style.width = `${Math.max(0, Math.min(100, Number(data.disk_used_pct || 0)))}%`;
+  }
+}
+
+async function loadStorageOverview() {
+  if (!storageForm) return;
+  const res = await fetch("/api/storage").catch(() => null);
+  if (res && res.ok) paintStorageDiskOverview(await res.json());
+}
+
+async function loadStorageSettings() {
+  if (!storageForm) return;
+  const res = await fetch("/api/setup/storage");
+  if (!res.ok) return;
+  const s = await res.json();
+  storageForm.querySelector('input[name="min_free_disk_pct"]').value = String(s.min_free_disk_pct);
+  storageForm.querySelector('input[name="free_disk_buffer_pct"]').value = String(
+    s.free_disk_buffer_pct,
+  );
+  storageForm.querySelector('input[name="retention_days"]').value = String(s.retention_days);
+  storageForm.querySelector('input[name="max_recordings_gb"]').value = String(s.max_recordings_gb);
+  storageForm.querySelector('input[name="notify_on_cleanup"]').checked =
+    s.notify_on_cleanup !== false;
+  updateStorageSummaryText(s);
+  loadStorageOverview();
+}
+
+async function saveStorageSettings() {
+  const payload = {
+    min_free_disk_pct: Number(storageForm.querySelector('input[name="min_free_disk_pct"]').value || 0),
+    free_disk_buffer_pct: Number(
+      storageForm.querySelector('input[name="free_disk_buffer_pct"]').value || 0,
+    ),
+    retention_days: Number(storageForm.querySelector('input[name="retention_days"]').value || 0),
+    max_recordings_gb: Number(
+      storageForm.querySelector('input[name="max_recordings_gb"]').value || 0,
+    ),
+    notify_on_cleanup: storageForm.querySelector('input[name="notify_on_cleanup"]').checked,
+  };
+  const res = await fetch("/api/setup/storage", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.detail || "Fout bij opslaan van opslaginstellingen");
+  }
+  const saved = await res.json();
+  updateStorageSummaryText(saved);
+  return saved;
+}
+
+if (storageForm) {
+  const previewStorageHelp = () => {
+    updateStorageSummaryText({
+      min_free_disk_pct: Number(storageForm.querySelector('input[name="min_free_disk_pct"]').value || 0),
+      free_disk_buffer_pct: Number(
+        storageForm.querySelector('input[name="free_disk_buffer_pct"]').value || 0,
+      ),
+      retention_days: Number(storageForm.querySelector('input[name="retention_days"]').value || 0),
+      max_recordings_gb: Number(
+        storageForm.querySelector('input[name="max_recordings_gb"]').value || 0,
+      ),
+    });
+  };
+  storageForm.querySelectorAll("input").forEach((inp) => {
+    inp.addEventListener("input", previewStorageHelp);
+    inp.addEventListener("change", async () => {
+      if (storageAutosavePill) storageAutosavePill.textContent = "Opslaan…";
+      try {
+        await saveStorageSettings();
+        if (storageAutosavePill) storageAutosavePill.textContent = "Opgeslagen ✓";
+        if (storageMsg) storageMsg.classList.add("hidden");
+      } catch (err) {
+        if (storageAutosavePill) storageAutosavePill.textContent = "Fout";
+        setBanner(storageMsg, err.message, "error");
+      }
+    });
+  });
+
+  storageForm.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    setBanner(storageMsg, "Opslaan…");
+    try {
+      await saveStorageSettings();
+      if (storageAutosavePill) storageAutosavePill.textContent = "Opgeslagen ✓";
+      setBanner(storageMsg, "Opslaginstellingen opgeslagen ✓", "ok");
+    } catch (err) {
+      setBanner(storageMsg, err.message, "error");
+    }
+  });
+
+  if (runCleanupBtn) {
+    runCleanupBtn.addEventListener("click", async () => {
+      runCleanupBtn.disabled = true;
+      setBanner(storageMsg, "Opslaan & opschonen…");
+      try {
+        await saveStorageSettings();
+        const res = await fetch("/api/setup/storage/cleanup", { method: "POST" });
+        if (!res.ok) throw new Error("Opschonen mislukt");
+        const data = await res.json();
+        paintStorageDiskOverview(data);
+        const removedClips =
+          Number(data.expired_removed || 0) + Number(data.disk_space_removed || 0);
+        const parts = [];
+        if (removedClips > 0) parts.push(`${removedClips} opname(s) verwijderd`);
+        if (data.compat_cache_removed > 0) {
+          parts.push(`${data.compat_cache_removed} cachebestand(en) geleegd`);
+        }
+        if (data.missing_removed > 0) parts.push(`${data.missing_removed} ontbrekende opgeruimd`);
+        if (data.temp_files_removed > 0) parts.push(`${data.temp_files_removed} tijdelijk(e) bestand(en)`);
+        const summary = parts.length ? parts.join(" · ") : "Niets om op te schonen";
+        setBanner(storageMsg, `Klaar: ${summary} (${Number(data.disk_free_gb).toFixed(1)} GB vrij)`, "ok");
+      } catch (err) {
+        setBanner(storageMsg, err.message || "Opschonen mislukt", "error");
+      } finally {
+        runCleanupBtn.disabled = false;
+      }
+    });
+  }
+}
+
 loadSetupCameras();
 loadNotificationSettings();
 loadRecordingAudioSettings();
+loadStorageSettings();
 connectSettingsTelemetryWs();

@@ -37,14 +37,24 @@ def build_camera_link(base_url: str, camera_id: str) -> str:
     return f"{clean}/#camera={camera_id}"
 
 
+def build_event_link(base_url: str, event: NotificationEvent) -> str:
+    """Build the target URL for a camera trigger or system notification event."""
+    if event.link_path:
+        clean = base_url.strip().rstrip("/")
+        path = event.link_path if event.link_path.startswith("/") else f"/{event.link_path}"
+        return f"{clean}{path}" if clean else path
+    return build_camera_link(base_url, event.camera_id)
+
+
 def format_notification_text(event: NotificationEvent, camera_url: str) -> tuple[str, str]:
-    """Return (title, body) in Dutch for a camera trigger event."""
+    """Return (title, body) in Dutch for a camera trigger or system event."""
     reason_text = _REASON_LABELS.get(event.reason, event.reason)
     title = f"IPCamera: {event.camera_name}"
     local_time = event.timestamp.astimezone().strftime("%H:%M:%S")
     lines = [f"{reason_text} om {local_time}"]
     if camera_url.startswith("http"):
-        lines.append(f"Open camera: {camera_url}")
+        link_label = "Open instellingen" if event.link_path else "Open camera"
+        lines.append(f"{link_label}: {camera_url}")
     return title, "\n".join(lines)
 
 
@@ -76,7 +86,12 @@ class NotificationDispatcher:
         self._last_sent[event.camera_id] = event.timestamp
 
         snapshot = event.snapshot_jpeg
-        if snapshot is None and settings.include_snapshot and self._snapshot_source is not None:
+        if (
+            event.include_snapshot
+            and snapshot is None
+            and settings.include_snapshot
+            and self._snapshot_source is not None
+        ):
             snapshot = await self._snapshot_source.fetch_snapshot(event.camera_id)
 
         enriched = NotificationEvent(
@@ -85,6 +100,8 @@ class NotificationDispatcher:
             reason=event.reason,
             timestamp=event.timestamp,
             snapshot_jpeg=snapshot,
+            include_snapshot=event.include_snapshot,
+            link_path=event.link_path,
         )
         await self._dispatch_all(settings, enriched)
 
@@ -141,7 +158,7 @@ class NotificationDispatcher:
         return results
 
     async def _dispatch_all(self, settings: NotificationSettings, event: NotificationEvent) -> None:
-        camera_url = build_camera_link(settings.public_base_url, event.camera_id)
+        camera_url = build_event_link(settings.public_base_url, event)
         title, body = format_notification_text(event, camera_url)
 
         async with httpx.AsyncClient(timeout=8.0, transport=self._transport) as client:
@@ -183,8 +200,9 @@ class NotificationDispatcher:
             "X-Tags": "camera,bell",
         }
         if camera_url.startswith("http"):
+            action_label = "Open instellingen" if event.link_path else "Open camera"
             headers["X-Click"] = camera_url
-            headers["X-Actions"] = f"view, Open camera, {camera_url}"
+            headers["X-Actions"] = f"view, {action_label}, {camera_url}"
         if settings.ntfy_token.strip():
             headers["Authorization"] = f"Bearer {settings.ntfy_token.strip()}"
 
@@ -208,8 +226,9 @@ class NotificationDispatcher:
         token = settings.telegram_bot_token.strip()
         chat_id = settings.telegram_chat_id.strip()
         text = f"{title}\n{body}"
+        action_label = "Open instellingen" if event.link_path else "Open camera"
         reply_markup = (
-            json.dumps({"inline_keyboard": [[{"text": "Open camera", "url": camera_url}]]})
+            json.dumps({"inline_keyboard": [[{"text": action_label, "url": camera_url}]]})
             if camera_url.startswith("http")
             else None
         )

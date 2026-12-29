@@ -74,6 +74,15 @@ class MaintainedClipStore(Protocol):
         """Return IDs of clips that exceed the retention age or storage quota."""
         ...
 
+    def oldest_clip_ids_for_bytes(
+        self,
+        bytes_to_free: int,
+        *,
+        exclude_ids: set[str] | None = None,
+    ) -> list[str]:
+        """Return oldest clip IDs whose combined file size covers at least ``bytes_to_free``."""
+        ...
+
     def delete_many(self, clip_ids: list[str]) -> int:
         """Delete clip records and files in one batch; return the number of records removed."""
         ...

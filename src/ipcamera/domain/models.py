@@ -37,6 +37,42 @@ class RecordingAudioSettings(BaseModel):
     bitrate: RecordingAudioBitrate = "64k"
 
 
+class StorageSettings(BaseModel):
+    """Global clip retention and automatic low-disk cleanup configuration."""
+
+    model_config = ConfigDict(frozen=True, extra="ignore")
+
+    retention_days: int = Field(default=14, ge=0, le=3650)
+    max_recordings_gb: float = Field(default=20.0, ge=0.0, le=100000.0)
+    min_free_disk_pct: float = Field(default=15.0, ge=0.0, le=80.0)
+    free_disk_buffer_pct: float = Field(default=10.0, ge=0.0, le=50.0)
+    notify_on_cleanup: bool = True
+
+    @model_validator(mode="after")
+    def _validate_target_free_pct(self) -> StorageSettings:
+        if self.min_free_disk_pct > 0.0 and (
+            self.min_free_disk_pct + self.free_disk_buffer_pct > 90.0
+        ):
+            msg = "min_free_disk_pct + free_disk_buffer_pct must be <= 90.0"
+            raise ValueError(msg)
+        return self
+
+
+@dataclass(frozen=True, slots=True)
+class DiskUsage:
+    """Filesystem capacity snapshot in bytes for the recordings volume."""
+
+    total_bytes: int
+    free_bytes: int
+
+    @property
+    def free_pct(self) -> float:
+        """Return the percentage of free space on the volume."""
+        if self.total_bytes <= 0:
+            return 100.0
+        return (self.free_bytes / self.total_bytes) * 100.0
+
+
 class AudioTriggerConfig(BaseModel):
     """Configurable audio-level trigger parameters for a camera."""
 
@@ -177,13 +213,15 @@ class NotificationSettings(BaseModel):
 
 @dataclass(frozen=True, slots=True)
 class NotificationEvent:
-    """Trigger notification payload emitted when a camera starts recording."""
+    """Trigger or system notification payload dispatched to configured channels."""
 
     camera_id: str
     camera_name: str
     reason: str
     timestamp: datetime
     snapshot_jpeg: bytes | None = None
+    include_snapshot: bool = True
+    link_path: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

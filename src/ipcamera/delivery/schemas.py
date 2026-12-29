@@ -16,6 +16,7 @@ from ipcamera.domain.models import (
     RecordingAudioSampleRate,
     RecordingAudioSettings,
     RecordingClip,
+    StorageSettings,
     TriggerMode,
     VisionConfig,
 )
@@ -276,6 +277,7 @@ class StorageSummaryOut(BaseModel):
 
     recordings_gb: float
     max_recordings_gb: float
+    min_free_disk_pct: float = 15.0
     disk_free_gb: float
     disk_total_gb: float
     disk_used_pct: float
@@ -394,3 +396,55 @@ class RecordingAudioSettingsUpdateIn(BaseModel):
     mode: RecordingAudioMode = "aac"
     sample_rate: RecordingAudioSampleRate = 16000
     bitrate: RecordingAudioBitrate = "64k"
+
+
+class StorageSettingsOut(BaseModel):
+    """Global clip retention and low-disk cleanup settings returned by the API."""
+
+    model_config = ConfigDict(frozen=True)
+
+    retention_days: int
+    max_recordings_gb: float
+    min_free_disk_pct: float
+    free_disk_buffer_pct: float
+    notify_on_cleanup: bool = True
+
+    @classmethod
+    def from_domain(cls, s: StorageSettings) -> StorageSettingsOut:
+        """Convert domain StorageSettings to an API DTO."""
+        return cls(
+            retention_days=s.retention_days,
+            max_recordings_gb=s.max_recordings_gb,
+            min_free_disk_pct=s.min_free_disk_pct,
+            free_disk_buffer_pct=s.free_disk_buffer_pct,
+            notify_on_cleanup=s.notify_on_cleanup,
+        )
+
+
+class StorageSettingsUpdateIn(BaseModel):
+    """Update payload for global storage retention and low-disk cleanup settings."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    retention_days: int = Field(default=14, ge=0, le=3650)
+    max_recordings_gb: float = Field(default=20.0, ge=0.0, le=100000.0)
+    min_free_disk_pct: float = Field(default=15.0, ge=0.0, le=80.0)
+    free_disk_buffer_pct: float = Field(default=10.0, ge=0.0, le=50.0)
+    notify_on_cleanup: bool = True
+
+
+class StorageCleanupOut(BaseModel):
+    """Result summary for a manual storage cleanup run."""
+
+    model_config = ConfigDict(frozen=True)
+
+    expired_removed: int
+    disk_space_removed: int
+    compat_cache_removed: int
+    missing_removed: int
+    temp_files_removed: int
+    disk_free_gb: float
+    disk_total_gb: float
+    disk_used_pct: float
+    recordings_gb: float
+    total_clips: int

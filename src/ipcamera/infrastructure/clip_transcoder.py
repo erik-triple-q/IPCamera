@@ -106,6 +106,22 @@ class ClipTranscoder:
         (self._cache_dir / f"{clip_id}.mp4").unlink(missing_ok=True)
         self._locks.pop(clip_id, None)
 
+    def clear_cache(self) -> int:
+        """Remove all finished cached H.264 compat clips to reclaim disk space."""
+        if not self._cache_dir.is_dir():
+            return 0
+        removed = 0
+        for path in list(self._cache_dir.glob("*.mp4")):
+            if path.name.startswith("."):
+                continue
+            try:
+                path.unlink()
+                self._locks.pop(path.stem, None)
+                removed += 1
+            except FileNotFoundError:
+                pass
+        return removed
+
     @staticmethod
     def _is_fresh(target: Path, source: Path) -> bool:
         if not target.is_file():

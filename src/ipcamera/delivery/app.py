@@ -41,6 +41,9 @@ from ipcamera.delivery.schemas import (
     SetupOrderIn,
     SetupTestIn,
     SetupTestOut,
+    StorageCleanupOut,
+    StorageSettingsOut,
+    StorageSettingsUpdateIn,
     StorageSummaryOut,
     TriggersToggleIn,
     TriggerUpdateIn,
@@ -53,6 +56,7 @@ from ipcamera.domain.models import (
     NotificationSettings,
     RecordingAudioSettings,
     RecordingClip,
+    StorageSettings,
 )
 from ipcamera.infrastructure.camera_config import YamlCameraRepository
 from ipcamera.infrastructure.clip_transcoder import ClipTranscoder
@@ -125,11 +129,26 @@ def create_app(
     broadcaster = AudioStatusBroadcaster()
     clip_transcoder = ClipTranscoder(cache_dir=cfg.data_dir / "compat_cache")
     app_loop: list[asyncio.AbstractEventLoop | None] = [None]
+    maintenance_ref: list[MaintenanceService | None] = [None]
+    disk_check_task: list[asyncio.Task[object] | None] = [None]
+
+    def _schedule_post_clip_work(file_path: Path, clip_id: str) -> None:
+        clip_transcoder.schedule_warm(file_path, clip_id)
+        maint = maintenance_ref[0]
+        if maint is None:
+            return
+        running = disk_check_task[0]
+        if running is not None and not running.done():
+            return
+        task: asyncio.Task[object] = asyncio.create_task(
+            maint.enforce_disk_space(), name="disk-space-check"
+        )
+        disk_check_task[0] = task
 
     def _on_clip_saved(clip: RecordingClip) -> None:
         loop = app_loop[0]
-        if start_monitor and loop is not None and not loop.is_closed():
-            loop.call_soon_threadsafe(clip_transcoder.schedule_warm, clip.file_path, clip.id)
+        if start_monitor and loop is not None and not loop.is_closed() and clip.file_path.exists():
+            loop.call_soon_threadsafe(_schedule_post_clip_work, clip.file_path, clip.id)
 
     storage = SqliteStorage(
         cfg.data_dir / "ipcamera.db",
@@ -145,6 +164,8 @@ def create_app(
     probe_cache: dict[str, ProbeResult] = {}
     recording_audio_default = cfg.default_recording_audio_settings()
     recording_audio_state = [storage.load_recording_audio_settings(recording_audio_default)]
+    storage_settings_default = cfg.default_storage_settings()
+    storage_settings_state = [storage.load_storage_settings(storage_settings_default)]
     audio_source = FfmpegAudioSource(rtsp_port=cfg.go2rtc_rtsp_port)
     recorder = FfmpegClipRecorder(
         recordings_dir=cfg.recordings_dir,
@@ -180,6 +201,12 @@ def create_app(
         notifier=notifier,
     )
     clip_codec_cache: dict[str, str | None] = {}
+
+    def _evict_deleted_clips(clip_ids: list[str]) -> None:
+        for cid in clip_ids:
+            clip_codec_cache.pop(cid, None)
+            clip_transcoder.evict(cid)
+
     janitor = RecordingsJanitor(cfg.recordings_dir, cfg.preroll_dir)
     maintenance = MaintenanceService(
         clock=clock,
@@ -187,9 +214,13 @@ def create_app(
         files=janitor,
         janitor=janitor,
         activity=recorder,
-        retention_days=cfg.retention_days,
-        max_recordings_gb=cfg.max_recordings_gb,
+        storage_settings_for=lambda: storage_settings_state[0],
+        disk_usage_for=janitor.disk_usage,
+        clear_compat_cache=clip_transcoder.clear_cache,
+        on_clips_deleted=_evict_deleted_clips,
+        notifier=notifier,
     )
+    maintenance_ref[0] = maintenance
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
@@ -223,7 +254,7 @@ def create_app(
         try:
             yield
         finally:
-            for bg_task in (maintenance_task, probe_task, warm_task):
+            for bg_task in (maintenance_task, probe_task, warm_task, disk_check_task[0]):
                 if bg_task is not None:
                     bg_task.cancel()
                     with contextlib.suppress(asyncio.CancelledError):
@@ -558,6 +589,45 @@ def create_app(
         recording_audio_state[0] = updated
         return RecordingAudioSettingsOut.from_domain(updated)
 
+    @app.get("/api/setup/storage", response_model=StorageSettingsOut)
+    async def get_storage_settings() -> StorageSettingsOut:
+        return StorageSettingsOut.from_domain(storage_settings_state[0])
+
+    @app.put("/api/setup/storage", response_model=StorageSettingsOut)
+    async def update_storage_settings(
+        payload: StorageSettingsUpdateIn,
+    ) -> StorageSettingsOut:
+        try:
+            updated = StorageSettings(
+                retention_days=payload.retention_days,
+                max_recordings_gb=payload.max_recordings_gb,
+                min_free_disk_pct=payload.min_free_disk_pct,
+                free_disk_buffer_pct=payload.free_disk_buffer_pct,
+                notify_on_cleanup=payload.notify_on_cleanup,
+            )
+        except ValidationError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        await asyncio.to_thread(storage.save_storage_settings, updated)
+        storage_settings_state[0] = updated
+        return StorageSettingsOut.from_domain(updated)
+
+    @app.post("/api/setup/storage/cleanup", response_model=StorageCleanupOut)
+    async def run_storage_cleanup() -> StorageCleanupOut:
+        report = await maintenance.run(notify=False)
+        summary = await get_storage_summary()
+        return StorageCleanupOut(
+            expired_removed=report.expired_removed,
+            disk_space_removed=report.disk_space_removed,
+            compat_cache_removed=report.compat_cache_removed,
+            missing_removed=report.missing_removed,
+            temp_files_removed=report.temp_files_removed,
+            disk_free_gb=summary.disk_free_gb,
+            disk_total_gb=summary.disk_total_gb,
+            disk_used_pct=summary.disk_used_pct,
+            recordings_gb=summary.recordings_gb,
+            total_clips=summary.total_clips,
+        )
+
     @app.get("/api/setup/notifications", response_model=NotificationSettingsOut)
     async def get_notification_settings() -> NotificationSettingsOut:
         current = await asyncio.to_thread(storage.load_notification_settings)
@@ -744,9 +814,11 @@ def create_app(
             counts = storage.get_clip_counts()
             used_pct = round((usage.used / usage.total) * 100.0, 1) if usage.total > 0 else 0.0
             gib = 1024**3
+            cur_storage = storage_settings_state[0]
             return StorageSummaryOut(
                 recordings_gb=round(rec_bytes / gib, 2),
-                max_recordings_gb=cfg.max_recordings_gb,
+                max_recordings_gb=cur_storage.max_recordings_gb,
+                min_free_disk_pct=cur_storage.min_free_disk_pct,
                 disk_free_gb=round(usage.free / gib, 1),
                 disk_total_gb=round(usage.total / gib, 1),
                 disk_used_pct=used_pct,

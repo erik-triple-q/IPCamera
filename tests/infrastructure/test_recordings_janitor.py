@@ -107,5 +107,27 @@ def test_count_unregistered_clips_ignores_known_and_hidden_files(tmp_path: Path)
 
 def test_root_available_is_false_when_recordings_dir_is_missing(tmp_path: Path) -> None:
     assert _janitor(tmp_path).root_available() is False
+    assert _janitor(tmp_path).disk_usage() is None
     (tmp_path / "recordings").mkdir()
     assert _janitor(tmp_path).root_available() is True
+    usage = _janitor(tmp_path).disk_usage()
+    assert usage is not None
+    assert usage.total_bytes > 0
+    assert 0.0 <= usage.free_pct <= 100.0
+
+
+def test_clip_transcoder_clear_cache_removes_finished_mp4_only(tmp_path: Path) -> None:
+    from ipcamera.infrastructure.clip_transcoder import ClipTranscoder
+
+    cache_dir = tmp_path / "compat_cache"
+    cache_dir.mkdir()
+    finished = cache_dir / "clip1.mp4"
+    in_progress = cache_dir / ".clip2.tmp.mp4"
+    finished.write_bytes(b"mp4")
+    in_progress.write_bytes(b"tmp")
+
+    removed = ClipTranscoder(cache_dir=cache_dir).clear_cache()
+
+    assert removed == 1
+    assert not finished.exists()
+    assert in_progress.exists()

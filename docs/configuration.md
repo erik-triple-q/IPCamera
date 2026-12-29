@@ -28,8 +28,10 @@ All variables use the `IPCAM_` prefix and may also be set in the process environ
 | `IPCAM_GO2RTC_URL` | `http://127.0.0.1:1984` | go2rtc HTTP API. |
 | `IPCAM_GO2RTC_RTSP_PORT` | `8554` | go2rtc local RTSP relay port. |
 | `IPCAM_GO2RTC_CONFIG_FILE` | `go2rtc.yaml` | Config file the app writes for go2rtc. |
-| `IPCAM_RETENTION_DAYS` | `14` | Delete clips older than this (`0` disables). |
-| `IPCAM_MAX_RECORDINGS_GB` | `20.0` | Delete oldest clips above this total size (`0` disables). |
+| `IPCAM_RETENTION_DAYS` | `14` | Delete clips older than this (`0` disables). Also editable in `/settings`. |
+| `IPCAM_MAX_RECORDINGS_GB` | `20.0` | Delete oldest clips above this total size (`0` disables). Also editable in `/settings`. |
+| `IPCAM_MIN_FREE_DISK_PCT` | `15.0` | Trigger automatic cleanup when free disk space drops below this percentage (`0` disables). Also editable in `/settings`. |
+| `IPCAM_FREE_DISK_BUFFER_PCT` | `10.0` | Extra free-space percentage to reclaim above `IPCAM_MIN_FREE_DISK_PCT` when low-disk cleanup runs. Also editable in `/settings`. |
 | `IPCAM_MANUAL_CHUNK_MINUTES` | `30` | Split manual recordings into chunks of this length (`0` disables). |
 | `IPCAM_RECORDING_AUDIO_MODE` | `aac` | Default recording audio mode: `aac`, `copy` or `off`. Also editable in `/settings`. |
 | `IPCAM_RECORDING_AUDIO_SAMPLE_RATE` | `16000` | AAC sample rate in Hz (`8000`, `16000`, `24000` or `48000`). |

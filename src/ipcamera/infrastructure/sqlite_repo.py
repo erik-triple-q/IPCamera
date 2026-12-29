@@ -12,6 +12,7 @@ from ipcamera.domain.models import (
     NotificationSettings,
     RecordingAudioSettings,
     RecordingClip,
+    StorageSettings,
 )
 
 
@@ -185,6 +186,32 @@ class SqliteStorage:
                 total_bytes -= size
         return expired
 
+    def oldest_clip_ids_for_bytes(
+        self,
+        bytes_to_free: int,
+        *,
+        exclude_ids: set[str] | None = None,
+    ) -> list[str]:
+        """Return oldest clip IDs whose combined file size covers at least ``bytes_to_free``."""
+        if bytes_to_free <= 0:
+            return []
+        excluded = exclude_ids or set()
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT id, file_path FROM clips ORDER BY started_at ASC",
+            ).fetchall()
+        selected: list[str] = []
+        freed = 0
+        for row in rows:
+            clip_id = str(row["id"])
+            if clip_id in excluded:
+                continue
+            selected.append(clip_id)
+            freed += self._file_size(Path(str(row["file_path"])))
+            if freed >= bytes_to_free:
+                break
+        return selected
+
     def delete_many(self, clip_ids: list[str]) -> int:
         """Delete clip records and their files in one batch; notify listeners once."""
         if not clip_ids:
@@ -257,6 +284,27 @@ class SqliteStorage:
             conn.execute(
                 "INSERT OR REPLACE INTO app_settings (key, value_json) "
                 "VALUES ('recording_audio', ?)",
+                (settings.model_dump_json(),),
+            )
+
+    def load_storage_settings(
+        self,
+        default: StorageSettings | None = None,
+    ) -> StorageSettings:
+        """Load persisted global storage settings, or ``default`` if unset."""
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT value_json FROM app_settings WHERE key = 'storage'"
+            ).fetchone()
+        if row is None:
+            return default or StorageSettings()
+        return StorageSettings.model_validate_json(str(row["value_json"]))
+
+    def save_storage_settings(self, settings: StorageSettings) -> None:
+        """Persist global storage retention and low-disk settings."""
+        with self._connect() as conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO app_settings (key, value_json) VALUES ('storage', ?)",
                 (settings.model_dump_json(),),
             )
 

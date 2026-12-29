@@ -5,6 +5,8 @@ import shutil
 from datetime import datetime
 from pathlib import Path
 
+from ipcamera.domain.models import DiskUsage
+
 # Hidden working files of a recording: ".<clip_id>_main.mp4", ".<clip_id>_part_0001.mp4"
 # and ".<clip_id>_parts/". clip_id is "<YYYYmmdd>_<HHMMSS>_<reason>_<8 hex>".
 _TEMP_NAME_RE = re.compile(
@@ -22,6 +24,13 @@ class RecordingsJanitor:
     def root_available(self) -> bool:
         """Return True when the recordings root exists (e.g. the disk is mounted)."""
         return self._recordings_dir.is_dir()
+
+    def disk_usage(self) -> DiskUsage | None:
+        """Return total and free bytes on the recordings volume, or None when unmounted."""
+        if not self.root_available():
+            return None
+        usage = shutil.disk_usage(self._recordings_dir)
+        return DiskUsage(total_bytes=usage.total, free_bytes=usage.free)
 
     def exists(self, path: Path) -> bool:
         """Return True when a clip file is present on disk."""

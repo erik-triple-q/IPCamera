@@ -476,6 +476,78 @@ def test_recording_audio_settings_roundtrip(tmp_path: Path) -> None:
         assert reloaded.json() == updated.json()
 
 
+def test_storage_settings_roundtrip_and_validation(tmp_path: Path) -> None:
+    with _make_client(tmp_path) as client:
+        initial = client.get("/api/setup/storage")
+        assert initial.status_code == 200
+        assert initial.json() == {
+            "retention_days": 14,
+            "max_recordings_gb": 20.0,
+            "min_free_disk_pct": 15.0,
+            "free_disk_buffer_pct": 10.0,
+            "notify_on_cleanup": True,
+        }
+
+        updated = client.put(
+            "/api/setup/storage",
+            json={
+                "retention_days": 30,
+                "max_recordings_gb": 50.0,
+                "min_free_disk_pct": 12.0,
+                "free_disk_buffer_pct": 8.0,
+                "notify_on_cleanup": False,
+            },
+        )
+        assert updated.status_code == 200
+        assert updated.json() == {
+            "retention_days": 30,
+            "max_recordings_gb": 50.0,
+            "min_free_disk_pct": 12.0,
+            "free_disk_buffer_pct": 8.0,
+            "notify_on_cleanup": False,
+        }
+
+        # /api/storage reflects the updated live max_recordings_gb
+        summary = client.get("/api/storage").json()
+        assert summary["max_recordings_gb"] == 50.0
+
+        # Invalid sum > 90% is rejected
+        bad = client.put(
+            "/api/setup/storage",
+            json={
+                "retention_days": 14,
+                "max_recordings_gb": 20.0,
+                "min_free_disk_pct": 60.0,
+                "free_disk_buffer_pct": 40.0,
+            },
+        )
+        assert bad.status_code == 422
+
+
+def test_storage_cleanup_endpoint_runs_maintenance_and_returns_counts(tmp_path: Path) -> None:
+    with _make_client(tmp_path) as client:
+        store = SqliteStorage(tmp_path / "data" / "ipcamera.db")
+        missing_file = tmp_path / "recordings" / "cam_front" / "missing.mp4"
+        (tmp_path / "recordings" / "cam_front").mkdir(parents=True, exist_ok=True)
+        store.save(
+            RecordingClip(
+                id="missing1",
+                camera_id="cam_front",
+                started_at=datetime(2026, 11, 20, 12, 0, 0, tzinfo=UTC),
+                duration_seconds=10.0,
+                peak_dbfs=-20.0,
+                file_path=missing_file,
+            )
+        )
+
+        res = client.post("/api/setup/storage/cleanup")
+        assert res.status_code == 200
+        body = res.json()
+        assert body["missing_removed"] == 1
+        assert body["disk_space_removed"] == 0
+        assert body["total_clips"] == 0
+
+
 def test_info_api_when_camera_has_title_returns_title_and_device_name(tmp_path: Path) -> None:
     with _make_client(tmp_path) as client:
         client.patch("/api/setup/cameras/cam_front/quick", json={"title": "Voordeur"})

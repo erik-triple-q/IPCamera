@@ -4,7 +4,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from ipcamera.application.maintenance import MaintenanceService
-from ipcamera.domain.models import RecordingClip
+from ipcamera.domain.models import DiskUsage, NotificationEvent, RecordingClip, StorageSettings
 
 _NOW = datetime(2026, 11, 28, 12, 0, 0, tzinfo=UTC)
 
@@ -15,9 +15,15 @@ class FakeClock:
 
 
 class FakeClipStore:
-    def __init__(self, clips: list[RecordingClip], expired: list[str] | None = None) -> None:
+    def __init__(
+        self,
+        clips: list[RecordingClip],
+        expired: list[str] | None = None,
+        sizes: dict[str, int] | None = None,
+    ) -> None:
         self.clips = clips
         self.expired = expired or []
+        self.sizes = sizes or {}
         self.delete_calls: list[list[str]] = []
 
     def list_recent(
@@ -29,6 +35,27 @@ class FakeClipStore:
         self, now: datetime, retention_days: int, max_recordings_gb: float
     ) -> list[str]:
         return list(self.expired)
+
+    def oldest_clip_ids_for_bytes(
+        self,
+        bytes_to_free: int,
+        *,
+        exclude_ids: set[str] | None = None,
+    ) -> list[str]:
+        if bytes_to_free <= 0:
+            return []
+        excluded = exclude_ids or set()
+        ordered = sorted(self.clips, key=lambda c: c.started_at)
+        selected: list[str] = []
+        freed = 0
+        for clip in ordered:
+            if clip.id in excluded:
+                continue
+            selected.append(clip.id)
+            freed += self.sizes.get(clip.id, 100)
+            if freed >= bytes_to_free:
+                break
+        return selected
 
     def delete_many(self, clip_ids: list[str]) -> int:
         self.delete_calls.append(list(clip_ids))
@@ -172,3 +199,236 @@ async def test_run_counts_unregistered_clips_against_remaining_records() -> None
     await _service(store, files).run()
 
     assert files.known_for_unregistered == {Path("recordings/cam1/kept.mp4")}
+
+
+def _dated_clip(clip_id: str, age_hours: int) -> RecordingClip:
+    return RecordingClip(
+        id=clip_id,
+        camera_id="cam1",
+        started_at=_NOW - timedelta(hours=age_hours),
+        duration_seconds=30.0,
+        peak_dbfs=-20.0,
+        file_path=Path(f"recordings/cam1/{clip_id}.mp4"),
+    )
+
+
+async def test_enforce_disk_space_does_nothing_when_above_threshold() -> None:
+    store = FakeClipStore([_dated_clip("c1", 3), _dated_clip("c2", 1)])
+    cleared = 0
+
+    def clear_cache() -> int:
+        nonlocal cleared
+        cleared += 1
+        return 2
+
+    service = MaintenanceService(
+        clock=FakeClock(),
+        clip_store=store,
+        files=FakeFiles(existing=set()),
+        janitor=FakeJanitor(),
+        activity=FakeActivity(),
+        storage_settings_for=lambda: StorageSettings(
+            min_free_disk_pct=15.0, free_disk_buffer_pct=10.0
+        ),
+        disk_usage_for=lambda: DiskUsage(total_bytes=1000, free_bytes=200),
+        clear_compat_cache=clear_cache,
+    )
+
+    report = await service.enforce_disk_space()
+
+    assert cleared == 0
+    assert store.delete_calls == []
+    assert report.disk_space_removed == 0
+    assert report.compat_cache_removed == 0
+
+
+async def test_enforce_disk_space_clears_compat_cache_first_and_stops_if_target_reached() -> None:
+    store = FakeClipStore([_dated_clip("c1", 3), _dated_clip("c2", 1)])
+    # Before cache clear: 10% free (< 15%). After cache clear: 26% free (>= 25% target).
+    usages = iter([DiskUsage(1000, 100), DiskUsage(1000, 260)])
+
+    service = MaintenanceService(
+        clock=FakeClock(),
+        clip_store=store,
+        files=FakeFiles(existing=set()),
+        janitor=FakeJanitor(),
+        activity=FakeActivity(),
+        storage_settings_for=lambda: StorageSettings(
+            min_free_disk_pct=15.0, free_disk_buffer_pct=10.0
+        ),
+        disk_usage_for=lambda: next(usages),
+        clear_compat_cache=lambda: 3,
+    )
+
+    report = await service.enforce_disk_space()
+
+    assert report.compat_cache_removed == 3
+    assert report.disk_space_removed == 0
+    assert store.delete_calls == []
+
+
+async def test_enforce_disk_space_deletes_oldest_clips_until_target_with_hysteresis() -> None:
+    clips = [
+        _dated_clip("oldest", 5),
+        _dated_clip("second", 4),
+        _dated_clip("third", 3),
+        _dated_clip("newest", 1),
+    ]
+    # Total 1000 bytes, 100 free (10% < 15%). Target 25% = 250 free -> need 150 bytes freed.
+    # Each clip is 100 bytes -> deletes "oldest" + "second" (200 bytes >= 150).
+    store = FakeClipStore(clips, sizes={c.id: 100 for c in clips})
+    evicted: list[str] = []
+    usages = iter([DiskUsage(1000, 100), DiskUsage(1000, 100), DiskUsage(1000, 300)])
+
+    service = MaintenanceService(
+        clock=FakeClock(),
+        clip_store=store,
+        files=FakeFiles(existing={c.file_path for c in clips}),
+        janitor=FakeJanitor(),
+        activity=FakeActivity(),
+        storage_settings_for=lambda: StorageSettings(
+            min_free_disk_pct=15.0, free_disk_buffer_pct=10.0
+        ),
+        disk_usage_for=lambda: next(usages),
+        clear_compat_cache=lambda: 0,
+        on_clips_deleted=evicted.extend,
+    )
+
+    report = await service.enforce_disk_space()
+
+    assert report.disk_space_removed == 2
+    assert store.delete_calls == [["oldest", "second"]]
+    assert evicted == ["oldest", "second"]
+    assert [c.id for c in store.clips] == ["third", "newest"]
+
+
+async def test_enforce_disk_space_protects_active_clips_and_skips_when_disabled() -> None:
+    clips = [_dated_clip("rec-live", 10), _dated_clip("normal", 5)]
+    store = FakeClipStore(clips, sizes={"rec-live": 500, "normal": 500})
+    usages = iter([DiskUsage(1000, 50), DiskUsage(1000, 50), DiskUsage(1000, 550)])
+
+    service = MaintenanceService(
+        clock=FakeClock(),
+        clip_store=store,
+        files=FakeFiles(existing={c.file_path for c in clips}),
+        janitor=FakeJanitor(),
+        activity=FakeActivity(),
+        storage_settings_for=lambda: StorageSettings(
+            min_free_disk_pct=15.0, free_disk_buffer_pct=10.0
+        ),
+        disk_usage_for=lambda: next(usages),
+    )
+
+    report = await service.enforce_disk_space()
+
+    assert report.disk_space_removed == 1
+    assert store.delete_calls == [["normal"]]
+
+    # When min_free_disk_pct == 0, nothing is deleted even on low free space
+    store2 = FakeClipStore([_dated_clip("c1", 5)])
+    disabled = MaintenanceService(
+        clock=FakeClock(),
+        clip_store=store2,
+        files=FakeFiles(existing=set()),
+        janitor=FakeJanitor(),
+        activity=FakeActivity(),
+        storage_settings_for=lambda: StorageSettings(
+            min_free_disk_pct=0.0, free_disk_buffer_pct=10.0
+        ),
+        disk_usage_for=lambda: DiskUsage(1000, 10),
+    )
+    assert (await disabled.enforce_disk_space()).disk_space_removed == 0
+    assert store2.delete_calls == []
+
+
+class FakeNotifier:
+    def __init__(self) -> None:
+        self.events: list[NotificationEvent] = []
+
+    async def notify(self, event: NotificationEvent) -> None:
+        self.events.append(event)
+
+
+async def test_enforce_disk_space_sends_notification_when_clips_removed() -> None:
+    clips = [_dated_clip("oldest", 5), _dated_clip("newest", 1)]
+    store = FakeClipStore(clips, sizes={"oldest": 200, "newest": 200})
+    notifier = FakeNotifier()
+    usages = iter([DiskUsage(1000, 100), DiskUsage(1000, 300)])
+
+    service = MaintenanceService(
+        clock=FakeClock(),
+        clip_store=store,
+        files=FakeFiles(existing={c.file_path for c in clips}),
+        janitor=FakeJanitor(),
+        activity=FakeActivity(),
+        storage_settings_for=lambda: StorageSettings(
+            min_free_disk_pct=15.0, free_disk_buffer_pct=10.0, notify_on_cleanup=True
+        ),
+        disk_usage_for=lambda: next(usages),
+        notifier=notifier,
+    )
+
+    report = await service.enforce_disk_space()
+
+    assert report.disk_space_removed == 1
+    assert len(notifier.events) == 1
+    ev = notifier.events[0]
+    assert ev.camera_id == "system_storage"
+    assert ev.include_snapshot is False
+    assert ev.link_path == "/settings?tab=storage"
+    assert "1" in ev.reason
+    assert "30.0%" in ev.reason
+
+
+async def test_run_respects_notify_flag_and_notify_on_cleanup_setting() -> None:
+    store = FakeClipStore([_dated_clip("old", 400)], expired=["old"])
+    notifier = FakeNotifier()
+
+    service = MaintenanceService(
+        clock=FakeClock(),
+        clip_store=store,
+        files=FakeFiles(existing={Path("recordings/cam1/old.mp4")}),
+        janitor=FakeJanitor(),
+        activity=FakeActivity(),
+        storage_settings_for=lambda: StorageSettings(
+            retention_days=14, min_free_disk_pct=0.0, notify_on_cleanup=True
+        ),
+        notifier=notifier,
+    )
+
+    # Manual trigger (notify=False) suppresses push notification
+    await service.run(notify=False)
+    assert notifier.events == []
+
+    # Automatic run notifies when clips are removed
+    store2 = FakeClipStore([_dated_clip("old2", 400)], expired=["old2"])
+    service2 = MaintenanceService(
+        clock=FakeClock(),
+        clip_store=store2,
+        files=FakeFiles(existing={Path("recordings/cam1/old2.mp4")}),
+        janitor=FakeJanitor(),
+        activity=FakeActivity(),
+        storage_settings_for=lambda: StorageSettings(
+            retention_days=14, min_free_disk_pct=0.0, notify_on_cleanup=True
+        ),
+        notifier=notifier,
+    )
+    await service2.run()
+    assert len(notifier.events) == 1
+    assert "1" in notifier.events[0].reason
+
+    # Setting notify_on_cleanup=False suppresses automatic cleanup notifications
+    store3 = FakeClipStore([_dated_clip("old3", 400)], expired=["old3"])
+    service3 = MaintenanceService(
+        clock=FakeClock(),
+        clip_store=store3,
+        files=FakeFiles(existing={Path("recordings/cam1/old3.mp4")}),
+        janitor=FakeJanitor(),
+        activity=FakeActivity(),
+        storage_settings_for=lambda: StorageSettings(
+            retention_days=14, min_free_disk_pct=0.0, notify_on_cleanup=False
+        ),
+        notifier=notifier,
+    )
+    await service3.run()
+    assert len(notifier.events) == 1

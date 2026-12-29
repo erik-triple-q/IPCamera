@@ -88,3 +88,49 @@ async def test_notifier_dispatches_channels_and_respects_cooldown() -> None:
         )
     )
     assert len(requests) == 6
+
+
+async def test_notifier_skips_snapshot_and_uses_custom_link_path_for_system_events() -> None:
+    requests: list[httpx.Request] = []
+    snapshot_calls: list[str] = []
+
+    class FakeSnapshotSource:
+        async def fetch_snapshot(self, stream_name: str) -> bytes | None:
+            snapshot_calls.append(stream_name)
+            return b"jpeg"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(200, json={"ok": True})
+
+    settings = NotificationSettings(
+        enabled=True,
+        public_base_url="https://ipcam.example.ts.net",
+        cooldown_seconds=60.0,
+        include_snapshot=True,
+        ntfy_enabled=True,
+        ntfy_url="https://ntfy.sh",
+        ntfy_topic="ipcam-alerts",
+    )
+    dispatcher = NotificationDispatcher(
+        load_settings=lambda: settings,
+        snapshot_source=FakeSnapshotSource(),
+        http_transport=httpx.MockTransport(handler),
+    )
+
+    await dispatcher.notify(
+        NotificationEvent(
+            camera_id="system_storage",
+            camera_name="Opslag",
+            reason="3 oudste opnames automatisch verwijderd (25.0% vrij)",
+            timestamp=datetime(2026, 12, 29, 18, 0, 0, tzinfo=UTC),
+            include_snapshot=False,
+            link_path="/settings?tab=storage",
+        )
+    )
+
+    assert snapshot_calls == []
+    assert len(requests) == 1
+    assert requests[0].headers["X-Click"] == "https://ipcam.example.ts.net/settings?tab=storage"
+    assert requests[0].headers["X-Title"] == "IPCamera: Opslag"
+    assert b"3 oudste opnames automatisch verwijderd" in requests[0].content

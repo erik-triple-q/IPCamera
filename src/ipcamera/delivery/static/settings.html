@@ -92,6 +92,19 @@
             </span>
           </button>
         </div>
+        <div id="storage-nav-wrap" class="settings-notif-wrap">
+          <button type="button" id="nav-storage-btn" class="settings-nav-item" aria-expanded="false">
+            <div class="settings-nav-item-main">
+              <span class="settings-nav-title">Opslag &amp; opschonen</span>
+              <span class="settings-nav-sub" id="storage-summary">Laden…</span>
+            </div>
+            <span class="settings-nav-cam-badges">
+              <svg class="settings-inline-chevron" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polyline points="6 9 12 15 18 9" />
+              </svg>
+            </span>
+          </button>
+        </div>
         <div id="display-nav-wrap" class="settings-notif-wrap">
           <button type="button" id="nav-display-btn" class="settings-nav-item" aria-expanded="false">
             <div class="settings-nav-item-main">
@@ -414,6 +427,83 @@
         </form>
       </div>
 
+      <div id="storage-panel" class="settings-panel hidden">
+        <div class="settings-detail-header">
+          <div>
+            <h2>Opslag &amp; opschonen</h2>
+            <p class="panel-sub">Ruimt automatisch oudste opnames op zodra de schijf bijna vol raakt of bewaargrenzen worden bereikt.</p>
+          </div>
+          <span class="autosave-pill mono" id="storage-autosave-pill" role="status" aria-live="polite">Klaar</span>
+        </div>
+
+        <form class="settings-form-stack" id="storage-form" novalidate autocomplete="off">
+          <section class="settings-group">
+            <div class="settings-group-head">
+              <h3 class="settings-group-title">Huidige schijfstatus</h3>
+              <p class="form-section-help">Actuele ruimte op het opname-volume en de omvang van alle opgeslagen clips.</p>
+            </div>
+            <div class="settings-live-meter">
+              <div class="settings-live-meter-head">
+                <span id="storage-disk-desc">Schijfstatus laden…</span>
+                <span class="mono" id="storage-disk-meta"></span>
+              </div>
+              <div class="meter-track settings-meter-track">
+                <div class="meter-fill" id="storage-disk-fill"></div>
+                <div class="meter-threshold" id="storage-disk-thresh" style="left: 85%" title="Opschoongrens (gebruikt %)"></div>
+              </div>
+            </div>
+          </section>
+
+          <section class="settings-group">
+            <div class="settings-group-head">
+              <h3 class="settings-group-title">Automatisch opschonen bij volle schijf</h3>
+              <p class="form-section-help" id="storage-hysteresis-help">Wanneer de vrije schijfruimte onder 15% zakt, wordt eerst de HEVC-cache geleegd en worden daarna de oudste opnames verwijderd tot 25% vrij is.</p>
+            </div>
+            <div class="setup-form">
+              <div class="field">
+                <label for="storage-min-free">Minimaal vrije schijfruimte (%)</label>
+                <input id="storage-min-free" type="number" name="min_free_disk_pct" min="0" max="80" step="1" value="15" />
+                <span class="field-hint">Zet op 0 om schijfruimte-opschoning uit te schakelen.</span>
+              </div>
+              <div class="field">
+                <label for="storage-buffer">Extra ruimte vrijmaken (%)</label>
+                <input id="storage-buffer" type="number" name="free_disk_buffer_pct" min="0" max="50" step="1" value="10" />
+                <span class="field-hint">Buffer boven het minimum zodat er niet per enkele clip hoeft te worden opgeschoond.</span>
+              </div>
+            </div>
+          </section>
+
+          <section class="settings-group">
+            <div class="settings-group-head">
+              <h3 class="settings-group-title">Bewaartermijn &amp; quotum</h3>
+              <p class="form-section-help">Extra grenzen op leeftijd en totale mapgrootte van opnames (0 = onbeperkt).</p>
+            </div>
+            <div class="setup-form">
+              <div class="field">
+                <label for="storage-retention-days">Bewaartermijn (dagen)</label>
+                <input id="storage-retention-days" type="number" name="retention_days" min="0" max="3650" step="1" value="14" />
+              </div>
+              <div class="field">
+                <label for="storage-max-gb">Max. ruimte voor opnames (GB)</label>
+                <input id="storage-max-gb" type="number" name="max_recordings_gb" min="0" max="100000" step="1" value="20" />
+              </div>
+              <label class="checkbox-row wide">
+                <input type="checkbox" name="notify_on_cleanup" checked />
+                <span>Stuur melding op je telefoon wanneer opnames automatisch worden opgeruimd</span>
+              </label>
+            </div>
+          </section>
+
+          <div class="settings-form-footer">
+            <div class="setup-status-banner mono hidden" id="storage-msg" role="status" aria-live="polite"></div>
+            <div class="form-actions">
+              <button type="button" id="run-storage-cleanup-btn" class="btn-secondary">Nu opschonen</button>
+              <button type="submit" class="btn-primary">Opslag opslaan</button>
+            </div>
+          </div>
+        </form>
+      </div>
+
       <div id="display-panel" class="settings-panel hidden">
         <div class="settings-detail-header">
           <div>
@@ -443,7 +533,7 @@
 
   <script src="/static/display-preferences.js?v=1" defer></script>
   <script src="/static/audio-sensitivity.js?v=2" defer></script>
-  <script src="/static/settings.js?v=39" defer></script>
+  <script src="/static/settings.js?v=40" defer></script>
 </body>
 
 </html>
