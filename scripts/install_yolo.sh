@@ -15,10 +15,10 @@ verify_sha256() {
   fi
 }
 
-ONNX_URL="https://huggingface.co/aaurelions/yolo11n.onnx/resolve/f46d9b72aa9a0f02bc00484446e2310b1a549bce/yolo11n.onnx"
-ONNX_SHA256="5ad2aa77f7f678c06880f024444cb02f5eb53f991b4a64c819805c6c701fc9b8"
+ONNX_URL="https://huggingface.co/vitorsalomao/yolo11n-onnx/resolve/f6e6632dd00304494343d672b093bd0e9ee99a47/yolo11n_416.onnx"
+ONNX_SHA256="5c1693d60aa16efe327e134301005fb3f01d8aea2e45e00fe34ba347df691d4c"
 
-echo "Downloading YOLO11n ONNX model to $MODELS_DIR..."
+echo "Downloading YOLO11n (416x416) ONNX model to $MODELS_DIR..."
 curl -fsSL "$ONNX_URL" -o "$MODELS_DIR/yolo11n.onnx"
 verify_sha256 "$ONNX_SHA256" "$MODELS_DIR/yolo11n.onnx"
 echo "YOLO11n model installed in $MODELS_DIR."

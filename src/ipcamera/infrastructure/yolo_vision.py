@@ -2,6 +2,7 @@
 
 import io
 import logging
+import threading
 from pathlib import Path
 
 import numpy as np
@@ -16,7 +17,7 @@ from ipcamera.domain.vision_classes import (
 
 logger = logging.getLogger(__name__)
 
-_DEFAULT_INPUT_SIZE = 320
+_DEFAULT_INPUT_SIZE = 416
 _MOTION_THUMB_SIZE = 64
 _MODEL_CANDIDATES = ("yolo11n.onnx", "yolov8n.onnx")
 
@@ -36,11 +37,25 @@ def compute_motion_score(
 def decode_gray_thumb(jpeg_bytes: bytes) -> npt.NDArray[np.uint8]:
     """Decode JPEG bytes into a 64x64 uint8 grayscale thumbnail for motion gating."""
     with Image.open(io.BytesIO(jpeg_bytes)) as img:
+        img.draft("L", (_MOTION_THUMB_SIZE, _MOTION_THUMB_SIZE))
         gray = img.convert("L").resize(
             (_MOTION_THUMB_SIZE, _MOTION_THUMB_SIZE),
             Image.Resampling.BILINEAR,
         )
     return np.asarray(gray, dtype=np.uint8)
+
+
+def decode_rgb_tensor(
+    jpeg_bytes: bytes,
+    input_size: int = _DEFAULT_INPUT_SIZE,
+) -> npt.NDArray[np.float32]:
+    """Decode JPEG into a contiguous (1, 3, H, W) float32 RGB tensor with DCT prescaling."""
+    with Image.open(io.BytesIO(jpeg_bytes)) as img:
+        img.draft("RGB", (input_size, input_size))
+        resized = img.convert("RGB").resize((input_size, input_size), Image.Resampling.BILINEAR)
+    arr = np.asarray(resized, dtype=np.float32) / 255.0
+    tensor = np.transpose(arr, (2, 0, 1))[np.newaxis, :, :, :]
+    return np.ascontiguousarray(tensor)
 
 
 def decode_jpeg_for_vision(
@@ -143,12 +158,20 @@ def parse_yolo_detections(
 class YoloOnnxDetector:
     """CPU-only ONNX Runtime wrapper for YOLO11n/YOLOv8n object detection."""
 
-    def __init__(self, models_dir: Path, input_size: int = _DEFAULT_INPUT_SIZE) -> None:
+    def __init__(
+        self,
+        models_dir: Path,
+        input_size: int = _DEFAULT_INPUT_SIZE,
+        *,
+        inference_lock: threading.Lock | None = None,
+    ) -> None:
         self._models_dir = models_dir
         self._input_size = input_size
         self._session: object | None = None
         self._input_name: str = ""
         self._warned_missing = False
+        self._init_lock = threading.Lock()
+        self._inference_lock = inference_lock
 
     def _find_model_path(self) -> Path | None:
         for name in _MODEL_CANDIDATES:
@@ -161,33 +184,38 @@ class YoloOnnxDetector:
         """Return True if a YOLO ONNX model is loaded or available on disk."""
         if self._session is not None:
             return True
-        model_path = self._find_model_path()
-        if model_path is None:
-            if not self._warned_missing:
-                logger.info(
-                    "YOLO vision model not found in %s; vision detection disabled",
-                    self._models_dir,
-                )
-                self._warned_missing = True
-            return False
+        with self._init_lock:
+            if self._session is not None:
+                return True
+            model_path = self._find_model_path()
+            if model_path is None:
+                if not self._warned_missing:
+                    logger.info(
+                        "YOLO vision model not found in %s; vision detection disabled",
+                        self._models_dir,
+                    )
+                    self._warned_missing = True
+                return False
 
-        import onnxruntime as ort  # type: ignore[import-untyped]
+            import onnxruntime as ort  # type: ignore[import-untyped]
 
-        opts = ort.SessionOptions()
-        opts.intra_op_num_threads = 2
-        opts.inter_op_num_threads = 1
-        session = ort.InferenceSession(
-            str(model_path),
-            sess_options=opts,
-            providers=["CPUExecutionProvider"],
-        )
-        input_meta = session.get_inputs()[0]
-        self._input_name = str(input_meta.name)
-        shape = input_meta.shape
-        if isinstance(shape, (list, tuple)) and len(shape) == 4 and isinstance(shape[2], int):
-            self._input_size = int(shape[2])
-        self._session = session
-        return True
+            opts = ort.SessionOptions()
+            opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+            opts.intra_op_num_threads = 2
+            opts.inter_op_num_threads = 1
+            opts.add_session_config_entry("session.intra_op.allow_spinning", "0")
+            session = ort.InferenceSession(
+                str(model_path),
+                sess_options=opts,
+                providers=["CPUExecutionProvider"],
+            )
+            input_meta = session.get_inputs()[0]
+            self._input_name = str(input_meta.name)
+            shape = input_meta.shape
+            if isinstance(shape, (list, tuple)) and len(shape) == 4 and isinstance(shape[2], int):
+                self._input_size = int(shape[2])
+            self._session = session
+            return True
 
     def detect_jpeg(
         self,
@@ -199,8 +227,12 @@ class YoloOnnxDetector:
             return []
 
         assert self._session is not None
-        tensor, _ = decode_jpeg_for_vision(jpeg_bytes, input_size=self._input_size)
-        outputs = self._session.run(None, {self._input_name: tensor})  # type: ignore[attr-defined]
+        tensor = decode_rgb_tensor(jpeg_bytes, input_size=self._input_size)
+        if self._inference_lock is not None:
+            with self._inference_lock:
+                outputs = self._session.run(None, {self._input_name: tensor})  # type: ignore[attr-defined]
+        else:
+            outputs = self._session.run(None, {self._input_name: tensor})  # type: ignore[attr-defined]
         return parse_yolo_detections(
             np.asarray(outputs[0], dtype=np.float32),
             input_size=self._input_size,

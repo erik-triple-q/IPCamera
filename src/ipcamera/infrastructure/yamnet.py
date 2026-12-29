@@ -2,6 +2,7 @@
 
 import csv
 import logging
+import threading
 from pathlib import Path
 
 import numpy as np
@@ -109,9 +110,8 @@ def pcm16_to_float32_waveform(pcm_bytes: bytes) -> npt.NDArray[np.float32]:
 
 def waveform_to_log_mel_patch(waveform: npt.NDArray[np.float32]) -> npt.NDArray[np.float32]:
     """Compute a (1, 1, 96, 64) Log-Mel spectrogram patch matching YAMNet ONNX."""
-    starts = np.arange(_NUM_FRAMES) * _HOP_LEN
-    indices = starts[:, np.newaxis] + np.arange(_FRAME_LEN)[np.newaxis, :]
-    frames = waveform[indices] * _HANN_WINDOW
+    views = np.lib.stride_tricks.sliding_window_view(waveform, _FRAME_LEN)[::_HOP_LEN][:_NUM_FRAMES]
+    frames = views * _HANN_WINDOW
     mag = np.abs(np.fft.rfft(frames, n=_N_FFT)).astype(np.float32)
     mel = mag @ _MEL_FILTERBANK
     log_mel = np.log(mel + _LOG_OFFSET).astype(np.float32)
@@ -176,7 +176,12 @@ def select_best_classification(
 class YamnetOnnxClassifier:
     """CPU-only ONNX Runtime wrapper for Google YAMNet AudioSet classification."""
 
-    def __init__(self, models_dir: Path) -> None:
+    def __init__(
+        self,
+        models_dir: Path,
+        *,
+        inference_lock: threading.Lock | None = None,
+    ) -> None:
         self._model_path = models_dir / "yamnet.onnx"
         self._class_map_path = models_dir / "yamnet_class_map.csv"
         self._session: object | None = None
@@ -184,37 +189,44 @@ class YamnetOnnxClassifier:
         self._class_names: list[str] = []
         self._mapped_indices: list[int] = []
         self._warned_missing = False
+        self._init_lock = threading.Lock()
+        self._inference_lock = inference_lock
 
     def is_ready(self) -> bool:
         """Return True if the ONNX model and class map are loaded or available."""
         if self._session is not None:
             return True
-        if not self._model_path.exists() or not self._class_map_path.exists():
-            if not self._warned_missing:
-                logger.info(
-                    "YAMNet model not found in %s; AI audio classification disabled",
-                    self._model_path.parent,
-                )
-                self._warned_missing = True
-            return False
+        with self._init_lock:
+            if self._session is not None:
+                return True
+            if not self._model_path.exists() or not self._class_map_path.exists():
+                if not self._warned_missing:
+                    logger.info(
+                        "YAMNet model not found in %s; AI audio classification disabled",
+                        self._model_path.parent,
+                    )
+                    self._warned_missing = True
+                return False
 
-        import onnxruntime as ort  # type: ignore[import-untyped]
+            import onnxruntime as ort  # type: ignore[import-untyped]
 
-        opts = ort.SessionOptions()
-        opts.intra_op_num_threads = 2
-        opts.inter_op_num_threads = 1
-        session = ort.InferenceSession(
-            str(self._model_path),
-            sess_options=opts,
-            providers=["CPUExecutionProvider"],
-        )
-        self._input_name = str(session.get_inputs()[0].name)
-        self._class_names = load_yamnet_class_names(self._class_map_path)
-        self._mapped_indices = [
-            i for i, name in enumerate(self._class_names) if name in AUDIOSET_TO_GROUP
-        ]
-        self._session = session
-        return True
+            opts = ort.SessionOptions()
+            opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+            opts.intra_op_num_threads = 2
+            opts.inter_op_num_threads = 1
+            opts.add_session_config_entry("session.intra_op.allow_spinning", "0")
+            session = ort.InferenceSession(
+                str(self._model_path),
+                sess_options=opts,
+                providers=["CPUExecutionProvider"],
+            )
+            self._input_name = str(session.get_inputs()[0].name)
+            self._class_names = load_yamnet_class_names(self._class_map_path)
+            self._mapped_indices = [
+                i for i, name in enumerate(self._class_names) if name in AUDIOSET_TO_GROUP
+            ]
+            self._session = session
+            return True
 
     def classify_pcm16(self, pcm_bytes: bytes) -> AudioClassification | None:
         """Classify a 16 kHz mono PCM16 window and return the top AudioSet prediction."""
@@ -224,7 +236,11 @@ class YamnetOnnxClassifier:
         assert self._session is not None
         waveform = pcm16_to_float32_waveform(pcm_bytes)
         patch = waveform_to_log_mel_patch(waveform)
-        outputs = self._session.run(None, {self._input_name: patch})  # type: ignore[attr-defined]
+        if self._inference_lock is not None:
+            with self._inference_lock:
+                outputs = self._session.run(None, {self._input_name: patch})  # type: ignore[attr-defined]
+        else:
+            outputs = self._session.run(None, {self._input_name: patch})  # type: ignore[attr-defined]
         scores = np.asarray(outputs[0], dtype=np.float32).squeeze()
         result = select_best_classification(scores, self._class_names, self._mapped_indices)
         if result.category == AudioClassGroup.SPEECH and not is_plausible_speech(waveform):

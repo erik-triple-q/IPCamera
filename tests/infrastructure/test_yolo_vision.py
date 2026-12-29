@@ -69,3 +69,74 @@ def test_yolo_detector_handles_missing_model_gracefully(tmp_path: Path) -> None:
     detector = YoloOnnxDetector(tmp_path)
     assert detector.is_ready() is False
     assert detector.detect_jpeg(b"not-a-jpeg") == []
+
+
+def test_decode_rgb_tensor_produces_contiguous_nchw_float32() -> None:
+    from ipcamera.infrastructure.yolo_vision import _DEFAULT_INPUT_SIZE, decode_rgb_tensor
+
+    assert _DEFAULT_INPUT_SIZE == 416
+    img = Image.new("RGB", (1280, 720), color=(64, 128, 192))
+    buf = io.BytesIO()
+    img.save(buf, format="JPEG")
+
+    tensor = decode_rgb_tensor(buf.getvalue(), input_size=416)
+    assert tensor.shape == (1, 3, 416, 416)
+    assert tensor.dtype == np.float32
+    assert tensor.flags["C_CONTIGUOUS"]
+    assert 0.0 <= float(tensor.min()) <= float(tensor.max()) <= 1.0
+
+
+def test_ort_session_options_disable_spinning_and_enable_all_optimizations(
+    tmp_path: Path,
+    monkeypatch: object,
+) -> None:
+    import sys
+    import types
+
+    import pytest
+
+    assert isinstance(monkeypatch, pytest.MonkeyPatch)
+    model_file = tmp_path / "yolo11n.onnx"
+    model_file.write_bytes(b"fake")
+    captured_opts: list[_FakeOpts] = []
+
+    class _FakeGraphOpt:
+        ORT_ENABLE_ALL = 99
+
+    class _FakeOpts:
+        def __init__(self) -> None:
+            self.graph_optimization_level = 0
+            self.intra_op_num_threads = 0
+            self.inter_op_num_threads = 0
+            self.entries: dict[str, str] = {}
+            captured_opts.append(self)
+
+        def add_session_config_entry(self, key: str, value: str) -> None:
+            self.entries[key] = value
+
+    class _FakeInput:
+        name = "images"
+        shape = [1, 3, 416, 416]
+
+    class _FakeSession:
+        def __init__(self, _path: str, sess_options: _FakeOpts, providers: list[str]) -> None:
+            assert providers == ["CPUExecutionProvider"]
+
+        def get_inputs(self) -> list[_FakeInput]:
+            return [_FakeInput()]
+
+    fake_ort = types.SimpleNamespace(
+        GraphOptimizationLevel=_FakeGraphOpt,
+        SessionOptions=_FakeOpts,
+        InferenceSession=_FakeSession,
+    )
+    monkeypatch.setitem(sys.modules, "onnxruntime", fake_ort)
+
+    detector = YoloOnnxDetector(tmp_path)
+    assert detector.is_ready() is True
+    assert len(captured_opts) == 1
+    opts = captured_opts[0]
+    assert opts.graph_optimization_level == 99
+    assert opts.intra_op_num_threads == 2
+    assert opts.inter_op_num_threads == 1
+    assert opts.entries["session.intra_op.allow_spinning"] == "0"

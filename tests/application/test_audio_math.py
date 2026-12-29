@@ -23,3 +23,10 @@ def test_full_scale_square_wave_is_near_zero_dbfs() -> None:
     rms, peak = pcm16_to_dbfs(pcm)
     assert -0.1 < rms <= 0.0
     assert -0.1 < peak <= 0.0
+
+
+def test_odd_length_and_negative_full_scale_pcm16() -> None:
+    pcm = struct.pack("<2h", -32768, 0) + b"\x7f"
+    rms, peak = pcm16_to_dbfs(pcm)
+    assert peak == 0.0
+    assert -3.1 < rms < -2.9

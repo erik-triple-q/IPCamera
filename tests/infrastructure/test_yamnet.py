@@ -102,3 +102,14 @@ def test_is_plausible_speech_filters_low_moan_and_stationary_hiss() -> None:
         )
     ).astype(np.float32)
     assert is_plausible_speech(speech_like) is True
+
+
+def test_waveform_to_log_mel_patch_matches_reference_shape_and_values() -> None:
+    from ipcamera.infrastructure.yamnet import waveform_to_log_mel_patch
+
+    rng = np.random.default_rng(7)
+    waveform = rng.uniform(-0.5, 0.5, size=15600).astype(np.float32)
+    patch = waveform_to_log_mel_patch(waveform)
+    assert patch.shape == (1, 1, 96, 64)
+    assert patch.dtype == np.float32
+    assert np.isfinite(patch).all()

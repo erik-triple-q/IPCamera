@@ -39,12 +39,12 @@ RUN case "${TARGETARCH}" in \
 RUN useradd --uid 1000 --create-home --shell /usr/sbin/nologin ipcam
 
 WORKDIR /app
-COPY --from=builder /app/.venv /app/.venv
-COPY --from=builder /app/src /app/src
 COPY scripts/install_yamnet.sh scripts/install_yolo.sh /app/scripts/
 RUN chmod +x /app/scripts/install_yamnet.sh /app/scripts/install_yolo.sh \
     && /app/scripts/install_yamnet.sh /app/models \
     && /app/scripts/install_yolo.sh /app/models
+COPY --from=builder /app/.venv /app/.venv
+COPY --from=builder /app/src /app/src
 COPY deploy/entrypoint.sh /entrypoint.sh
 RUN chmod +x /entrypoint.sh \
     && mkdir -p /app/recordings /app/data \
