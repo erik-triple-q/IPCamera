@@ -19,6 +19,7 @@ from ipcamera.domain.models import DiskUsage, NotificationEvent, RecordingClip, 
 logger = logging.getLogger(__name__)
 
 _LEFTOVER_MAX_AGE = timedelta(hours=1)
+_EMERGENCY_FREE_DISK_PCT = 3.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -125,8 +126,6 @@ class MaintenanceService:
         if self._disk_usage_for is None:
             return MaintenanceReport()
         settings = self._current_settings()
-        if settings.min_free_disk_pct <= 0.0:
-            return MaintenanceReport()
         async with self._lock:
             protected_clip_ids = self._activity.active_clip_ids()
             cache_removed, clips_removed, free_pct_after = await asyncio.to_thread(
@@ -225,15 +224,29 @@ class MaintenanceService:
         protected_clip_ids: set[str],
         settings: StorageSettings,
     ) -> tuple[int, int, float | None]:
-        if self._disk_usage_for is None or settings.min_free_disk_pct <= 0.0:
+        if self._disk_usage_for is None:
             return 0, 0, None
         if not self._files.root_available():
             return 0, 0, None
         usage = self._disk_usage_for()
-        if usage is None or usage.total_bytes <= 0 or usage.free_pct >= settings.min_free_disk_pct:
+        if usage is None or usage.total_bytes <= 0:
+            return 0, 0, None
+
+        emergency = usage.free_pct < _EMERGENCY_FREE_DISK_PCT
+        if not emergency and (
+            settings.min_free_disk_pct <= 0.0 or usage.free_pct >= settings.min_free_disk_pct
+        ):
             return 0, 0, None
 
         target_free_pct = min(90.0, settings.min_free_disk_pct + settings.free_disk_buffer_pct)
+        if emergency:
+            target_free_pct = min(90.0, max(target_free_pct, _EMERGENCY_FREE_DISK_PCT + 2.0))
+            logger.warning(
+                "Emergency low-disk cleanup triggered (%.1f%% free < %.1f%%); "
+                "manual-clip protection temporarily overridden.",
+                usage.free_pct,
+                _EMERGENCY_FREE_DISK_PCT,
+            )
         cache_removed = 0
         if self._clear_compat_cache is not None:
             cache_removed = self._clear_compat_cache()
@@ -251,7 +264,7 @@ class MaintenanceService:
         victims = self._clip_store.oldest_clip_ids_for_bytes(
             bytes_needed,
             exclude_ids=protected_clip_ids,
-            protect_manual=settings.protect_manual_recordings,
+            protect_manual=False if emergency else settings.protect_manual_recordings,
         )
         clips_removed = self._delete_clips(victims) if victims else 0
         after = self._disk_usage_for()

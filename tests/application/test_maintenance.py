@@ -334,7 +334,7 @@ async def test_enforce_disk_space_protects_active_clips_and_skips_when_disabled(
     assert report.disk_space_removed == 1
     assert store.delete_calls == [["normal"]]
 
-    # When min_free_disk_pct == 0, nothing is deleted even on low free space
+    # When min_free_disk_pct == 0 and free space is above the 3% emergency floor, nothing is deleted
     store2 = FakeClipStore([_dated_clip("c1", 5)])
     disabled = MaintenanceService(
         clock=FakeClock(),
@@ -345,7 +345,7 @@ async def test_enforce_disk_space_protects_active_clips_and_skips_when_disabled(
         storage_settings_for=lambda: StorageSettings(
             min_free_disk_pct=0.0, free_disk_buffer_pct=10.0
         ),
-        disk_usage_for=lambda: DiskUsage(1000, 10),
+        disk_usage_for=lambda: DiskUsage(1000, 100),
     )
     assert (await disabled.enforce_disk_space()).disk_space_removed == 0
     assert store2.delete_calls == []
@@ -479,3 +479,45 @@ async def test_protect_manual_recordings_skips_manual_clips_during_cleanup() -> 
     assert report.disk_space_removed == 1
     assert store.delete_calls == [["auto1"]]
     assert [c.id for c in store.clips] == ["manual1"]
+
+
+async def test_emergency_disk_floor_removes_manual_clips_even_when_protected() -> None:
+    old_manual = RecordingClip(
+        id="manual-old",
+        camera_id="cam1",
+        started_at=_NOW - timedelta(hours=2),
+        duration_seconds=30.0,
+        peak_dbfs=-20.0,
+        file_path=Path("recordings/cam1/manual-old.mp4"),
+        trigger_reason="manual",
+    )
+    active_clip = RecordingClip(
+        id="rec-live",
+        camera_id="cam1",
+        started_at=_NOW - timedelta(minutes=1),
+        duration_seconds=10.0,
+        peak_dbfs=-20.0,
+        file_path=Path("recordings/cam1/rec-live.mp4"),
+        trigger_reason="manual",
+    )
+    store = FakeClipStore(
+        clips=[old_manual, active_clip],
+        sizes={"manual-old": 4_000_000_000, "rec-live": 1_000_000_000},
+    )
+    service = MaintenanceService(
+        clock=FakeClock(),
+        clip_store=store,
+        files=FakeFiles(existing={old_manual.file_path, active_clip.file_path}),
+        janitor=FakeJanitor(),
+        activity=FakeActivity(),
+        storage_settings_for=lambda: StorageSettings(
+            min_free_disk_pct=0.0,
+            protect_manual_recordings=True,
+        ),
+        disk_usage_for=lambda: DiskUsage(total_bytes=100_000_000_000, free_bytes=2_000_000_000),
+    )
+
+    report = await service.enforce_disk_space(notify=False)
+    assert report.disk_space_removed == 1
+    assert store.last_protect_manual_disk is False
+    assert [c.id for c in store.clips] == ["rec-live"]
