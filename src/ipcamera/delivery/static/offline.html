@@ -75,10 +75,8 @@
     </div>
     <h1>Geen verbinding met IPCamera</h1>
     <p>De server is tijdelijk niet bereikbaar. Controleer je Wi-Fi of Tailscale-verbinding.</p>
-    <button type="button" onclick="location.reload()">Opnieuw proberen</button>
+    <button id="retry-btn" type="button">Opnieuw proberen</button>
   </main>
-  <script>
-    window.addEventListener("online", () => location.reload());
-  </script>
+  <script src="/static/offline.js?v=1" defer></script>
 </body>
 </html>

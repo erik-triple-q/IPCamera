@@ -20,34 +20,58 @@ def verify_credentials(
     return user_ok and pass_ok
 
 
-def sign_session(username: str, secret: str) -> str:
+def derive_signing_key(secret: str, password: str) -> bytes:
+    """Derive a session signing key bound to both server secret and current password."""
+    return hmac.new(
+        secret.encode("utf-8"),
+        password.encode("utf-8"),
+        hashlib.sha256,
+    ).digest()
+
+
+def sign_session(
+    username: str,
+    secret: str,
+    *,
+    password: str = "",
+    epoch: int = 0,
+    now: int | None = None,
+) -> str:
     """Create a signed session token valid for 30 days."""
-    expires = int(time.time()) + SESSION_TTL_SECONDS
-    payload = f"{username}:{expires}"
-    sig = hmac.new(secret.encode("utf-8"), payload.encode("utf-8"), hashlib.sha256).hexdigest()
+    current = int(time.time()) if now is None else now
+    expires = current + SESSION_TTL_SECONDS
+    payload = f"{username}:{epoch}:{expires}"
+    key = derive_signing_key(secret, password)
+    sig = hmac.new(key, payload.encode("utf-8"), hashlib.sha256).hexdigest()
     return f"{payload}:{sig}"
 
 
-def verify_session(token: str | None, secret: str) -> str | None:
+def verify_session(
+    token: str | None,
+    secret: str,
+    *,
+    password: str = "",
+    expected_epoch: int = 0,
+    now: int | None = None,
+) -> str | None:
     """Validate a signed session token and return the username, or None."""
     if not token:
         return None
-    parts = token.rsplit(":", 2)
-    if len(parts) != 3:
+    parts = token.rsplit(":", 3)
+    if len(parts) != 4:
         return None
-    username, expires_str, sig = parts
+    username, epoch_str, expires_str, sig = parts
     try:
+        epoch = int(epoch_str)
         expires = int(expires_str)
     except ValueError:
         return None
-    if expires < int(time.time()):
+    current = int(time.time()) if now is None else now
+    if epoch != expected_epoch or expires < current:
         return None
-    payload = f"{username}:{expires_str}"
-    expected_sig = hmac.new(
-        secret.encode("utf-8"),
-        payload.encode("utf-8"),
-        hashlib.sha256,
-    ).hexdigest()
-    if not hmac.compare_digest(sig, expected_sig):
+    payload = f"{username}:{epoch_str}:{expires_str}"
+    key = derive_signing_key(secret, password)
+    expected_sig = hmac.new(key, payload.encode("utf-8"), hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(sig.encode("utf-8"), expected_sig.encode("utf-8")):
         return None
     return username

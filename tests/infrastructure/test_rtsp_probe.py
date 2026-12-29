@@ -1,8 +1,16 @@
 """Tests for summarizing ffprobe output of a camera stream."""
 
+import asyncio
 from typing import Any
 
-from ipcamera.infrastructure.rtsp_probe import summarize_probe
+from pytest import MonkeyPatch
+
+from ipcamera.infrastructure import rtsp_probe as probe_module
+from ipcamera.infrastructure.rtsp_probe import (
+    probe_rtsp_stream,
+    redact_rtsp_credentials,
+    summarize_probe,
+)
 
 
 def _probe(gop_seconds: float, *, codec: str = "hevc", audio: str = "aac") -> dict[str, Any]:
@@ -63,3 +71,60 @@ def test_summarize_probe_recommends_resample_for_g711_audio() -> None:
     assert result.recommended_audio_mode == "resample"
     assert result.audio_warning is not None
     assert "48 kHz" not in result.audio_warning
+
+
+def test_credential_redaction_covers_rtsps_uppercase_and_at_in_password() -> None:
+    assert (
+        redact_rtsp_credentials("RTSPS://admin:p@ss@192.0.2.10:322/s1")
+        == "rtsp://***@192.0.2.10:322/s1"
+    )
+    assert (
+        redact_rtsp_credentials("rtsp://user:secret@192.0.2.10:554/s1")
+        == "rtsp://***@192.0.2.10:554/s1"
+    )
+    assert (
+        redact_rtsp_credentials("rtsp://192.0.2.10:554/a@b")
+        == "rtsp://192.0.2.10:554/a@b"
+    )
+
+
+async def test_probe_rtsp_stream_blocks_loopback_without_spawning_ffprobe(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    async def fail_spawn(*args: object, **kwargs: object) -> object:
+        raise AssertionError("ffprobe must not be spawned for blocked targets")
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fail_spawn)
+
+    res = await probe_rtsp_stream("rtsp://127.0.0.1:8554/cam")
+    assert res.ok is False
+    assert "not allowed" in res.detail.lower()
+
+    bad = await probe_rtsp_stream("http://192.0.2.10:80/cam")
+    assert bad.ok is False
+
+
+async def test_probe_local_rtsp_stream_probes_loopback_go2rtc(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    seen: list[object] = []
+
+    class FakeProc:
+        returncode = 0
+
+        async def communicate(self) -> tuple[bytes, bytes]:
+            return (b'{"streams": []}', b"")
+
+    async def fake_spawn(*args: object, **kwargs: object) -> FakeProc:
+        seen.append(args)
+        return FakeProc()
+
+    monkeypatch.setattr(probe_module.asyncio, "create_subprocess_exec", fake_spawn)
+    res = await probe_module.probe_local_rtsp_stream(8554, "cam_front")
+    assert res.ok is True
+    assert len(seen) == 1
+    assert "rtsp://127.0.0.1:8554/cam_front" in seen[0]
+
+    bad = await probe_module.probe_local_rtsp_stream(8554, "../evil")
+    assert bad.ok is False
+    assert len(seen) == 1

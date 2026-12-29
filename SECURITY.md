@@ -18,6 +18,14 @@ IPCamera is designed for **self-hosted use on a trusted private network or VPN**
 - Camera RTSP credentials are stored in plain text in `.env`, `cameras.yaml`, the SQLite database and the generated `go2rtc.yaml`, because go2rtc needs them to connect.
 - go2rtc's own API (port `1984`) and RTSP relay (port `8554`) are unauthenticated, so the generated config binds them to `127.0.0.1` only; browsers reach go2rtc exclusively through the app's authenticated proxy. Do not change these bindings in `go2rtc.yaml`. Only the WebRTC port `8555` listens on all interfaces, for WebRTC media.
 
+## Built-in hardening
+
+- **Authentication & session revocation:** Empty `IPCAM_AUTH_PASSWORD` is rejected at startup when auth is enabled; default passwords (`ipcamera`, `changeme`) trigger a startup warning. Session cookies are signed with a key derived from both `IPCAM_AUTH_SECRET` and `IPCAM_AUTH_PASSWORD` (so changing credentials revokes existing sessions) and carry a server-side `session_epoch` incremented on `POST /logout`.
+- **Login rate limiting & CSRF protection:** Failed logins are rate-limited per client IP (`5` attempts per `5` minutes → HTTP `429`). State-changing requests and WebSockets validate Fetch Metadata / `Origin` / `Referer` against the effective host and scheme, rejecting cross-origin and cross-port browser requests.
+- **Strict CSP & local fonts:** Responses include `Content-Security-Policy` (`script-src 'self'`, `font-src 'self'`), `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `Permissions-Policy`, and `Cache-Control: no-store` on API and authenticated HTML routes. IBM Plex WOFF2 fonts are bundled locally with zero external font requests.
+- **Outbound SSRF & secret-reuse protection:** Camera probes/RTSP and outbound notifications block loopback (`127.0.0.0/8`, `::1`, `localhost`), unspecified (`0.0.0.0/8`), link-local/metadata (`169.254.0.0/16`, `fe80::/10`), and multicast addresses (plus IPv4-mapped/embedded equivalents). Stored camera and notification secrets are never reused when changing the target host, port, scheme, username, or downgrading SMTP TLS.
+- **Emergency disk-space safety floor:** If free disk space drops below `3%`, maintenance deletes the oldest non-active clips even when manual-clip protection is enabled or normal low-disk cleanup is disabled, keeping SQLite and the host healthy.
+
 ## Deployment checklist
 
 1. **Change the default login.** Set `IPCAM_AUTH_USERNAME` and `IPCAM_AUTH_PASSWORD` in `.env`; never keep the defaults.

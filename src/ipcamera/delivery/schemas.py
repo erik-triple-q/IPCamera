@@ -1,10 +1,11 @@
 """Delivery-layer Pydantic DTOs (never exposing raw RTSP credentials)."""
 
+import ipaddress
 from datetime import datetime
 from typing import Literal
 from urllib.parse import quote, unquote, urlsplit
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from ipcamera.domain.audio_classes import AudioClassGroup
 from ipcamera.domain.models import (
@@ -23,6 +24,84 @@ from ipcamera.domain.models import (
 )
 from ipcamera.domain.vision_classes import VisionClass
 
+_INVALID_HOST_CHARS: frozenset[str] = frozenset("@/\\?#%")
+
+
+def _has_whitespace_or_control(value: str) -> bool:
+    return any(ch.isspace() or ord(ch) < 32 or 0x7F <= ord(ch) <= 0x9F for ch in value)
+
+
+def _is_ipv6_literal(value: str) -> bool:
+    try:
+        ipaddress.IPv6Address(value)
+    except ValueError:
+        return False
+    return True
+
+
+def _validate_host(value: str) -> str:
+    if not value.strip():
+        msg = "Host must not be empty"
+        raise ValueError(msg)
+    if _has_whitespace_or_control(value) or any(ch in _INVALID_HOST_CHARS for ch in value):
+        msg = "Host contains invalid characters"
+        raise ValueError(msg)
+    if value.startswith("[") or value.endswith("]"):
+        if not (value.startswith("[") and value.endswith("]")):
+            msg = "Host has unbalanced brackets"
+            raise ValueError(msg)
+        inner = value[1:-1]
+        if not inner or "[" in inner or "]" in inner or not _is_ipv6_literal(inner):
+            msg = "Bracketed host must be a valid IPv6 literal"
+            raise ValueError(msg)
+        return value
+    if "[" in value or "]" in value:
+        msg = "Host contains invalid brackets"
+        raise ValueError(msg)
+    if ":" in value and not _is_ipv6_literal(value):
+        msg = "Host must not include a port"
+        raise ValueError(msg)
+    return value
+
+
+def _validate_rtsp_path(value: str | None) -> str | None:
+    if value is None:
+        return None
+    if _has_whitespace_or_control(value):
+        msg = "Path must not contain whitespace or control characters"
+        raise ValueError(msg)
+    return value
+
+
+def _validate_optional_http_url(value: str) -> str:
+    stripped = value.strip()
+    if not stripped:
+        return ""
+    if _has_whitespace_or_control(stripped):
+        msg = "URL must not contain whitespace or control characters"
+        raise ValueError(msg)
+    try:
+        parsed = urlsplit(stripped)
+        port = parsed.port
+    except ValueError as exc:
+        msg = "Invalid URL"
+        raise ValueError(msg) from exc
+    if (
+        "\\" in parsed.netloc
+        or "@" in parsed.netloc
+        or parsed.username is not None
+        or parsed.password is not None
+    ):
+        msg = "URL must not contain userinfo or backslashes"
+        raise ValueError(msg)
+    if parsed.scheme.lower() not in {"http", "https"} or not parsed.hostname:
+        msg = "URL must use http:// or https:// and include a hostname"
+        raise ValueError(msg)
+    if port is not None and not (1 <= port <= 65535):
+        msg = "URL port must be between 1 and 65535"
+        raise ValueError(msg)
+    return stripped
+
 
 def parse_rtsp_url(rtsp_url: str) -> tuple[str, int, str, str, str]:
     """Extract (host, port, path, username, password) from an RTSP URL."""
@@ -39,9 +118,22 @@ def parse_rtsp_url(rtsp_url: str) -> tuple[str, int, str, str, str]:
 
 def build_rtsp_url(host: str, port: int, path: str, username: str, password: str) -> str:
     """Build an RTSP URL with properly percent-encoded credentials."""
-    clean_path = path if path.startswith("/") else f"/{path}"
+    clean_host = _validate_host(host.strip())
+    if not (1 <= port <= 65535):
+        msg = "Port must be between 1 and 65535"
+        raise ValueError(msg)
+    validated_path = _validate_rtsp_path(path)
+    if not validated_path:
+        msg = "Path must not be empty"
+        raise ValueError(msg)
+    host_part = (
+        f"[{clean_host}]"
+        if ":" in clean_host and not clean_host.startswith("[")
+        else clean_host
+    )
+    clean_path = validated_path if validated_path.startswith("/") else f"/{validated_path}"
     auth = f"{quote(username, safe='')}:{quote(password, safe='')}@" if username or password else ""
-    return f"rtsp://{auth}{host}:{port}{clean_path}"
+    return f"rtsp://{auth}{host_part}:{port}{clean_path}"
 
 
 class CameraOut(BaseModel):
@@ -139,21 +231,31 @@ class SetupCameraOut(BaseModel):
 class SetupCameraUpdateIn(BaseModel):
     """Request payload to update a camera's connection and enable state."""
 
-    name: str = Field(min_length=1)
-    title: str = ""
-    vendor: str = Field(min_length=1)
-    model: str = Field(min_length=1)
+    name: str = Field(min_length=1, max_length=128)
+    title: str = Field(default="", max_length=128)
+    vendor: str = Field(min_length=1, max_length=128)
+    model: str = Field(min_length=1, max_length=128)
     enabled: bool
     transcode_h264: bool = False
     audio_mode: AudioMode = "auto"
     sort_order: int = 0
     notifications_enabled: bool = True
-    host: str = Field(min_length=1)
+    host: str = Field(min_length=1, max_length=253)
     port: int = Field(default=554, ge=1, le=65535)
-    path: str = Field(min_length=1)
-    sub_path: str | None = None
-    username: str = ""
-    password: str | None = None
+    path: str = Field(min_length=1, max_length=512)
+    sub_path: str | None = Field(default=None, max_length=512)
+    username: str = Field(default="", max_length=256)
+    password: str | None = Field(default=None, max_length=256)
+
+    @field_validator("host")
+    @classmethod
+    def _check_host(cls, value: str) -> str:
+        return _validate_host(value)
+
+    @field_validator("path", "sub_path")
+    @classmethod
+    def _check_path(cls, value: str | None) -> str | None:
+        return _validate_rtsp_path(value)
 
 
 class SetupCameraQuickPatchIn(BaseModel):
@@ -169,7 +271,7 @@ class SetupCameraQuickPatchIn(BaseModel):
 class SetupCameraCreateIn(SetupCameraUpdateIn):
     """Request payload to register a new IP camera."""
 
-    id: str = Field(min_length=1, pattern=r"^[a-zA-Z0-9_-]+$")
+    id: str = Field(min_length=1, pattern=r"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$")
 
 
 class SetupOrderIn(BaseModel):
@@ -181,11 +283,25 @@ class SetupOrderIn(BaseModel):
 class SetupTestIn(BaseModel):
     """Request payload to test an RTSP connection from Setup."""
 
-    host: str = Field(min_length=1)
+    host: str = Field(min_length=1, max_length=253)
     port: int = Field(default=554, ge=1, le=65535)
-    path: str = Field(min_length=1)
-    username: str = ""
-    password: str | None = None
+    path: str = Field(min_length=1, max_length=512)
+    username: str = Field(default="", max_length=256)
+    password: str | None = Field(default=None, max_length=256)
+
+    @field_validator("host")
+    @classmethod
+    def _check_host(cls, value: str) -> str:
+        return _validate_host(value)
+
+    @field_validator("path")
+    @classmethod
+    def _check_path(cls, value: str) -> str:
+        checked = _validate_rtsp_path(value)
+        if checked is None:
+            msg = "Path must not be empty"
+            raise ValueError(msg)
+        return checked
 
 
 class SetupTestOut(BaseModel):
@@ -358,27 +474,65 @@ class NotificationSettingsUpdateIn(BaseModel):
     """Update payload for global notification settings (empty secret = keep existing)."""
 
     enabled: bool = False
-    public_base_url: str = ""
+    public_base_url: str = Field(default="", max_length=512)
     cooldown_seconds: float = Field(default=60.0, ge=0.0, le=3600.0)
     include_snapshot: bool = True
     ntfy_enabled: bool = False
-    ntfy_url: str = "https://ntfy.sh"
-    ntfy_topic: str = ""
-    ntfy_token: str | None = None
+    ntfy_url: str = Field(default="https://ntfy.sh", max_length=512)
+    ntfy_topic: str = Field(default="", max_length=256)
+    ntfy_token: str | None = Field(default=None, max_length=512)
     telegram_enabled: bool = False
-    telegram_bot_token: str | None = None
-    telegram_chat_id: str = ""
+    telegram_bot_token: str | None = Field(default=None, max_length=512)
+    telegram_chat_id: str = Field(default="", max_length=256)
     email_enabled: bool = False
-    smtp_host: str = ""
+    smtp_host: str = Field(default="", max_length=256)
     smtp_port: int = Field(default=587, ge=1, le=65535)
-    smtp_username: str = ""
-    smtp_password: str | None = None
-    smtp_from: str = ""
-    smtp_to: str = ""
+    smtp_username: str = Field(default="", max_length=256)
+    smtp_password: str | None = Field(default=None, max_length=512)
+    smtp_from: str = Field(default="", max_length=256)
+    smtp_to: str = Field(default="", max_length=256)
     smtp_use_tls: bool = True
     webhook_enabled: bool = False
-    webhook_url: str = ""
-    webhook_secret: str | None = None
+    webhook_url: str = Field(default="", max_length=512)
+    webhook_secret: str | None = Field(default=None, max_length=512)
+
+    @field_validator("public_base_url", "ntfy_url", "webhook_url")
+    @classmethod
+    def _check_http_url(cls, value: str) -> str:
+        return _validate_optional_http_url(value)
+
+    @field_validator("ntfy_url")
+    @classmethod
+    def _check_ntfy_url_no_query_or_fragment(cls, value: str) -> str:
+        if not value:
+            return value
+        parsed = urlsplit(value)
+        if parsed.query or parsed.fragment:
+            raise ValueError("ntfy URL must not contain query or fragment")
+        return value
+
+    @field_validator("ntfy_topic")
+    @classmethod
+    def _check_ntfy_topic(cls, value: str) -> str:
+        stripped = value.strip()
+        if not stripped:
+            return ""
+        if (
+            stripped in {".", ".."}
+            or ".." in stripped
+            or any(ch in stripped for ch in "/\\?#")
+            or _has_whitespace_or_control(stripped)
+        ):
+            raise ValueError("Invalid ntfy topic")
+        return stripped
+
+    @field_validator("smtp_host")
+    @classmethod
+    def _check_smtp_host(cls, value: str) -> str:
+        stripped = value.strip()
+        if not stripped:
+            return ""
+        return _validate_host(stripped)
 
 
 class RecordingAudioSettingsOut(BaseModel):

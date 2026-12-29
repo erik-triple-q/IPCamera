@@ -13,15 +13,25 @@ from ipcamera.application.vision_monitor import VisionStatusEvent
 class AudioStatusBroadcaster:
     """Fans out AudioStatusEvent messages to connected WebSocket clients."""
 
-    def __init__(self) -> None:
+    def __init__(self, max_clients: int = 32) -> None:
         self._clients: set[WebSocket] = set()
         self._loop: asyncio.AbstractEventLoop | None = None
+        self._max_clients = max_clients
+        self._pending = 0
 
-    async def connect(self, websocket: WebSocket) -> None:
-        """Accept and register a WebSocket client."""
-        await websocket.accept()
+    async def connect(self, websocket: WebSocket) -> bool:
+        """Accept and register a WebSocket client if below the connection cap."""
+        if len(self._clients) + self._pending >= self._max_clients:
+            await websocket.close(code=1013)
+            return False
+        self._pending += 1
+        try:
+            await websocket.accept()
+        finally:
+            self._pending -= 1
         self._loop = asyncio.get_running_loop()
         self._clients.add(websocket)
+        return True
 
     def disconnect(self, websocket: WebSocket) -> None:
         """Unregister a WebSocket client."""

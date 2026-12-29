@@ -1,4 +1,13 @@
 const cameraGrid = document.getElementById("camera-grid");
+const esc = (v) =>
+  typeof window.escapeHtml === "function"
+    ? window.escapeHtml(v)
+    : String(v ?? "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#39;");
 const cameraCount = document.getElementById("camera-count");
 const storageChip = document.getElementById("storage-chip");
 const storageValue = document.getElementById("storage-value");
@@ -1033,15 +1042,15 @@ function renderCameraCard(cam) {
   card.innerHTML = `
     <div class="camera-header">
       <div class="camera-header-left">
-        <h2 class="camera-title">${displayTitle}</h2>
+        <h2 class="camera-title">${esc(displayTitle)}</h2>
         ${cameraDeviceTagHtml(cam)}
       </div>
       <div class="camera-header-right">
         <span class="detect-icons" aria-label="Actieve detecties">
           <span
             class="detect-icon${audioActive ? " active" : ""}"
-            id="detect-audio-${cam.id}"
-            title="${audioActive ? formatAudioSummary(trig) : "Audiodetectie uit"}"
+            id="detect-audio-${esc(cam.id)}"
+            title="${esc(audioActive ? formatAudioSummary(trig) : "Audiodetectie uit")}"
           >
             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/>
@@ -1051,8 +1060,8 @@ function renderCameraCard(cam) {
           </span>
           <span
             class="detect-icon${visionActive ? " active" : ""}"
-            id="detect-vision-${cam.id}"
-            title="${visionActive ? formatVisionSummary(cam.vision) : "Beelddetectie uit"}"
+            id="detect-vision-${esc(cam.id)}"
+            title="${esc(visionActive ? formatVisionSummary(cam.vision) : "Beelddetectie uit")}"
           >
             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/>
@@ -1061,20 +1070,20 @@ function renderCameraCard(cam) {
           </span>
         </span>
         <label class="trigger-switch">
-          <input type="checkbox" id="trig-switch-${cam.id}" ${triggersOn ? "checked" : ""} aria-label="Triggers voor ${displayTitle}" />
+          <input type="checkbox" id="trig-switch-${esc(cam.id)}" ${triggersOn ? "checked" : ""} aria-label="Triggers voor ${esc(displayTitle)}" />
           <span class="trigger-switch-track" aria-hidden="true"></span>
           <span class="trigger-switch-label">Triggers</span>
         </label>
         <button
           class="btn-rec"
           type="button"
-          id="rec-${cam.id}"
+          id="rec-${esc(cam.id)}"
           aria-pressed="false"
         >
           <span class="rec-dot" aria-hidden="true"></span>
           <span class="rec-label">Rec</span>
         </button>
-        <span class="${badgeClass}" id="state-${cam.id}">${badgeText}</span>
+        <span class="${badgeClass}" id="state-${esc(cam.id)}">${esc(badgeText)}</span>
         <button
           class="btn-close-expand"
           type="button"
@@ -1096,7 +1105,7 @@ function renderCameraCard(cam) {
       </div>
       <div class="video-top-right">
         <div class="video-status mono" id="vstatus-${cam.id}">Verbinden…</div>
-        <div class="video-toolbar" role="toolbar" aria-label="Speleracties voor ${displayTitle}">
+        <div class="video-toolbar" role="toolbar" aria-label="Speleracties voor ${esc(displayTitle)}">
           ${
             cam.has_sub_stream
               ? `<button class="vt-btn vt-btn-quality mono" type="button" id="quality-${cam.id}" aria-pressed="false" title="Substream (SD) — klik voor HD">SD</button>`
@@ -1137,7 +1146,7 @@ function renderCameraCard(cam) {
           <span class="clips-count-label">0 opnames</span>
           ${chevronSvg}
         </button>
-        <a href="${settingsUrl}" class="btn-icon-settings" title="Trigger-instellingen" aria-label="Trigger-instellingen voor ${cam.name}">
+        <a href="${settingsUrl}" class="btn-icon-settings" title="Trigger-instellingen" aria-label="Trigger-instellingen voor ${esc(cam.name)}">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <circle cx="12" cy="12" r="3"/>
             <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
@@ -1151,8 +1160,8 @@ function renderCameraCard(cam) {
         <a href="${settingsUrl}" class="mini-clips-link">Trigger-instellingen →</a>
       </div>
       <div class="trigger-summary-items mono${triggersOn ? "" : " hidden"}" id="trigger-chips-${cam.id}">
-        <span class="summary-chip" id="audio-summary-${cam.id}">${formatAudioSummary(trig)}</span>
-        <span class="summary-chip">${formatVisionSummary(cam.vision)}</span>
+        <span class="summary-chip" id="audio-summary-${esc(cam.id)}">${esc(formatAudioSummary(trig))}</span>
+        <span class="summary-chip">${esc(formatVisionSummary(cam.vision))}</span>
       </div>
       <div class="meter-bar${audioActive ? "" : " hidden"}" id="meter-bar-${cam.id}">
         <div class="meter-info mono">
@@ -1752,10 +1761,10 @@ async function loadCameraClipsTable(cameraId, container) {
                 : "ai";
       const clipHref = `/recordings?camera_id=${encodeURIComponent(cameraId)}&clip_id=${encodeURIComponent(c.id)}`;
       return `
-        <tr class="mini-clip-row" data-href="${clipHref}">
-          <td><a href="${clipHref}" class="mini-clip-link">${timeStr}</a></td>
-          <td>${c.duration_seconds >= 60 ? `${Math.floor(Math.round(c.duration_seconds) / 60)}m ${String(Math.round(c.duration_seconds) % 60).padStart(2, "0")}s` : `${c.duration_seconds.toFixed(1)}s`}</td>
-          <td><span class="clip-trigger-pill clip-trigger-${kind}">${reason}</span></td>
+        <tr class="mini-clip-row" data-href="${esc(clipHref)}">
+          <td><a href="${esc(clipHref)}" class="mini-clip-link">${esc(timeStr)}</a></td>
+          <td>${esc(c.duration_seconds >= 60 ? `${Math.floor(Math.round(c.duration_seconds) / 60)}m ${String(Math.round(c.duration_seconds) % 60).padStart(2, "0")}s` : `${c.duration_seconds.toFixed(1)}s`)}</td>
+          <td><span class="clip-trigger-pill clip-trigger-${esc(kind)}">${esc(reason)}</span></td>
         </tr>
       `;
     })
@@ -1942,12 +1951,12 @@ function renderDashboardAlerts() {
   dashboardAlerts.innerHTML = alerts
     .map((a) => {
       const actionHtml = a.href
-        ? `<a class="alert-action" href="${a.href}">${a.actionLabel}</a>`
-        : `<button class="alert-action" type="button" data-alert-action="${a.actionType}">${a.actionLabel}</button>`;
+        ? `<a class="alert-action" href="${esc(a.href)}">${esc(a.actionLabel)}</a>`
+        : `<button class="alert-action" type="button" data-alert-action="${esc(a.actionType)}">${esc(a.actionLabel)}</button>`;
       return `
-        <div class="alert-banner alert-${a.severity}" role="status">
+        <div class="alert-banner alert-${esc(a.severity)}" role="status">
           <span class="alert-dot" aria-hidden="true"></span>
-          <span class="alert-text">${a.text}</span>
+          <span class="alert-text">${esc(a.text)}</span>
           ${actionHtml}
         </div>
       `;
@@ -1999,7 +2008,7 @@ function renderRecentActivity() {
       const reason = formatReasonTag(latest.trigger_reason) || "volume";
       const dur = formatClipDuration(latest.duration_seconds);
       const href = `/recordings?camera_id=${encodeURIComponent(latest.camera_id)}&clip_id=${encodeURIComponent(latest.id)}`;
-      latestEventSlot.innerHTML = `<span class="activity-label">Laatste opname:</span> <a class="latest-event-link" href="${href}">${timeStr} · ${camLabel} · ${reason} (${dur}) →</a>`;
+      latestEventSlot.innerHTML = `<span class="activity-label">Laatste opname:</span> <a class="latest-event-link" href="${esc(href)}">${esc(timeStr)} · ${esc(camLabel)} · ${esc(reason)} (${esc(dur)}) →</a>`;
     }
   }
 

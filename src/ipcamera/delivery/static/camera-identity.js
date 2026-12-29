@@ -44,4 +44,5 @@
   window.cameraDisplayTitle = cameraDisplayTitle;
   window.cameraDeviceTagHtml = cameraDeviceTagHtml;
   window.cameraDeviceLabel = cameraDeviceLabel;
+  window.escapeHtml = escapeText;
 })();

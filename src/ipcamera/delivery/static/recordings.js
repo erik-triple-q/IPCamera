@@ -1,4 +1,13 @@
 const clipsList = document.getElementById("clips-list");
+const esc = (v) =>
+  typeof window.escapeHtml === "function"
+    ? window.escapeHtml(v)
+    : String(v ?? "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#39;");
 const clipsSummary = document.getElementById("clips-summary");
 const cameraFilter = document.getElementById("camera-filter");
 const refreshClipsBtn = document.getElementById("refresh-clips");
@@ -147,7 +156,7 @@ function formatBytes(bytes) {
 
 function proxyMetaPill(clip) {
   if (clip.proxy_status === "ready") {
-    const size = clip.proxy_size_bytes ? ` · ${formatBytes(clip.proxy_size_bytes)}` : "";
+    const size = clip.proxy_size_bytes ? ` · ${esc(formatBytes(clip.proxy_size_bytes))}` : "";
     return `<span class="meta-pill meta-pill-proxy mono" title="H.264 proxy gereed voor direct spoelen">H.264 proxy${size}</span>`;
   }
   if (clip.proxy_status === "building") {
@@ -382,9 +391,9 @@ function selectClip(clip, { autoplay = true } = {}) {
   const triggerInfo = formatTriggerReason(clip.trigger_reason);
 
   clipPlayerTitle.innerHTML = `
-    <span class="player-cam-name">${camLabel}</span>
+    <span class="player-cam-name">${esc(camLabel)}</span>
     ${cameraTags.get(clip.camera_id) || ""}
-    <span class="clip-trigger-pill clip-trigger-${triggerInfo.kind} mono">${triggerInfo.label}</span>
+    <span class="clip-trigger-pill clip-trigger-${esc(triggerInfo.kind)} mono">${esc(triggerInfo.label)}</span>
   `;
 
   if (downloadActiveBtn) {
@@ -398,8 +407,8 @@ function selectClip(clip, { autoplay = true } = {}) {
       : "";
   const proxyPill = proxyMetaPill(clip);
   clipPlayerMeta.innerHTML = `
-    <span class="meta-pill mono">${localTime}</span>
-    <span class="meta-pill mono">${formatDuration(clip.duration_seconds)}</span>
+    <span class="meta-pill mono">${esc(localTime)}</span>
+    <span class="meta-pill mono">${esc(formatDuration(clip.duration_seconds))}</span>
     ${peakPill}
     ${proxyPill}
   `;
@@ -493,16 +502,16 @@ function buildClipRow(clip, showDateInTime) {
   if (clip.proxy_status === "ready") subParts.push("H.264 proxy");
   else if (clip.proxy_status === "building") subParts.push("proxy bezig…");
   const subLine = subParts.length
-    ? `<div class="clip-item-sub mono">${subParts.join(" · ")}</div>`
+    ? `<div class="clip-item-sub mono">${subParts.map(esc).join(" · ")}</div>`
     : "";
   li.innerHTML = `
     <div class="clip-item-row">
       <div class="clip-item-main">
         <div class="clip-item-top">
-          <span class="clip-time mono">${localTime}</span>
+          <span class="clip-time mono">${esc(localTime)}</span>
           <div class="clip-item-badges">
-            <span class="clip-trigger-pill clip-trigger-${triggerInfo.kind} mono">${triggerInfo.label}</span>
-            <span class="clip-duration-pill mono">${formatDuration(clip.duration_seconds)}</span>
+            <span class="clip-trigger-pill clip-trigger-${esc(triggerInfo.kind)} mono">${esc(triggerInfo.label)}</span>
+            <span class="clip-duration-pill mono">${esc(formatDuration(clip.duration_seconds))}</span>
           </div>
         </div>
         ${subLine}
@@ -585,12 +594,12 @@ function renderClips(clips) {
         <svg class="cam-group-chevron" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <polyline points="9 18 15 12 9 6"/>
         </svg>
-        <span class="cam-group-name">${group.label}</span>
+        <span class="cam-group-name">${esc(group.label)}</span>
         ${cameraTags.get(group.cameraId) || ""}
       </span>
       <span class="cam-group-right">
-        <span class="cam-group-latest mono">${latestAt}</span>
-        <span class="cam-group-count mono">${group.items.length}</span>
+        <span class="cam-group-latest mono">${esc(latestAt)}</span>
+        <span class="cam-group-count mono">${esc(group.items.length)}</span>
       </span>
     `;
 
@@ -615,9 +624,9 @@ function renderClips(clips) {
           <svg class="day-group-chevron" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <polyline points="9 18 15 12 9 6"/>
           </svg>
-          <span class="day-group-name mono">${day.label}</span>
+          <span class="day-group-name mono">${esc(day.label)}</span>
         </span>
-        <span class="day-group-count mono">${day.items.length}</span>
+        <span class="day-group-count mono">${esc(day.items.length)}</span>
       `;
 
       const dayBody = document.createElement("div");

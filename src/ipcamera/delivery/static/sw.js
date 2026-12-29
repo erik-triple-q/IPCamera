@@ -1,7 +1,12 @@
 /* Minimal Service Worker for IPCamera PWA: shell caching + offline fallback only. */
-const CACHE_NAME = "ipcamera-shell-v1";
+const CACHE_NAME = "ipcamera-shell-v2";
 const OFFLINE_URL = "/static/offline.html";
-const PRECACHE_URLS = [OFFLINE_URL, "/static/favicon.svg", "/static/icon-192.png"];
+const PRECACHE_URLS = [
+  OFFLINE_URL,
+  "/static/offline.js?v=1",
+  "/static/favicon.svg",
+  "/static/icon-192.png",
+];
 
 self.addEventListener("install", (event) => {
   event.waitUntil(

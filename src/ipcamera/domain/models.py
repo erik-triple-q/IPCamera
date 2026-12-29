@@ -5,8 +5,9 @@ from datetime import datetime
 from enum import StrEnum
 from pathlib import Path
 from typing import Any, Literal
+from urllib.parse import urlsplit
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from ipcamera.domain.audio_classes import AudioClassGroup
 from ipcamera.domain.vision_classes import VisionClass
@@ -165,7 +166,7 @@ class Camera(BaseModel):
 
     model_config = ConfigDict(strict=True, frozen=True)
 
-    id: str = Field(min_length=1, pattern=r"^[a-zA-Z0-9_-]+$")
+    id: str = Field(min_length=1, pattern=r"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$")
     name: str = Field(min_length=1)
     title: str = ""
     vendor: str = Field(min_length=1)
@@ -181,6 +182,34 @@ class Camera(BaseModel):
     triggers_enabled: bool = True
     audio_trigger: AudioTriggerConfig = Field(default_factory=AudioTriggerConfig)
     vision: VisionConfig = Field(default_factory=VisionConfig)
+
+    @field_validator("rtsp_url", "sub_rtsp_url")
+    @classmethod
+    def _validate_rtsp_url(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        if any(ch.isspace() or ord(ch) < 32 or 0x7F <= ord(ch) <= 0x9F for ch in value):
+            msg = "RTSP URL must not contain whitespace or control characters"
+            raise ValueError(msg)
+        if not value.lower().startswith(("rtsp://", "rtsps://")):
+            msg = "RTSP URL must use rtsp:// or rtsps:// scheme"
+            raise ValueError(msg)
+        try:
+            parsed = urlsplit(value)
+            port = parsed.port
+        except ValueError as exc:
+            msg = "Invalid RTSP URL"
+            raise ValueError(msg) from exc
+        if "\\" in parsed.netloc:
+            msg = "RTSP URL must not contain backslashes in host"
+            raise ValueError(msg)
+        if not parsed.hostname:
+            msg = "RTSP URL must include a hostname"
+            raise ValueError(msg)
+        if port is not None and not (1 <= port <= 65535):
+            msg = "RTSP URL port must be between 1 and 65535"
+            raise ValueError(msg)
+        return value
 
 
 class NotificationSettings(BaseModel):

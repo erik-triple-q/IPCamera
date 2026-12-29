@@ -1,7 +1,10 @@
 """SQLite persistence for recording clips and trigger configuration overrides."""
 
+import contextlib
 import json
+import os
 import sqlite3
+import stat
 from collections.abc import Callable
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -14,6 +17,36 @@ from ipcamera.domain.models import (
     RecordingClip,
     StorageSettings,
 )
+
+
+def _tighten_file_mode(path: Path) -> None:
+    """Tighten an existing regular file to 0o600 without following symlinks."""
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    try:
+        fd = os.open(path, flags)
+    except OSError:
+        return
+    try:
+        with contextlib.suppress(OSError):
+            if stat.S_ISREG(os.fstat(fd).st_mode):
+                os.fchmod(fd, 0o600)
+    finally:
+        os.close(fd)
+
+
+def _parse_session_epoch(raw: object) -> int:
+    """Parse a persisted session_epoch strictly as a non-negative integer."""
+    if isinstance(raw, bool):
+        raise ValueError(f"Corrupt session_epoch value: {raw!r}")
+    if isinstance(raw, int):
+        value = raw
+    elif isinstance(raw, str) and raw.isascii() and raw.isdigit():
+        value = int(raw)
+    else:
+        raise ValueError(f"Corrupt session_epoch value: {raw!r}")
+    if value < 0:
+        raise ValueError(f"Corrupt session_epoch value: {raw!r}")
+    return value
 
 
 class SqliteStorage:
@@ -37,6 +70,11 @@ class SqliteStorage:
         return conn
 
     def _init_schema(self) -> None:
+        create_flags = os.O_CREAT | os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0)
+        with contextlib.suppress(OSError):
+            fd = os.open(self._db_path, create_flags, 0o600)
+            os.close(fd)
+        _tighten_file_mode(self._db_path)
         with self._connect() as conn:
             conn.execute("PRAGMA journal_mode=WAL;")
             conn.execute("PRAGMA busy_timeout=5000;")
@@ -67,6 +105,12 @@ class SqliteStorage:
                 );
                 """
             )
+        for path in (
+            self._db_path,
+            Path(f"{self._db_path}-wal"),
+            Path(f"{self._db_path}-shm"),
+        ):
+            _tighten_file_mode(path)
 
     def save(self, clip: RecordingClip) -> None:
         """Persist a completed recording clip."""
@@ -323,6 +367,32 @@ class SqliteStorage:
                 "INSERT OR REPLACE INTO app_settings (key, value_json) VALUES ('storage', ?)",
                 (settings.model_dump_json(),),
             )
+
+    def load_session_epoch(self) -> int:
+        """Load the persisted session revocation epoch, defaulting to 0."""
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT value_json FROM app_settings WHERE key = 'session_epoch'"
+            ).fetchone()
+        if row is None:
+            return 0
+        return _parse_session_epoch(row["value_json"])
+
+    def bump_session_epoch(self) -> int:
+        """Atomically increment and return the persisted session revocation epoch."""
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                "SELECT value_json FROM app_settings WHERE key = 'session_epoch'"
+            ).fetchone()
+            current = 0 if row is None else _parse_session_epoch(row["value_json"])
+            next_epoch = current + 1
+            conn.execute(
+                "INSERT OR REPLACE INTO app_settings (key, value_json) "
+                "VALUES ('session_epoch', ?)",
+                (str(next_epoch),),
+            )
+            return next_epoch
 
     def save_trigger_config(self, camera_id: str, config: AudioTriggerConfig) -> None:
         """Persist a camera's audio trigger configuration."""

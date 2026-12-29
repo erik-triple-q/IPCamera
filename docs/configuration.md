@@ -19,7 +19,8 @@ All variables use the `IPCAM_` prefix and may also be set in the process environ
 | `IPCAM_AUTH_ENABLED` | `true` | Require login. Only disable behind another authenticating proxy. |
 | `IPCAM_AUTH_USERNAME` | `admin` | Login user name. |
 | `IPCAM_AUTH_PASSWORD` | `ipcamera` | Login password. **Change it.** |
-| `IPCAM_AUTH_SECRET` | *(generated)* | Session signing key; auto-created in `data/.auth_secret` when empty. |
+| `IPCAM_AUTH_SECRET` | *(generated)* | Session signing key (min. 32 chars when set explicitly); auto-created atomically (`0o600`) in `data/.auth_secret` when empty. |
+| `IPCAM_ALLOWED_LOOPBACK_PORTS` | *(empty)* | Optional comma-separated loopback ports allowed for outbound integrations (e.g. a local Home Assistant/ntfy instance). go2rtc ports `1984` and `8554` are never permitted. |
 | `IPCAM_CAMERAS_FILE` | `cameras.yaml` | Path to the optional camera YAML. |
 | `IPCAM_RECORDINGS_DIR` | `recordings` | Clip storage. |
 | `IPCAM_DATA_DIR` | `data` | SQLite database, auth secret, generated go2rtc config (Docker). |
@@ -30,7 +31,7 @@ All variables use the `IPCAM_` prefix and may also be set in the process environ
 | `IPCAM_GO2RTC_CONFIG_FILE` | `go2rtc.yaml` | Config file the app writes for go2rtc. |
 | `IPCAM_RETENTION_DAYS` | `14` | Delete clips older than this (`0` disables). Also editable in `/settings`. |
 | `IPCAM_MAX_RECORDINGS_GB` | `20.0` | Delete oldest clips above this total size (`0` disables). Also editable in `/settings`. |
-| `IPCAM_MIN_FREE_DISK_PCT` | `15.0` | Trigger automatic cleanup when free disk space drops below this percentage (`0` disables). Also editable in `/settings`. |
+| `IPCAM_MIN_FREE_DISK_PCT` | `15.0` | Trigger automatic cleanup when free disk space drops below this percentage (`0` disables normal cleanup; a `3%` emergency floor still applies to non-active clips). Also editable in `/settings`. |
 | `IPCAM_FREE_DISK_BUFFER_PCT` | `10.0` | Extra free-space percentage to reclaim above `IPCAM_MIN_FREE_DISK_PCT` when low-disk cleanup runs. Also editable in `/settings`. |
 | `IPCAM_MANUAL_CHUNK_MINUTES` | `30` | Split manual recordings into chunks of this length (`0` disables). |
 | `IPCAM_RECORDING_AUDIO_MODE` | `aac` | Default recording audio mode: `aac`, `copy` or `off`. Also editable in `/settings`. |

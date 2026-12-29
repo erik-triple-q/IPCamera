@@ -4,15 +4,23 @@ import asyncio
 import base64
 import json
 import logging
+import re
 import smtplib
+import ssl
 from collections.abc import Awaitable, Callable
 from datetime import datetime
 from email.message import EmailMessage
+from urllib.parse import quote, urlsplit
 
 import httpx
 
 from ipcamera.application.ports import SnapshotSource
 from ipcamera.domain.models import NotificationEvent, NotificationSettings
+from ipcamera.infrastructure.network_guard import (
+    HostResolver,
+    validate_outbound_host,
+    validate_outbound_url,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -58,6 +66,34 @@ def format_notification_text(event: NotificationEvent, camera_url: str) -> tuple
     return title, "\n".join(lines)
 
 
+_BOT_TOKEN_PATH_RE = re.compile(r"bot[^\s/]+/", re.IGNORECASE)
+
+
+def _scrub_secret(text: str, secret: str) -> str:
+    result = _BOT_TOKEN_PATH_RE.sub("bot***/", text)
+    clean = secret.strip()
+    if clean:
+        result = result.replace(clean, "***").replace(quote(clean, safe=""), "***")
+    return result
+
+
+def _validate_ntfy_base_and_topic(base_url: str, topic: str) -> tuple[str, str]:
+    parsed = urlsplit(base_url)
+    if parsed.query or parsed.fragment:
+        raise ValueError("ntfy URL must not contain query or fragment")
+    clean_topic = topic.strip()
+    if not clean_topic:
+        raise ValueError("ntfy topic must not be empty")
+    if (
+        clean_topic in {".", ".."}
+        or ".." in clean_topic
+        or any(ch in clean_topic for ch in "/\\?#")
+        or any(ch.isspace() or ord(ch) < 32 or 0x7F <= ord(ch) <= 0x9F for ch in clean_topic)
+    ):
+        raise ValueError("Invalid ntfy topic")
+    return base_url.rstrip("/"), quote(clean_topic, safe="")
+
+
 class NotificationDispatcher:
     """Dispatches camera trigger alerts with per-camera cooldown and optional snapshots."""
 
@@ -66,10 +102,15 @@ class NotificationDispatcher:
         load_settings: Callable[[], NotificationSettings],
         snapshot_source: SnapshotSource | None = None,
         http_transport: httpx.AsyncBaseTransport | None = None,
+        *,
+        allowed_loopback_ports: frozenset[int] = frozenset(),
+        resolver: HostResolver | None = None,
     ) -> None:
         self._load_settings = load_settings
         self._snapshot_source = snapshot_source
         self._transport = http_transport
+        self._allowed_loopback_ports = allowed_loopback_ports
+        self._resolver = resolver
         self._last_sent: dict[str, datetime] = {}
 
     async def notify(self, event: NotificationEvent) -> None:
@@ -118,7 +159,9 @@ class NotificationDispatcher:
         camera_url = build_camera_link(settings.public_base_url, event.camera_id)
         title, body = format_notification_text(event, camera_url)
 
-        async with httpx.AsyncClient(timeout=8.0, transport=self._transport) as client:
+        async with httpx.AsyncClient(
+            timeout=8.0, transport=self._transport, follow_redirects=False
+        ) as client:
             if settings.ntfy_enabled and settings.ntfy_topic.strip():
                 tasks.append(
                     ("ntfy", self._send_ntfy(client, settings, event, title, body, camera_url))
@@ -136,7 +179,7 @@ class NotificationDispatcher:
                 )
             if settings.email_enabled and settings.smtp_host.strip() and settings.smtp_to.strip():
                 tasks.append(
-                    ("E-mail", asyncio.to_thread(self._send_email, settings, event, title, body))
+                    ("E-mail", self._send_email_checked(settings, event, title, body))
                 )
             if settings.webhook_enabled and settings.webhook_url.strip():
                 tasks.append(
@@ -151,8 +194,11 @@ class NotificationDispatcher:
 
             outcomes = await asyncio.gather(*(t for _, t in tasks), return_exceptions=True)
             for (name, _), outcome in zip(tasks, outcomes, strict=True):
-                if isinstance(outcome, BaseException):
-                    results.append(f"{name}: fout ({outcome})")
+                if isinstance(outcome, BaseException) and not isinstance(outcome, Exception):
+                    raise outcome
+                if isinstance(outcome, Exception):
+                    detail = _scrub_secret(str(outcome), settings.telegram_bot_token)
+                    results.append(f"{name}: fout ({detail})")
                 else:
                     results.append(f"{name}: verzonden")
         return results
@@ -161,7 +207,9 @@ class NotificationDispatcher:
         camera_url = build_event_link(settings.public_base_url, event)
         title, body = format_notification_text(event, camera_url)
 
-        async with httpx.AsyncClient(timeout=8.0, transport=self._transport) as client:
+        async with httpx.AsyncClient(
+            timeout=8.0, transport=self._transport, follow_redirects=False
+        ) as client:
             coros: list[Awaitable[None]] = []
             if settings.ntfy_enabled and settings.ntfy_topic.strip():
                 coros.append(self._send_ntfy(client, settings, event, title, body, camera_url))
@@ -172,7 +220,7 @@ class NotificationDispatcher:
             ):
                 coros.append(self._send_telegram(client, settings, event, title, body, camera_url))
             if settings.email_enabled and settings.smtp_host.strip() and settings.smtp_to.strip():
-                coros.append(asyncio.to_thread(self._send_email, settings, event, title, body))
+                coros.append(self._send_email_checked(settings, event, title, body))
             if settings.webhook_enabled and settings.webhook_url.strip():
                 coros.append(self._send_webhook(client, settings, event, camera_url))
 
@@ -181,7 +229,12 @@ class NotificationDispatcher:
             outcomes = await asyncio.gather(*coros, return_exceptions=True)
             for outcome in outcomes:
                 if isinstance(outcome, Exception):
-                    logger.warning("Notification delivery failed: %s", outcome)
+                    detail = _scrub_secret(str(outcome), settings.telegram_bot_token)
+                    logger.warning(
+                        "Notification delivery failed (%s): %s",
+                        type(outcome).__name__,
+                        detail,
+                    )
 
     async def _send_ntfy(
         self,
@@ -192,8 +245,14 @@ class NotificationDispatcher:
         body: str,
         camera_url: str,
     ) -> None:
-        base = settings.ntfy_url.strip().rstrip("/") or "https://ntfy.sh"
-        url = f"{base}/{settings.ntfy_topic.strip().lstrip('/')}"
+        base_raw = settings.ntfy_url.strip().rstrip("/") or "https://ntfy.sh"
+        base, encoded_topic = _validate_ntfy_base_and_topic(base_raw, settings.ntfy_topic)
+        await validate_outbound_url(
+            base,
+            allowed_loopback_ports=self._allowed_loopback_ports,
+            resolver=self._resolver,
+        )
+        url = f"{base}/{encoded_topic}"
         headers: dict[str, str] = {
             "X-Title": title,
             "X-Priority": "high",
@@ -233,32 +292,52 @@ class NotificationDispatcher:
             else None
         )
 
-        if event.snapshot_jpeg:
-            data: dict[str, str] = {
-                "chat_id": chat_id,
-                "caption": text,
-            }
-            if reply_markup is not None:
-                data["reply_markup"] = reply_markup
-            resp = await client.post(
-                f"https://api.telegram.org/bot{token}/sendPhoto",
-                data=data,
-                files={"photo": (f"{event.camera_id}.jpg", event.snapshot_jpeg, "image/jpeg")},
-            )
-        else:
-            payload: dict[str, object] = {
-                "chat_id": chat_id,
-                "text": text,
-            }
-            if reply_markup is not None:
-                payload["reply_markup"] = json.loads(reply_markup)
-            resp = await client.post(
-                f"https://api.telegram.org/bot{token}/sendMessage",
-                json=payload,
-            )
+        try:
+            if event.snapshot_jpeg:
+                data: dict[str, str] = {
+                    "chat_id": chat_id,
+                    "caption": text,
+                }
+                if reply_markup is not None:
+                    data["reply_markup"] = reply_markup
+                resp = await client.post(
+                    f"https://api.telegram.org/bot{token}/sendPhoto",
+                    data=data,
+                    files={"photo": (f"{event.camera_id}.jpg", event.snapshot_jpeg, "image/jpeg")},
+                )
+            else:
+                payload: dict[str, object] = {
+                    "chat_id": chat_id,
+                    "text": text,
+                }
+                if reply_markup is not None:
+                    payload["reply_markup"] = json.loads(reply_markup)
+                resp = await client.post(
+                    f"https://api.telegram.org/bot{token}/sendMessage",
+                    json=payload,
+                )
+        except (httpx.HTTPError, httpx.InvalidURL) as exc:
+            msg = f"Telegram transport error: {type(exc).__name__}"
+            raise RuntimeError(msg) from None
         if resp.is_error:
-            msg = f"HTTP {resp.status_code}: {resp.text[:160]}"
+            safe_body = _scrub_secret(resp.text, token)[:160]
+            msg = f"HTTP {resp.status_code}: {safe_body}"
             raise RuntimeError(msg)
+
+    async def _send_email_checked(
+        self,
+        settings: NotificationSettings,
+        event: NotificationEvent,
+        title: str,
+        body: str,
+    ) -> None:
+        await validate_outbound_host(
+            settings.smtp_host.strip(),
+            settings.smtp_port,
+            allowed_loopback_ports=self._allowed_loopback_ports,
+            resolver=self._resolver,
+        )
+        await asyncio.to_thread(self._send_email, settings, event, title, body)
 
     def _send_email(
         self,
@@ -282,7 +361,7 @@ class NotificationDispatcher:
 
         with smtplib.SMTP(settings.smtp_host.strip(), settings.smtp_port, timeout=10) as smtp:
             if settings.smtp_use_tls:
-                smtp.starttls()
+                smtp.starttls(context=ssl.create_default_context())
             if settings.smtp_username.strip():
                 smtp.login(settings.smtp_username.strip(), settings.smtp_password)
             smtp.send_message(msg)
@@ -294,6 +373,12 @@ class NotificationDispatcher:
         event: NotificationEvent,
         camera_url: str,
     ) -> None:
+        webhook_url = settings.webhook_url.strip()
+        await validate_outbound_url(
+            webhook_url,
+            allowed_loopback_ports=self._allowed_loopback_ports,
+            resolver=self._resolver,
+        )
         headers: dict[str, str] = {}
         if settings.webhook_secret.strip():
             headers["X-Webhook-Secret"] = settings.webhook_secret.strip()
@@ -309,5 +394,5 @@ class NotificationDispatcher:
                 else None
             ),
         }
-        resp = await client.post(settings.webhook_url.strip(), json=payload, headers=headers)
+        resp = await client.post(webhook_url, json=payload, headers=headers)
         resp.raise_for_status()

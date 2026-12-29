@@ -1,10 +1,12 @@
 """Integration tests for FastAPI delivery routes."""
 
+import logging
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+import httpx
 from fastapi.testclient import TestClient
-from pytest import MonkeyPatch
+from pytest import LogCaptureFixture, MonkeyPatch
 
 from ipcamera.delivery import app as app_module
 from ipcamera.delivery.app import create_app
@@ -183,7 +185,7 @@ def test_setup_test_connection_endpoint(tmp_path: Path, monkeypatch: MonkeyPatch
         res = client.post(
             "/api/setup/cameras/cam_front/test",
             json={
-                "host": "192.0.2.102",
+                "host": "192.0.2.100",
                 "port": 554,
                 "path": "/h264Preview_01_main",
                 "username": "admin",
@@ -193,7 +195,7 @@ def test_setup_test_connection_endpoint(tmp_path: Path, monkeypatch: MonkeyPatch
         assert res.status_code == 200
         assert res.json()["ok"] is True
         assert "h264 2560x1920" in res.json()["detail"]
-        assert captured_urls == ["rtsp://admin:supersecret@192.0.2.102:554/h264Preview_01_main"]
+        assert captured_urls == ["rtsp://admin:supersecret@192.0.2.100:554/h264Preview_01_main"]
 
 
 def test_delete_clip_removes_record_and_file(tmp_path: Path) -> None:
@@ -368,6 +370,7 @@ def test_notification_settings_roundtrip_masks_secrets(tmp_path: Path) -> None:
                 "public_base_url": "https://ipcam.example.ts.net",
                 "cooldown_seconds": 45.0,
                 "ntfy_enabled": True,
+                "ntfy_url": "https://192.0.2.51",
                 "ntfy_topic": "my-cam",
                 "ntfy_token": "secret-token",
                 "telegram_enabled": True,
@@ -391,6 +394,7 @@ def test_notification_settings_roundtrip_masks_secrets(tmp_path: Path) -> None:
                 "public_base_url": "https://ipcam.example.ts.net",
                 "cooldown_seconds": 30.0,
                 "ntfy_enabled": True,
+                "ntfy_url": "https://192.0.2.51",
                 "ntfy_topic": "my-cam",
             },
         )
@@ -667,7 +671,10 @@ def test_html_pages_share_consistent_pwa_meta_tags(tmp_path: Path) -> None:
             assert '<meta name="theme-color" content="#06335a"' in html, route
             assert '<meta name="apple-mobile-web-app-title" content="IPCamera"' in html, route
             assert 'name="apple-mobile-web-app-status-bar-style"' in html, route
-            assert "/static/styles.css?v=63" in html, route
+            assert "/static/styles.css?v=64" in html, route
+            assert "fonts.googleapis.com" not in html, route
+            assert "fonts.gstatic.com" not in html, route
+            assert "<script>" not in html, route
             assert "/static/pwa.js" in html, route
 
 
@@ -895,7 +902,13 @@ def test_setup_test_connection_reports_video_profile_and_keyframe_advice(
     with _make_client(tmp_path) as client:
         body = client.post(
             "/api/setup/cameras/cam_front/test",
-            json={"host": "h", "port": 554, "path": "/p", "username": "u", "password": None},
+            json={
+                "host": "192.0.2.100",
+                "port": 554,
+                "path": "/p",
+                "username": "u",
+                "password": None,
+            },
         ).json()
 
     assert body["video_codec"] == "hevc"
@@ -931,3 +944,316 @@ def test_api_exposes_proxy_status_on_clips_and_cache_summary_on_info(tmp_path: P
         assert info["proxy_cache"]["cached_count"] == 1
         assert info["proxy_cache"]["cache_size_bytes"] == 2048
         assert info["proxy_cache"]["max_cached_clips"] == 100
+
+
+def test_hls_proxy_rejects_path_traversal_and_strips_extra_query_params(
+    tmp_path: Path,
+    monkeypatch: MonkeyPatch,
+) -> None:
+    seen: list[tuple[str, dict[str, str]]] = []
+
+    class FakeResp:
+        content = b"#EXTM3U\n"
+        headers = {"content-type": "application/vnd.apple.mpegurl"}
+
+        def raise_for_status(self) -> None:
+            return None
+
+    class FakeClient:
+        def __init__(self, *args: object, **kwargs: object) -> None:
+            pass
+
+        async def __aenter__(self) -> FakeClient:
+            return self
+
+        async def __aexit__(self, *args: object) -> None:
+            return None
+
+        async def get(self, path: str, params: dict[str, str] | None = None) -> FakeResp:
+            seen.append((path, dict(params or {})))
+            return FakeResp()
+
+    monkeypatch.setattr(app_module.httpx, "AsyncClient", FakeClient)
+
+    with _make_client(tmp_path) as client:
+        normalized = client.get("/api/hls/hls/../config")
+        assert normalized.status_code == 404
+        for bad in ("..%2Fconfig", "a/b.ts", "config", ".hidden.ts", "playlist.m3u8%0A"):
+            resp = client.get(f"/api/hls/hls/{bad}")
+            assert resp.status_code == 400, (bad, resp.status_code)
+        assert seen == []
+
+        ok = client.get("/api/hls/hls/playlist.m3u8?id=abc&n=1&src=evil&foo=bar")
+        assert ok.status_code == 200
+        assert seen == [("/api/hls/playlist.m3u8", {"id": "abc", "n": "1"})]
+
+
+def test_proxy_502_does_not_leak_internal_go2rtc_url(
+    tmp_path: Path,
+    monkeypatch: MonkeyPatch,
+    caplog: LogCaptureFixture,
+) -> None:
+    err_msg = "All connection attempts failed for http://127.0.0.1:1984/api/internal"
+
+    async def boom(*args: object, **kwargs: object) -> str:
+        raise httpx.ConnectError(err_msg)
+
+    class FakeFailingClient:
+        def __init__(self, *args: object, **kwargs: object) -> None:
+            pass
+
+        async def __aenter__(self) -> FakeFailingClient:
+            return self
+
+        async def __aexit__(self, *args: object) -> None:
+            return None
+
+        def build_request(self, method: str, url: str) -> tuple[str, str]:
+            return (method, url)
+
+        async def send(self, request: object, *, stream: bool = False) -> object:
+            raise httpx.ConnectError(err_msg)
+
+        async def get(self, path: str, params: dict[str, str] | None = None) -> object:
+            raise httpx.ConnectError(err_msg)
+
+        async def aclose(self) -> None:
+            return None
+
+    monkeypatch.setattr(app_module.Go2RtcClient, "webrtc_offer", boom)
+    monkeypatch.setattr(app_module.httpx, "AsyncClient", FakeFailingClient)
+
+    routes = (
+        ("POST", "/api/webrtc/cam_front"),
+        ("GET", "/api/stream/cam_front"),
+        ("GET", "/api/hls/stream.m3u8?src=cam_front"),
+        ("GET", "/api/hls/hls/playlist.m3u8?id=abc"),
+    )
+    caplog.set_level(logging.WARNING, logger="ipcamera.delivery.app")
+    with _make_client(tmp_path) as client:
+        for method, path in routes:
+            caplog.clear()
+            resp = client.post(path, content="v=0") if method == "POST" else client.get(path)
+            assert resp.status_code == 502, (method, path, resp.status_code)
+            assert "127.0.0.1" not in resp.text, (method, path)
+            assert "1984" not in resp.text, (method, path)
+            assert resp.json()["detail"] == "Upstream stream error", (method, path)
+            warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+            assert any("ConnectError" in msg for msg in warnings), (method, path, warnings)
+            assert all("127.0.0.1" not in msg and "1984" not in msg for msg in warnings), (
+                method,
+                path,
+                warnings,
+            )
+
+
+def test_camera_and_notification_secret_not_reused_when_host_changes(
+    tmp_path: Path,
+    monkeypatch: MonkeyPatch,
+) -> None:
+    captured_urls: list[str] = []
+
+    async def fake_probe(rtsp_url: str, timeout_seconds: float = 5.0) -> ProbeResult:
+        captured_urls.append(rtsp_url)
+        return ProbeResult(ok=True, detail="Verbonden")
+
+    monkeypatch.setattr(app_module, "probe_rtsp_stream", fake_probe)
+
+    with _make_client(tmp_path) as client:
+        # Testing a different host must NOT reuse stored camera password
+        test_res = client.post(
+            "/api/setup/cameras/cam_front/test",
+            json={
+                "host": "192.0.2.102",
+                "port": 554,
+                "path": "/h264Preview_01_main",
+                "username": "admin",
+                "password": None,
+            },
+        )
+        assert test_res.status_code == 200
+        assert len(captured_urls) == 1
+        assert "supersecret" not in captured_urls[0]
+
+        # Updating a camera to a new host with blank password clears the password
+        upd_res = client.put(
+            "/api/setup/cameras/cam_front",
+            json={
+                "name": "Front Door Camera",
+                "vendor": "generic",
+                "model": "Bullet-4MP",
+                "enabled": True,
+                "host": "192.0.2.250",
+                "port": 554,
+                "path": "/h264Preview_01_main",
+                "username": "admin",
+                "password": "",
+            },
+        )
+        assert upd_res.status_code == 200
+        assert upd_res.json()["has_password"] is False
+
+        # Set notification secrets on RFC 5737 test IP literals (zero real DNS)
+        n1 = client.put(
+            "/api/setup/notifications",
+            json={
+                "webhook_url": "https://192.0.2.50/a",
+                "webhook_secret": "s3cr3t",
+                "ntfy_url": "https://192.0.2.51",
+                "ntfy_token": "ntfysec",
+                "smtp_host": "192.0.2.52",
+                "smtp_port": 587,
+                "smtp_username": "mailer",
+                "smtp_password": "smtppass",
+            },
+        )
+        assert n1.status_code == 200
+        body1 = n1.json()
+        assert body1["has_webhook_secret"] is True
+        assert body1["has_ntfy_token"] is True
+        assert body1["has_smtp_password"] is True
+
+        # Changing webhook origin, ntfy origin, and SMTP host clears stored secrets
+        n2 = client.put(
+            "/api/setup/notifications",
+            json={
+                "webhook_url": "https://192.0.2.60/b",
+                "webhook_secret": "",
+                "ntfy_url": "https://192.0.2.61",
+                "ntfy_token": "",
+                "smtp_host": "192.0.2.62",
+                "smtp_port": 587,
+                "smtp_username": "mailer",
+                "smtp_password": "",
+            },
+        )
+        assert n2.status_code == 200
+        body2 = n2.json()
+        assert body2["has_webhook_secret"] is False
+        assert body2["has_ntfy_token"] is False
+        assert body2["has_smtp_password"] is False
+
+        # Loopback targets rejected with HTTP 400
+        assert (
+            client.put(
+                "/api/setup/notifications",
+                json={"webhook_url": "http://127.0.0.1:1984/api/config"},
+            ).status_code
+            == 400
+        )
+        assert (
+            client.put(
+                "/api/setup/notifications",
+                json={"ntfy_url": "http://127.0.0.1:1984"},
+            ).status_code
+            == 400
+        )
+        assert (
+            client.put(
+                "/api/setup/notifications",
+                json={"smtp_host": "127.0.0.1"},
+            ).status_code
+            == 400
+        )
+        assert (
+            client.post(
+                "/api/setup/cameras",
+                json={
+                    "id": "loop_cam",
+                    "name": "Loopback Cam",
+                    "vendor": "generic",
+                    "model": "M1",
+                    "enabled": True,
+                    "host": "127.0.0.1",
+                    "port": 554,
+                    "path": "/s1",
+                },
+            ).status_code
+            == 400
+        )
+        assert (
+            client.put(
+                "/api/setup/cameras/cam_front",
+                json={
+                    "name": "Front Door Camera",
+                    "vendor": "generic",
+                    "model": "Bullet-4MP",
+                    "enabled": True,
+                    "host": "127.0.0.1",
+                    "port": 554,
+                    "path": "/h264Preview_01_main",
+                },
+            ).status_code
+            == 400
+        )
+        assert (
+            client.post(
+                "/api/setup/cameras/cam_front/test",
+                json={
+                    "host": "localhost",
+                    "port": 554,
+                    "path": "/h264Preview_01_main",
+                },
+            ).status_code
+            == 400
+        )
+
+        # Persisted enabled loopback webhook is rejected with HTTP 400 by /test
+        from ipcamera.domain.models import NotificationSettings
+
+        store = SqliteStorage(tmp_path / "data" / "ipcamera.db")
+        store.save_notification_settings(
+            NotificationSettings(
+                enabled=True,
+                webhook_enabled=True,
+                webhook_url="http://127.0.0.1:1984/api/config",
+            )
+        )
+        assert client.post("/api/setup/notifications/test").status_code == 400
+
+        # SMTP TLS downgrade must clear stored SMTP password
+        smtp_tls = client.put(
+            "/api/setup/notifications",
+            json={
+                "enabled": True,
+                "email_enabled": True,
+                "smtp_host": "192.0.2.70",
+                "smtp_port": 587,
+                "smtp_username": "mailer",
+                "smtp_password": "smtp-secret-value",
+                "smtp_use_tls": True,
+            },
+        )
+        assert smtp_tls.status_code == 200
+        assert smtp_tls.json()["has_smtp_password"] is True
+
+        smtp_plain = client.put(
+            "/api/setup/notifications",
+            json={
+                "enabled": True,
+                "email_enabled": True,
+                "smtp_host": "192.0.2.70",
+                "smtp_port": 587,
+                "smtp_username": "mailer",
+                "smtp_password": "",
+                "smtp_use_tls": False,
+            },
+        )
+        assert smtp_plain.status_code == 200
+        assert smtp_plain.json()["has_smtp_password"] is False
+
+        # ntfy topic traversal and ntfy_url query/fragment rejected at schema boundary
+        assert (
+            client.put(
+                "/api/setup/notifications",
+                json={"ntfy_url": "https://192.0.2.51", "ntfy_topic": "../evil"},
+            ).status_code
+            == 422
+        )
+        assert (
+            client.put(
+                "/api/setup/notifications",
+                json={"ntfy_url": "https://192.0.2.51?x=1", "ntfy_topic": "ok"},
+            ).status_code
+            == 422
+        )
