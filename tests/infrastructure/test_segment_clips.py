@@ -489,3 +489,49 @@ async def test_manual_segmented_recording_uses_mkv_buffer_without_freeze_or_nois
         "-of", "csv=p=0", str(clip.file_path),
     )  # fmt: skip
     assert audio_info.decode().strip() == "aac,16000,1"
+
+
+def test_prune_segments_enforces_max_bytes_while_keeping_two_completed(tmp_path: Path) -> None:
+    buffer_dir = tmp_path / "buf"
+    buffer_dir.mkdir(parents=True)
+    for idx in range(5):
+        (buffer_dir / f"seg_{idx:08d}.mkv").write_bytes(b"x" * 100)
+
+    prune_segments(buffer_dir, keep_completed=10, max_bytes=150)
+
+    # Always keeps at least 2 completed segments (2, 3) plus in-progress (4).
+    assert sorted(p.name for p in buffer_dir.iterdir()) == [
+        "seg_00000002.mkv",
+        "seg_00000003.mkv",
+        "seg_00000004.mkv",
+    ]
+
+
+def test_harvest_spills_shm_parts_to_disk_when_max_bytes_exceeded(tmp_path: Path) -> None:
+    buffer_dir = tmp_path / "shm" / "cam1"
+    shm_parts = tmp_path / "shm" / ".parts_clip1"
+    disk_parts = tmp_path / "recordings" / "cam1" / ".clip1_parts"
+    buffer_dir.mkdir(parents=True)
+    shm_parts.mkdir(parents=True)
+    for idx in range(3):
+        (buffer_dir / f"seg_{idx:08d}.mkv").write_bytes(b"x" * 60)
+
+    recording = BufferedRecording(
+        clip_id="clip1",
+        started_at=datetime(2026, 12, 30, 0, 0, 0, tzinfo=UTC),
+        trigger_reason="audio",
+        final_path=tmp_path / "recordings" / "cam1" / "clip1.mp4",
+        parts_dir=shm_parts,
+        disk_parts_dir=disk_parts,
+        next_index=0,
+        max_shm_bytes=100,
+        max_shm_seconds=60.0,
+    )
+
+    harvest_segments(buffer_dir, recording, include_newest=False, elapsed_seconds=4.0)
+
+    assert recording.spilled_to_disk is True
+    assert recording.parts_dir == disk_parts
+    assert len(recording.parts) == 2
+    assert all(p.parent == disk_parts and p.is_file() for p in recording.parts)
+    assert not shm_parts.exists()

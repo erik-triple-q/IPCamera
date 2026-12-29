@@ -22,6 +22,10 @@ logger = logging.getLogger(__name__)
 SEGMENT_PATTERN = "seg_%08d.mkv"
 _SEGMENT_RE = re.compile(r"^seg_(\d+)\.(?:mkv|mp4)$")
 _VIDEO_TIMESCALE = "90000"
+DEFAULT_BUFFER_MAX_BYTES = 64 * 1024 * 1024
+DEFAULT_SHM_PARTS_MAX_BYTES = 64 * 1024 * 1024
+DEFAULT_SHM_PARTS_MAX_SECONDS = 60.0
+DEFAULT_SHM_MIN_FREE_RATIO = 0.40
 
 
 @dataclass
@@ -37,6 +41,11 @@ class BufferedRecording:
     parts: list[Path] = field(default_factory=list)
     segment_seconds: float | None = None
     on_chunk_ready: Callable[[RecordingClip], Awaitable[None]] | None = None
+    disk_parts_dir: Path | None = None
+    max_shm_bytes: int = 0
+    max_shm_seconds: float = 0.0
+    spilled_to_disk: bool = False
+    shm_bytes_used: int = 0
 
 
 def list_segments(buffer_dir: Path) -> list[tuple[int, Path]]:
@@ -67,11 +76,28 @@ def preroll_start_index(buffer_dir: Path, pre_roll_seconds: float, now_ts: float
     return segments[-1][0]
 
 
+def _spill_to_disk(recording: BufferedRecording) -> None:
+    if recording.spilled_to_disk or recording.disk_parts_dir is None:
+        return
+    old_dir = recording.parts_dir
+    recording.disk_parts_dir.mkdir(parents=True, exist_ok=True)
+    moved: list[Path] = []
+    for part in recording.parts:
+        dst = recording.disk_parts_dir / part.name
+        shutil.move(part, dst)
+        moved.append(dst)
+    recording.parts = moved
+    recording.parts_dir = recording.disk_parts_dir
+    recording.spilled_to_disk = True
+    shutil.rmtree(old_dir, ignore_errors=True)
+
+
 def harvest_segments(
     buffer_dir: Path,
     recording: BufferedRecording,
     *,
     include_newest: bool,
+    elapsed_seconds: float | None = None,
 ) -> None:
     """Move finished segments from ``recording.next_index`` onward into the recording."""
     segments = list_segments(buffer_dir)
@@ -79,22 +105,69 @@ def harvest_segments(
     for idx, path in ready:
         if idx < recording.next_index:
             continue
-        if path.stat().st_size > 0:
+        size = path.stat().st_size
+        if size > 0:
+            should_spill = (
+                not recording.spilled_to_disk
+                and recording.disk_parts_dir is not None
+                and (
+                    recording.segment_seconds is not None
+                    or (
+                        recording.max_shm_bytes > 0
+                        and recording.shm_bytes_used + size > recording.max_shm_bytes
+                    )
+                    or (
+                        recording.max_shm_seconds > 0
+                        and elapsed_seconds is not None
+                        and elapsed_seconds > recording.max_shm_seconds
+                    )
+                )
+            )
+            if should_spill:
+                _spill_to_disk(recording)
             dst = recording.parts_dir / f"part_{len(recording.parts):06d}{path.suffix}"
-            # Buffer usually lives in RAM (/dev/shm); move to disk to keep memory bounded.
-            shutil.move(path, dst)
+            # Zero-copy rename when staying in /dev/shm; fallback to shutil.move across devices.
+            try:
+                path.replace(dst)
+            except OSError:
+                shutil.move(path, dst)
             recording.parts.append(dst)
+            if not recording.spilled_to_disk and recording.disk_parts_dir is not None:
+                recording.shm_bytes_used += size
         else:
             path.unlink(missing_ok=True)
         recording.next_index = idx + 1
 
 
-def prune_segments(buffer_dir: Path, keep_completed: int) -> None:
-    """Delete completed segments except the newest ``keep_completed``; never the in-progress one."""
+def prune_segments(
+    buffer_dir: Path,
+    keep_completed: int,
+    *,
+    max_bytes: int | None = DEFAULT_BUFFER_MAX_BYTES,
+) -> None:
+    """Delete old completed segments by count and byte cap; keep at least 2 and in-progress."""
     completed = list_segments(buffer_dir)[:-1]
-    stale = completed[: max(0, len(completed) - keep_completed)]
-    for _, path in stale:
+    keep_floor = min(2, len(completed))
+    target_keep = max(keep_floor, keep_completed)
+    stale_count = max(0, len(completed) - target_keep)
+    for _, path in completed[:stale_count]:
         path.unlink(missing_ok=True)
+    if max_bytes is None:
+        return
+    remaining = completed[stale_count:]
+    sizes: list[tuple[Path, int]] = []
+    for _, path in remaining:
+        try:
+            sizes.append((path, path.stat().st_size))
+        except FileNotFoundError:
+            sizes.append((path, 0))
+    total = sum(size for _, size in sizes)
+    idx = 0
+    while len(sizes) - idx > 2 and total > max_bytes:
+        path, size = sizes[idx]
+        path.unlink(missing_ok=True)
+        total -= size
+        idx += 1
 
 
 async def concat_parts(

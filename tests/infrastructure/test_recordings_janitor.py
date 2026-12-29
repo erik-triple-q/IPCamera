@@ -131,3 +131,14 @@ def test_clip_transcoder_clear_cache_removes_finished_mp4_only(tmp_path: Path) -
     assert removed == 1
     assert not finished.exists()
     assert in_progress.exists()
+
+
+def test_purge_orphan_preroll_dirs_removes_age_zero_orphans_and_parts(tmp_path: Path) -> None:
+    preroll = tmp_path / "preroll"
+    for name in ("cam1", "removed_cam", ".parts_20261230_000000_audio_12345678"):
+        (preroll / name).mkdir(parents=True)
+
+    removed = _janitor(tmp_path).purge_orphan_preroll_dirs(active_camera_ids={"cam1"})
+
+    assert removed == 2
+    assert sorted(p.name for p in preroll.iterdir()) == ["cam1"]

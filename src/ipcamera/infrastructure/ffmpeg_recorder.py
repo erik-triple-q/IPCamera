@@ -15,6 +15,9 @@ from ipcamera.application.ports import Clock
 from ipcamera.domain.models import RecordingAudioSettings, RecordingClip
 from ipcamera.infrastructure.ffmpeg_process import StderrTail, hevc_tag_args, rtsp_input_args
 from ipcamera.infrastructure.segment_clips import (
+    DEFAULT_SHM_MIN_FREE_RATIO,
+    DEFAULT_SHM_PARTS_MAX_BYTES,
+    DEFAULT_SHM_PARTS_MAX_SECONDS,
     SEGMENT_PATTERN,
     BufferedRecording,
     concat_parts,
@@ -23,6 +26,16 @@ from ipcamera.infrastructure.segment_clips import (
     preroll_start_index,
     prune_segments,
 )
+
+
+def _shm_has_headroom(preroll_dir: Path) -> bool:
+    if not preroll_dir.is_dir():
+        return False
+    try:
+        usage = shutil.disk_usage(preroll_dir)
+    except OSError:
+        return False
+    return usage.total > 0 and (usage.free / usage.total) > DEFAULT_SHM_MIN_FREE_RATIO
 
 logger = logging.getLogger(__name__)
 
@@ -215,8 +228,8 @@ class FfmpegClipRecorder:
             return
 
         cam_buf = self._preroll_dir / camera_id
-        shutil.rmtree(cam_buf, ignore_errors=True)
-        cam_buf.mkdir(parents=True, exist_ok=True)
+        await asyncio.to_thread(shutil.rmtree, cam_buf, True)
+        await asyncio.to_thread(cam_buf.mkdir, parents=True, exist_ok=True)
 
         active_audio_mode = self.effective_audio_mode(camera_id)
         proc = await self._spawn_buffer_process(camera_id, cam_buf, 0)
@@ -327,7 +340,7 @@ class FfmpegClipRecorder:
             # ffmpeg finalizes its last segment on SIGTERM; keep it for the running clip.
             await self._harvest(buf, include_newest=buf.process.returncode is not None)
             buf.recording = None
-        shutil.rmtree(buf.buffer_dir, ignore_errors=True)
+        await asyncio.to_thread(shutil.rmtree, buf.buffer_dir, True)
 
     async def start(
         self,
@@ -596,24 +609,47 @@ class FfmpegClipRecorder:
         segment_seconds: float | None = None,
         on_chunk_ready: Callable[[RecordingClip], Awaitable[None]] | None = None,
     ) -> None:
-        parts_dir = cam_dir / f".{clip_id}_parts"
-        parts_dir.mkdir(parents=True, exist_ok=True)
+        disk_parts_dir = cam_dir / f".{clip_id}_parts"
+        use_shm_parts = (
+            segment_seconds is None
+            and await asyncio.to_thread(_shm_has_headroom, self._preroll_dir)
+        )
+        if use_shm_parts:
+            parts_dir = self._preroll_dir / f".parts_{clip_id}"
+            await asyncio.to_thread(shutil.rmtree, parts_dir, True)
+            await asyncio.to_thread(parts_dir.mkdir, parents=True, exist_ok=True)
+            configured_disk_parts_dir: Path | None = disk_parts_dir
+            max_shm_bytes = DEFAULT_SHM_PARTS_MAX_BYTES
+            max_shm_seconds = DEFAULT_SHM_PARTS_MAX_SECONDS
+        else:
+            parts_dir = disk_parts_dir
+            await asyncio.to_thread(parts_dir.mkdir, parents=True, exist_ok=True)
+            configured_disk_parts_dir = None
+            max_shm_bytes = 0
+            max_shm_seconds = 0.0
         async with buf.lock:
+            start_index = (
+                resume_index
+                if resume_index is not None
+                else await asyncio.to_thread(
+                    preroll_start_index,
+                    buf.buffer_dir,
+                    buf.pre_roll_seconds,
+                    started_at.timestamp(),
+                )
+            )
             recording = BufferedRecording(
                 clip_id=clip_id,
                 started_at=started_at,
                 trigger_reason=trigger_reason,
                 final_path=cam_dir / f"{clip_id}.mp4",
                 parts_dir=parts_dir,
-                next_index=(
-                    resume_index
-                    if resume_index is not None
-                    else preroll_start_index(
-                        buf.buffer_dir, buf.pre_roll_seconds, now_ts=started_at.timestamp()
-                    )
-                ),
+                next_index=start_index,
                 segment_seconds=segment_seconds,
                 on_chunk_ready=on_chunk_ready,
+                disk_parts_dir=configured_disk_parts_dir,
+                max_shm_bytes=max_shm_bytes,
+                max_shm_seconds=max_shm_seconds,
             )
             buf.recording = recording
             self._buffered[buf.camera_id] = recording
@@ -637,7 +673,9 @@ class FfmpegClipRecorder:
             audio_args=self._audio_args(camera_id),
             fallback_audio_args=self._aac_fallback_args(),
         )
-        shutil.rmtree(recording.parts_dir, ignore_errors=True)
+        await asyncio.to_thread(shutil.rmtree, recording.parts_dir, True)
+        if recording.disk_parts_dir is not None and recording.disk_parts_dir != recording.parts_dir:
+            await asyncio.to_thread(shutil.rmtree, recording.disk_parts_dir, True)
         if not ok:
             logger.warning("Buffered recording discarded for %s (no usable segments)", camera_id)
             return None
@@ -674,12 +712,24 @@ class FfmpegClipRecorder:
 
     async def _harvest(self, buf: _PreRollBuffer, *, include_newest: bool) -> None:
         async with buf.lock:
-            await asyncio.to_thread(self._harvest_sync, buf, include_newest)
+            elapsed: float | None = None
+            if buf.recording is not None:
+                elapsed = (self._clock.now() - buf.recording.started_at).total_seconds()
+            await asyncio.to_thread(self._harvest_sync, buf, include_newest, elapsed)
 
     @staticmethod
-    def _harvest_sync(buf: _PreRollBuffer, include_newest: bool) -> None:
+    def _harvest_sync(
+        buf: _PreRollBuffer,
+        include_newest: bool,
+        elapsed_seconds: float | None,
+    ) -> None:
         if buf.recording is not None:
-            harvest_segments(buf.buffer_dir, buf.recording, include_newest=include_newest)
+            harvest_segments(
+                buf.buffer_dir,
+                buf.recording,
+                include_newest=include_newest,
+                elapsed_seconds=elapsed_seconds,
+            )
         prune_segments(buf.buffer_dir, keep_completed=buf.keep_completed)
 
     async def _run_janitor(self, buf: _PreRollBuffer) -> None:

@@ -79,6 +79,17 @@ class RecordingsJanitor:
                 removed += 1
         return removed
 
+    def purge_orphan_preroll_dirs(self, active_camera_ids: set[str]) -> int:
+        """Remove all preroll subdirectories (including crashed .parts_* dirs) not active."""
+        if not self._preroll_dir.is_dir():
+            return 0
+        removed = 0
+        for entry in self._preroll_dir.iterdir():
+            if entry.is_dir() and entry.name not in active_camera_ids:
+                shutil.rmtree(entry, ignore_errors=True)
+                removed += 1
+        return removed
+
     def remove_empty_dirs(self, cutoff: datetime) -> int:
         """Remove empty camera directories untouched since ``cutoff``."""
         removed = 0

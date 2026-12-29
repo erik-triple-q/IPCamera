@@ -15,12 +15,17 @@ _SPEECH_BANDPASS_FILTER = "highpass=f=300,lowpass=f=3400"
 
 def build_pcm_ffmpeg_command(rtsp_url: str, *, speech_bandpass: bool = False) -> list[str]:
     """Build ffmpeg arguments to decode an RTSP audio stream to 16 kHz mono PCM16."""
+    input_args = rtsp_input_args(rtsp_url)
+    input_idx = input_args.index("-i")
     cmd = [
         "ffmpeg",
         "-hide_banner",
         "-loglevel",
         "error",
-        *rtsp_input_args(rtsp_url),
+        *input_args[:input_idx],
+        "-allowed_media_types",
+        "audio",
+        *input_args[input_idx:],
         "-vn",
     ]
     if speech_bandpass:

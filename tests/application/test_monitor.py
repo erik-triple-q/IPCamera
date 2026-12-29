@@ -557,3 +557,50 @@ async def test_ai_mode_respects_extend_on_retrigger_false_during_ongoing_sound()
     clock.advance(10.0)
     await service.process_pcm_chunk("cam_front", loud_pcm, detector)
     assert recorder.stopped == ["cam_front"]
+
+
+async def test_audio_mode_off_keeps_preroll_buffer_without_streaming_pcm() -> None:
+    started_buffers: list[str] = []
+    stopped_buffers: list[str] = []
+    stream_calls: list[str] = []
+
+    class TrackingAudioSource:
+        async def stream_pcm(
+            self,
+            camera_id: str,
+            *,
+            speech_bandpass: bool = False,
+        ) -> AsyncIterator[bytes]:
+            stream_calls.append(camera_id)
+            if False:
+                yield b""
+
+    class TrackingRecorder(FakeRecorder):
+        async def start_buffer(self, camera_id: str, pre_roll_seconds: float) -> None:
+            started_buffers.append(camera_id)
+
+        async def stop_buffer(self, camera_id: str) -> None:
+            stopped_buffers.append(camera_id)
+
+    service = AudioMonitorService(
+        clock=FakeClock(datetime(2026, 12, 30, 0, 0, 0, tzinfo=UTC)),
+        audio_source=TrackingAudioSource(),
+        recorder=TrackingRecorder(),
+        clip_repo=FakeClipRepo(),
+    )
+    cam = Camera(
+        id="cam_silent",
+        name="Silent",
+        vendor="generic",
+        model="RTSP",
+        rtsp_url="rtsp://example/main",
+        audio_mode="off",
+    )
+    service.start_camera(cam)
+    await asyncio.sleep(0.05)
+
+    assert started_buffers == ["cam_silent"]
+    assert stream_calls == []
+
+    await service.stop_camera("cam_silent")
+    assert stopped_buffers == ["cam_silent"]

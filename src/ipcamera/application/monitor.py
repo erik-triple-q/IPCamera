@@ -237,6 +237,10 @@ class AudioMonitorService:
         try:
             # Always the native stream: copy is free, HEVC included (no transcode).
             await self._recorder.start_buffer(camera_id, detector.config.pre_roll_seconds)
+            cam = self._cameras.get(camera_id)
+            if cam is not None and cam.audio_mode == "off":
+                await asyncio.Event().wait()
+                return
             while True:
                 try:
                     async for chunk in self._audio_source.stream_pcm(
@@ -457,4 +461,4 @@ class AudioMonitorService:
     async def _finalize_recording(self, camera_id: str, peak_dbfs: float) -> None:
         clip = await self._recorder.stop(camera_id, peak_dbfs, holder=_RECORDER_HOLDER)
         if clip is not None:
-            self._clip_repo.save(clip)
+            await asyncio.to_thread(self._clip_repo.save, clip)

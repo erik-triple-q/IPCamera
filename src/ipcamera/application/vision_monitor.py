@@ -321,4 +321,4 @@ class VisionMonitorService:
         logger.info("Vision trigger STOP for %s", camera_id)
         clip = await self._recorder.stop(camera_id, -90.0, holder=_RECORDER_HOLDER)
         if clip is not None and self._clip_repo is not None:
-            self._clip_repo.save(clip)
+            await asyncio.to_thread(self._clip_repo.save, clip)
