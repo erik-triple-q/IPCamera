@@ -5,6 +5,9 @@ import subprocess
 from pathlib import Path
 
 from ipcamera.infrastructure.clip_transcoder import (
+    LONG_PROXY_CRF,
+    LONG_PROXY_DURATION_SECONDS,
+    LONG_PROXY_MAX_WIDTH,
     MAX_PREWARM_DURATION_SECONDS,
     ClipTranscoder,
 )
@@ -56,7 +59,13 @@ async def test_ensure_h264_cancels_underlying_job_when_sole_waiter_cancels(tmp_p
     started = asyncio.Event()
     cancelled = asyncio.Event()
 
-    async def slow_transcode(source: Path, target: Path, *, threads: str | None = None) -> None:
+    async def slow_transcode(
+        source: Path,
+        target: Path,
+        *,
+        threads: str | None = None,
+        **_kwargs: object,
+    ) -> None:
         started.set()
         try:
             await asyncio.sleep(30.0)
@@ -101,4 +110,67 @@ async def test_hls_session_generates_playlist_and_segments_safely(tmp_path: Path
     seg = transcoder.get_hls_segment("hls_hevc", "seg_00000.ts")
     assert seg is not None and seg.is_file() and seg.stat().st_size > 0
     assert transcoder.get_hls_segment("hls_hevc", "../escape.ts") is None
+    await transcoder.close()
+
+
+async def test_schedule_warm_builds_low_priority_proxy_for_long_clip(tmp_path: Path) -> None:
+    src = _make_hevc_clip(tmp_path / "manual_30m.mp4", duration_seconds=2)
+    transcoder = ClipTranscoder(cache_dir=tmp_path / "cache")
+    captured: dict[str, object] = {}
+
+    async def fake_ensure_h264(
+        source: Path,
+        clip_id: str,
+        *,
+        threads: str | None = None,
+        max_width: int = 1280,
+        crf: int = 26,
+        low_priority: bool = False,
+    ) -> Path:
+        captured.update(
+            {
+                "clip_id": clip_id,
+                "threads": threads,
+                "max_width": max_width,
+                "crf": crf,
+                "low_priority": low_priority,
+            }
+        )
+        return tmp_path / "cache" / f"{clip_id}.mp4"
+
+    transcoder.ensure_h264 = fake_ensure_h264  # type: ignore[method-assign]
+
+    transcoder.schedule_warm(
+        src,
+        "manual_30m",
+        duration_seconds=LONG_PROXY_DURATION_SECONDS + 1620.0,
+    )
+    assert "manual_30m" in transcoder._warm_tasks
+    await transcoder._warm_tasks["manual_30m"]
+
+    assert captured == {
+        "clip_id": "manual_30m",
+        "threads": "1",
+        "max_width": LONG_PROXY_MAX_WIDTH,
+        "crf": LONG_PROXY_CRF,
+        "low_priority": True,
+    }
+    await transcoder.close()
+
+
+async def test_transcode_low_priority_proxy_produces_seekable_h264_mp4(tmp_path: Path) -> None:
+    src = _make_hevc_clip(tmp_path / "proxy_src.mp4", duration_seconds=2)
+    transcoder = ClipTranscoder(cache_dir=tmp_path / "cache")
+
+    proxy = await transcoder.ensure_h264(
+        src,
+        "proxy_src",
+        threads="1",
+        max_width=LONG_PROXY_MAX_WIDTH,
+        crf=LONG_PROXY_CRF,
+        low_priority=True,
+    )
+
+    assert proxy.is_file() and proxy.stat().st_size > 0
+    assert transcoder.cached_path_if_fresh(src, "proxy_src") == proxy
     await transcoder.close()

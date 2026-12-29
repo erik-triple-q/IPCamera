@@ -15,10 +15,17 @@ from ipcamera.infrastructure.ffmpeg_process import StderrTail, probe_video_codec
 
 logger = logging.getLogger(__name__)
 
-MAX_PREWARM_DURATION_SECONDS = 180.0
+MAX_PREWARM_DURATION_SECONDS = 3600.0
 MAX_SYNC_TRANSCODE_SECONDS = 120.0
+LONG_PROXY_DURATION_SECONDS = 180.0
+LONG_PROXY_MAX_WIDTH = 854
+LONG_PROXY_CRF = 28
+_DEFAULT_MAX_WIDTH = 1280
+_DEFAULT_CRF = 26
 _DEFAULT_MAX_CACHED_CLIPS = 100
 _BACKGROUND_THREADS = "2"
+_LONG_PROXY_THREADS = "1"
+_NICE_PRIORITY = "10"
 _STREAM_CHUNK_BYTES = 65536
 _HLS_SEGMENT_RE = re.compile(r"^seg_\d{5}\.ts$")
 _HLS_MAX_SESSIONS = 2
@@ -60,6 +67,11 @@ class ClipTranscoder:
         self._hls_sessions: dict[str, _HlsSession] = {}
         self._hls_lock = asyncio.Lock()
 
+    @property
+    def max_cached_clips(self) -> int:
+        """Maximum number of cached H.264 compat/proxy files retained on disk."""
+        return self._max_cached_clips
+
     def cached_path_if_fresh(self, source: Path, clip_id: str) -> Path | None:
         """Return the cached H.264 MP4 path if already present and up to date."""
         target = self._cache_dir / f"{clip_id}.mp4"
@@ -71,6 +83,9 @@ class ClipTranscoder:
         clip_id: str,
         *,
         threads: str | None = None,
+        max_width: int = _DEFAULT_MAX_WIDTH,
+        crf: int = _DEFAULT_CRF,
+        low_priority: bool = False,
     ) -> Path:
         """Return a cached H.264/AAC MP4 for ``source``, cancelling ffmpeg if all waiters leave."""
         target = self._cache_dir / f"{clip_id}.mp4"
@@ -80,7 +95,15 @@ class ClipTranscoder:
         job = self._active_jobs.get(clip_id)
         if job is None or job.task.done():
             task = asyncio.create_task(
-                self._run_cached_transcode(source, target, clip_id, threads=threads),
+                self._run_cached_transcode(
+                    source,
+                    target,
+                    clip_id,
+                    threads=threads,
+                    max_width=max_width,
+                    crf=crf,
+                    low_priority=low_priority,
+                ),
                 name=f"transcode-{clip_id}",
             )
             job = _TranscodeJob(task=task)
@@ -105,13 +128,23 @@ class ClipTranscoder:
         clip_id: str,
         *,
         threads: str | None = None,
+        max_width: int = _DEFAULT_MAX_WIDTH,
+        crf: int = _DEFAULT_CRF,
+        low_priority: bool = False,
     ) -> Path:
         await asyncio.to_thread(self._cache_dir.mkdir, parents=True, exist_ok=True)
         tmp_target = self._cache_dir / f".{clip_id}.tmp.mp4"
         async with self._slots:
             if await asyncio.to_thread(self._is_fresh, target, source):
                 return target
-            await self._transcode(source, tmp_target, threads=threads)
+            await self._transcode(
+                source,
+                tmp_target,
+                threads=threads,
+                max_width=max_width,
+                crf=crf,
+                low_priority=low_priority,
+            )
         await asyncio.to_thread(tmp_target.replace, target)
         await asyncio.to_thread(self._prune_cache)
         return target
@@ -273,17 +306,27 @@ class ClipTranscoder:
         clip_id: str,
         *,
         duration_seconds: float | None = None,
-    ) -> None:
-        """Queue a low-priority background pre-transcode for short HEVC clips."""
+    ) -> asyncio.Task[None] | None:
+        """Queue a low-priority background pre-transcode (or low-res proxy for long HEVC clips)."""
         if duration_seconds is not None and duration_seconds > MAX_PREWARM_DURATION_SECONDS:
-            return
-        if clip_id in self._warm_tasks:
-            return
-        task = asyncio.create_task(self._warm_clip(source, clip_id), name=f"warm-{clip_id}")
+            return None
+        if (existing := self._warm_tasks.get(clip_id)) is not None:
+            return existing
+        task = asyncio.create_task(
+            self._warm_clip(source, clip_id, duration_seconds=duration_seconds),
+            name=f"warm-{clip_id}",
+        )
         self._warm_tasks[clip_id] = task
         task.add_done_callback(lambda _t: self._warm_tasks.pop(clip_id, None))
+        return task
 
-    async def _warm_clip(self, source: Path, clip_id: str) -> None:
+    async def _warm_clip(
+        self,
+        source: Path,
+        clip_id: str,
+        *,
+        duration_seconds: float | None = None,
+    ) -> None:
         try:
             async with self._warm_lock:
                 if not await asyncio.to_thread(source.is_file):
@@ -293,8 +336,27 @@ class ClipTranscoder:
                     return
                 if await probe_video_codec(source) != "hevc":
                     return
-                await self.ensure_h264(source, clip_id, threads=_BACKGROUND_THREADS)
-                logger.info("Pre-transcoded HEVC clip %s for fast H.264 playback", clip_id)
+                is_long_proxy = (
+                    duration_seconds is not None and duration_seconds > LONG_PROXY_DURATION_SECONDS
+                )
+                if is_long_proxy:
+                    await self.ensure_h264(
+                        source,
+                        clip_id,
+                        threads=_LONG_PROXY_THREADS,
+                        max_width=LONG_PROXY_MAX_WIDTH,
+                        crf=LONG_PROXY_CRF,
+                        low_priority=True,
+                    )
+                    logger.info("Pre-transcoded long HEVC clip %s into H.264 proxy", clip_id)
+                else:
+                    await self.ensure_h264(
+                        source,
+                        clip_id,
+                        threads=_BACKGROUND_THREADS,
+                        low_priority=True,
+                    )
+                    logger.info("Pre-transcoded HEVC clip %s for fast H.264 playback", clip_id)
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -357,18 +419,23 @@ class ClipTranscoder:
         return t_stat.st_size > 0 and t_stat.st_mtime_ns >= source.stat().st_mtime_ns
 
     @staticmethod
-    def _video_encode_args(*, threads: str | None = None) -> list[str]:
+    def _video_encode_args(
+        *,
+        threads: str | None = None,
+        max_width: int = _DEFAULT_MAX_WIDTH,
+        crf: int = _DEFAULT_CRF,
+    ) -> list[str]:
         thread_args = ["-threads", threads] if threads else []
         return [
             "-vf",
-            "scale='min(1280,iw)':-2",
+            f"scale='min({max_width},iw)':-2",
             "-c:v",
             "libx264",
             "-preset",
             "ultrafast",
             *thread_args,
             "-crf",
-            "26",
+            str(crf),
             "-g",
             "30",
             "-pix_fmt",
@@ -385,9 +452,17 @@ class ClipTranscoder:
         target: Path,
         *,
         threads: str | None = None,
+        max_width: int = _DEFAULT_MAX_WIDTH,
+        crf: int = _DEFAULT_CRF,
+        low_priority: bool = False,
     ) -> None:
+        cmd_prefix = (
+            ["nice", "-n", _NICE_PRIORITY, "ffmpeg"]
+            if low_priority and shutil.which("nice") is not None
+            else ["ffmpeg"]
+        )
         proc = await asyncio.create_subprocess_exec(
-            "ffmpeg",
+            *cmd_prefix,
             "-hide_banner",
             "-loglevel",
             "error",
@@ -398,7 +473,7 @@ class ClipTranscoder:
             "0:v:0",
             "-map",
             "0:a:0?",
-            *self._video_encode_args(threads=threads),
+            *self._video_encode_args(threads=threads, max_width=max_width, crf=crf),
             "-c:a",
             "aac",
             "-b:a",

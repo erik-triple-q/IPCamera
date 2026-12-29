@@ -255,13 +255,17 @@ def create_app(
 
             async def _warm_recent_hevc() -> None:
                 await asyncio.sleep(5.0)
-                recent = await asyncio.to_thread(storage.list_recent, None, 5)
+                recent = await asyncio.to_thread(
+                    storage.list_recent, None, clip_transcoder.max_cached_clips
+                )
                 for recent_clip in recent:
-                    clip_transcoder.schedule_warm(
+                    task = clip_transcoder.schedule_warm(
                         recent_clip.file_path,
                         recent_clip.id,
                         duration_seconds=recent_clip.duration_seconds,
                     )
+                    if task is not None:
+                        await task
 
             warm_task = asyncio.create_task(_warm_recent_hevc(), name="compat-warm-recent")
         try:
