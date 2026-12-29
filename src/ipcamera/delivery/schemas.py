@@ -1,6 +1,7 @@
 """Delivery-layer Pydantic DTOs (never exposing raw RTSP credentials)."""
 
 from datetime import datetime
+from typing import Literal
 from urllib.parse import quote, unquote, urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -162,6 +163,7 @@ class SetupCameraQuickPatchIn(BaseModel):
     title: str | None = None
     enabled: bool | None = None
     notifications_enabled: bool | None = None
+    audio_mode: AudioMode | None = None
 
 
 class SetupCameraCreateIn(SetupCameraUpdateIn):
@@ -255,9 +257,17 @@ class ClipOut(BaseModel):
     peak_dbfs: float
     trigger_reason: str
     video_url: str
+    proxy_status: Literal["none", "building", "ready"] = "none"
+    proxy_size_bytes: int | None = None
 
     @classmethod
-    def from_domain(cls, clip: RecordingClip) -> ClipOut:
+    def from_domain(
+        cls,
+        clip: RecordingClip,
+        *,
+        proxy_status: Literal["none", "building", "ready"] = "none",
+        proxy_size_bytes: int | None = None,
+    ) -> ClipOut:
         """Convert a domain RecordingClip to a public DTO."""
         return cls(
             id=clip.id,
@@ -267,6 +277,8 @@ class ClipOut(BaseModel):
             peak_dbfs=clip.peak_dbfs,
             trigger_reason=clip.trigger_reason,
             video_url=f"/api/clips/{clip.id}/video",
+            proxy_status=proxy_status,
+            proxy_size_bytes=proxy_size_bytes,
         )
 
 

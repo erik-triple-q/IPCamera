@@ -177,12 +177,21 @@ class FfmpegClipRecorder:
     def effective_audio_mode(self, camera_id: str) -> str:
         """Resolve the active recording audio mode ('aac', 'copy', or 'off') for a camera."""
         configured = self._audio_mode_for(camera_id) if self._audio_mode_for else "auto"
-        effective = self.recording_audio_settings().mode if configured == "auto" else configured
-        if effective == "resample":
+        if configured == "off":
+            return "off"
+        if configured == "resample":
             return "aac"
-        if effective == "copy" and self._auto_modes.get(camera_id) == "resample":
-            return "aac"
-        return effective
+        probed = self._auto_modes.get(camera_id)
+        if configured == "copy":
+            return "aac" if probed == "resample" else "copy"
+        # configured == "auto"
+        global_mode = self.recording_audio_settings().mode
+        if global_mode == "off":
+            return "off"
+        if global_mode == "copy":
+            return "aac" if probed == "resample" else "copy"
+        # global_mode == "aac": use lossless copy when camera is probed as clean AAC
+        return "copy" if probed == "copy" else "aac"
 
     def _aac_fallback_args(self) -> tuple[str, ...]:
         return build_audio_args(self.recording_audio_settings(), camera_mode="resample")
@@ -190,14 +199,14 @@ class FfmpegClipRecorder:
     def _audio_args(self, camera_id: str) -> tuple[str, ...]:
         settings = self.recording_audio_settings()
         configured = self._audio_mode_for(camera_id) if self._audio_mode_for else "auto"
-        effective = settings.mode if configured == "auto" else configured
-        if effective == "copy" and self._auto_modes.get(camera_id) == "resample":
+        effective = self.effective_audio_mode(camera_id)
+        if configured == "copy" and effective == "aac":
             logger.warning(
                 "Falling back to AAC for %s: source audio is not MP4-compatible for copy",
                 camera_id,
             )
-            return build_audio_args(settings, camera_mode="resample")
-        return build_audio_args(settings, camera_mode=configured)
+        camera_mode = "resample" if effective == "aac" else effective
+        return build_audio_args(settings, camera_mode=camera_mode)
 
     async def start_buffer(self, camera_id: str, pre_roll_seconds: float) -> None:
         """Start a rolling pre-roll segment buffer in RAM/temp storage."""

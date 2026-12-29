@@ -21,7 +21,7 @@ class TriggerMode(StrEnum):
     AI_OR_VOLUME = "ai_or_volume"
 
 
-AudioMode = Literal["auto", "copy", "resample"]
+AudioMode = Literal["auto", "copy", "resample", "off"]
 RecordingAudioMode = Literal["aac", "copy", "off"]
 RecordingAudioSampleRate = Literal[8000, 16000, 24000, 48000]
 RecordingAudioBitrate = Literal["32k", "64k", "96k", "128k"]

@@ -18,7 +18,7 @@
   <link
     href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600;700&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap"
     rel="stylesheet" />
-  <link rel="stylesheet" href="/static/styles.css?v=61" />
+  <link rel="stylesheet" href="/static/styles.css?v=63" />
 </head>
 
 <body>
@@ -387,20 +387,20 @@
         <form class="settings-form-stack" id="recording-audio-form" novalidate autocomplete="off">
           <section class="settings-group">
             <div class="settings-group-head">
-              <h3 class="settings-group-title">Audio-codering</h3>
-              <p class="form-section-help">De pre-roll buffer bewaart de ruwe stream; pas bij het samenvoegen van de clip wordt audio één keer schoon naar AAC omgezet.</p>
+              <h3 class="settings-group-title">Standaard AAC-profiel</h3>
+              <p class="form-section-help">Bepaalt de standaardmodus en het AAC-profiel voor camera's die hercoderen. Camera's op <strong>Automatisch</strong> kopiëren schone AAC-audio direct en zetten andere streams (zoals 8 kHz G.711) naar dit profiel om.</p>
             </div>
             <div class="setup-form">
               <div class="field wide">
-                <label for="rec-audio-mode">Modus</label>
+                <label for="rec-audio-mode">Standaardmodus</label>
                 <select id="rec-audio-mode" name="mode" class="select-input">
-                  <option value="aac">AAC hercoderen (aanbevolen)</option>
+                  <option value="aac">Automatisch / AAC hercoderen (aanbevolen)</option>
                   <option value="copy">Origineel audiospoor kopiëren (alleen schone AAC)</option>
                   <option value="off">Geen geluid opnemen</option>
                 </select>
               </div>
               <div class="field" id="rec-audio-rate-wrap">
-                <label for="rec-audio-rate">Sample rate</label>
+                <label for="rec-audio-rate">Sample rate (bij AAC)</label>
                 <select id="rec-audio-rate" name="sample_rate" class="select-input">
                   <option value="8000">8 kHz (telefoon / G.711)</option>
                   <option value="16000">16 kHz (aanbevolen)</option>
@@ -409,7 +409,7 @@
                 </select>
               </div>
               <div class="field" id="rec-audio-bitrate-wrap">
-                <label for="rec-audio-bitrate">Bitrate (mono)</label>
+                <label for="rec-audio-bitrate">Bitrate (mono, bij AAC)</label>
                 <select id="rec-audio-bitrate" name="bitrate" class="select-input">
                   <option value="32k">32 kbps (compact)</option>
                   <option value="64k">64 kbps (aanbevolen)</option>
@@ -417,6 +417,16 @@
                   <option value="128k">128 kbps</option>
                 </select>
               </div>
+            </div>
+          </section>
+
+          <section class="settings-group">
+            <div class="settings-group-head">
+              <h3 class="settings-group-title">Audio per camera</h3>
+              <p class="form-section-help">Pas de opnamemodus per camera aan. Wijzigingen worden direct opgeslagen en gelden voor nieuwe opnames.</p>
+            </div>
+            <div id="rec-audio-cameras-list" class="info-cam-list">
+              <p class="empty-note">Camera's laden…</p>
             </div>
           </section>
 
@@ -540,7 +550,7 @@
   <script src="/static/display-preferences.js?v=1" defer></script>
   <script src="/static/audio-sensitivity.js?v=2" defer></script>
   <script src="/static/pwa.js?v=1" defer></script>
-  <script src="/static/settings.js?v=41" defer></script>
+  <script src="/static/settings.js?v=42" defer></script>
 </body>
 
 </html>

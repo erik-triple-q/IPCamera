@@ -2307,6 +2307,18 @@ code {
   color: var(--text-secondary);
 }
 
+.meta-pill-proxy {
+  background: color-mix(in srgb, var(--ok) 10%, var(--bg-surface));
+  border-color: color-mix(in srgb, var(--ok) 35%, var(--border-subtle));
+  color: var(--accent-teal);
+}
+
+.meta-pill-proxy-building {
+  background: color-mix(in srgb, var(--accent-amber) 10%, var(--bg-surface));
+  border-color: color-mix(in srgb, var(--accent-amber) 35%, var(--border-subtle));
+  color: var(--accent-amber);
+}
+
 /* Inline Accordion Video Player on Small Screens (<= 960px) */
 .clip-player-wrap.is-inline {
   height: auto;
@@ -4253,6 +4265,13 @@ button:active:not(:disabled),
   font-size: 0.76rem;
   font-weight: 600;
   color: var(--text-muted);
+}
+
+.rec-audio-cam-select {
+  width: auto;
+  min-width: 13.5rem;
+  max-width: 100%;
+  flex: 0 1 auto;
 }
 
 .empty-note {

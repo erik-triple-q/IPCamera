@@ -62,3 +62,4 @@ def test_summarize_probe_recommends_resample_for_g711_audio() -> None:
 
     assert result.recommended_audio_mode == "resample"
     assert result.audio_warning is not None
+    assert "48 kHz" not in result.audio_warning

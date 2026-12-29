@@ -10,6 +10,7 @@ import time
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal
 
 from ipcamera.infrastructure.ffmpeg_process import StderrTail, probe_video_codec
 
@@ -76,6 +77,46 @@ class ClipTranscoder:
         """Return the cached H.264 MP4 path if already present and up to date."""
         target = self._cache_dir / f"{clip_id}.mp4"
         return target if self._is_fresh(target, source) else None
+
+    def proxy_status(
+        self, source: Path, clip_id: str
+    ) -> tuple[Literal["none", "building", "ready"], int | None]:
+        """Return ``(status, size_bytes)`` for a clip's H.264 proxy in the compat cache."""
+        target = self._cache_dir / f"{clip_id}.mp4"
+        try:
+            if source.is_file() and self._is_fresh(target, source):
+                return ("ready", target.stat().st_size)
+        except OSError:
+            pass
+        tmp_target = self._cache_dir / f".{clip_id}.tmp.mp4"
+        if clip_id in self._active_jobs or tmp_target.is_file():
+            return ("building", None)
+        return ("none", None)
+
+    def cache_summary(self) -> dict[str, int | str | None]:
+        """Summarize H.264 proxy cache count, disk usage, and active background transcode."""
+        cached_count = 0
+        cache_size_bytes = 0
+        if self._cache_dir.is_dir():
+            for path in self._cache_dir.glob("*.mp4"):
+                if path.name.startswith("."):
+                    continue
+                try:
+                    cache_size_bytes += path.stat().st_size
+                    cached_count += 1
+                except FileNotFoundError:
+                    pass
+        active_clip_id = next(
+            (cid for cid, job in self._active_jobs.items() if not job.task.done()),
+            None,
+        )
+        return {
+            "cached_count": cached_count,
+            "max_cached_clips": self._max_cached_clips,
+            "cache_size_bytes": cache_size_bytes,
+            "active_clip_id": active_clip_id,
+            "queued_count": len(self._warm_tasks),
+        }
 
     async def ensure_h264(
         self,

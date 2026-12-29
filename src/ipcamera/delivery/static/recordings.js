@@ -137,6 +137,25 @@ function formatDayHeading(isoString) {
   });
 }
 
+function formatBytes(bytes) {
+  const n = Number(bytes || 0);
+  if (n >= 1024 * 1024 * 1024) return `${(n / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+  if (n >= 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+  if (n >= 1024) return `${Math.round(n / 1024)} KB`;
+  return `${n} B`;
+}
+
+function proxyMetaPill(clip) {
+  if (clip.proxy_status === "ready") {
+    const size = clip.proxy_size_bytes ? ` · ${formatBytes(clip.proxy_size_bytes)}` : "";
+    return `<span class="meta-pill meta-pill-proxy mono" title="H.264 proxy gereed voor direct spoelen">H.264 proxy${size}</span>`;
+  }
+  if (clip.proxy_status === "building") {
+    return `<span class="meta-pill meta-pill-proxy-building mono">Proxy wordt aangemaakt…</span>`;
+  }
+  return "";
+}
+
 function formatDuration(seconds) {
   const total = Math.max(0, Number(seconds || 0));
   if (total < 60) return `${total.toFixed(1)}s`;
@@ -377,10 +396,12 @@ function selectClip(clip, { autoplay = true } = {}) {
     clip.peak_dbfs > -89.9
       ? `<span class="meta-pill mono">piek ${clip.peak_dbfs.toFixed(1)} dBFS</span>`
       : "";
+  const proxyPill = proxyMetaPill(clip);
   clipPlayerMeta.innerHTML = `
     <span class="meta-pill mono">${localTime}</span>
     <span class="meta-pill mono">${formatDuration(clip.duration_seconds)}</span>
     ${peakPill}
+    ${proxyPill}
   `;
 }
 
@@ -467,7 +488,13 @@ function buildClipRow(clip, showDateInTime) {
   );
 
   const triggerInfo = formatTriggerReason(clip.trigger_reason);
-  const peakText = clip.peak_dbfs > -89.9 ? ` · ${clip.peak_dbfs.toFixed(1)} dBFS` : "";
+  const subParts = [];
+  if (clip.peak_dbfs > -89.9) subParts.push(`piek · ${clip.peak_dbfs.toFixed(1)} dBFS`);
+  if (clip.proxy_status === "ready") subParts.push("H.264 proxy");
+  else if (clip.proxy_status === "building") subParts.push("proxy bezig…");
+  const subLine = subParts.length
+    ? `<div class="clip-item-sub mono">${subParts.join(" · ")}</div>`
+    : "";
   li.innerHTML = `
     <div class="clip-item-row">
       <div class="clip-item-main">
@@ -478,7 +505,7 @@ function buildClipRow(clip, showDateInTime) {
             <span class="clip-duration-pill mono">${formatDuration(clip.duration_seconds)}</span>
           </div>
         </div>
-        ${peakText ? `<div class="clip-item-sub mono">piek${peakText}</div>` : ""}
+        ${subLine}
       </div>
       <button
         type="button"

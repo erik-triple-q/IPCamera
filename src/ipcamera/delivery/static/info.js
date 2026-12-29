@@ -18,9 +18,49 @@ function modeLabel(mode, effective, aacProfile) {
     effText = aacProfile || "AAC 16 kHz mono 64k";
   }
   if (mode === "auto" || !mode) {
-    return `Standaard → ${effText}`;
+    return `Automatisch → ${effText}`;
   }
   return effText;
+}
+
+function formatBytes(bytes) {
+  const n = Number(bytes || 0);
+  if (n >= 1024 * 1024 * 1024) return `${(n / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+  if (n >= 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+  if (n >= 1024) return `${Math.round(n / 1024)} KB`;
+  return `${n} B`;
+}
+
+function renderProxyCache(proxy) {
+  const el = document.getElementById("info-proxy-cache");
+  if (!el) return;
+  if (!proxy) {
+    el.innerHTML = `<p class="empty-note">Geen proxy-informatie beschikbaar.</p>`;
+    return;
+  }
+  const active = proxy.active_clip_id;
+  const queued = Number(proxy.queued_count || 0);
+  const badgeText = active ? "Bezig" : queued > 0 ? "Wachtrij" : "Gereed";
+  const statusText = active
+    ? `Omzetten: ${active}${queued > 1 ? ` (+${queued - 1} in wachtrij)` : ""}`
+    : queued > 0
+      ? `${queued} opname(s) in achtergrond-wachtrij`
+      : "Inactief (alle recente HEVC-opnames gecachet)";
+  el.innerHTML = `
+    <article class="info-cam-item">
+      <div class="info-cam-head">
+        <div class="info-cam-title-group">
+          <strong class="info-cam-title">${Number(proxy.cached_count || 0)} / ${Number(proxy.max_cached_clips || 100)} opnames gecachet</strong>
+        </div>
+        <span class="state-badge active-cam">${escapeHtml(badgeText)}</span>
+      </div>
+      <div class="info-cam-meta">
+        <div class="info-meta-kv"><span class="info-meta-k">Cache-grootte</span><code>${escapeHtml(formatBytes(proxy.cache_size_bytes))}</code></div>
+        <div class="info-meta-kv"><span class="info-meta-k">Status</span><span class="mono">${escapeHtml(statusText)}</span></div>
+        <div class="info-meta-kv"><span class="info-meta-k">Profiel</span><code>Kort ≤ 3m: max 1280px · Lang &gt; 3m: max 854px (nice +10)</code></div>
+      </div>
+    </article>
+  `;
 }
 
 async function loadInfo() {
@@ -29,9 +69,11 @@ async function loadInfo() {
     const res = await fetch("/api/info");
     if (!res.ok) {
       container.innerHTML = `<p class="empty-note">Kon systeeminformatie niet laden (${res.status}).</p>`;
+      renderProxyCache(null);
       return;
     }
     const data = await res.json();
+    renderProxyCache(data.proxy_cache);
     const cams = data.cameras || [];
     if (!cams.length) {
       container.innerHTML = `<p class="empty-note">Geen actieve camera's gevonden.</p>`;

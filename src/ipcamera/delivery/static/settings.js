@@ -261,6 +261,7 @@ function showPanel(view, { scrollMobile = false } = {}) {
   addCameraPanel.classList.toggle("hidden", view !== "add");
   notificationsPanel.classList.toggle("hidden", view !== "notifications");
   if (recAudioPanel) recAudioPanel.classList.toggle("hidden", view !== "recording-audio");
+  if (view === "recording-audio") refreshRecordingAudioInfo();
   if (storagePanel) storagePanel.classList.toggle("hidden", view !== "storage");
   displayPanel.classList.toggle("hidden", view !== "display");
   syncSettingsPlacement();
@@ -797,9 +798,10 @@ function renderCameraDetail() {
             <div class="field">
               <label for="conn-audio-${escapeHtml(cam.id)}">Audio-verwerking bij opname</label>
               <select id="conn-audio-${escapeHtml(cam.id)}" name="audio_mode" class="select-input">
-                <option value="auto" ${cam.audio_mode === "auto" || !cam.audio_mode ? "selected" : ""}>Standaard (volgt Opname-audio)</option>
+                <option value="auto" ${cam.audio_mode === "auto" || !cam.audio_mode ? "selected" : ""}>Automatisch (aanbevolen)</option>
                 <option value="resample" ${cam.audio_mode === "resample" ? "selected" : ""}>Altijd AAC hercoderen</option>
                 <option value="copy" ${cam.audio_mode === "copy" ? "selected" : ""}>Origineel audiospoor kopiëren</option>
+                <option value="off" ${cam.audio_mode === "off" ? "selected" : ""}>Geen geluid (uit)</option>
               </select>
             </div>
             <div class="field">
@@ -1372,6 +1374,7 @@ async function loadSetupCameras() {
   }
 
   renderSidebarNav();
+  renderRecordingAudioCameras();
   if (activeView === "camera") {
     renderCameraDetail();
   }
@@ -1718,6 +1721,9 @@ const recAudioForm = document.getElementById("recording-audio-form");
 const recAudioSummary = document.getElementById("rec-audio-summary");
 const recAudioMsg = document.getElementById("rec-audio-msg");
 const recAudioAutosavePill = document.getElementById("rec-audio-autosave-pill");
+const recAudioCamerasList = document.getElementById("rec-audio-cameras-list");
+const recAudioInfoByCam = new Map();
+let recAudioResampleProfile = "AAC 16 kHz mono 64k";
 
 function updateRecAudioSummary(s) {
   if (!recAudioSummary) return;
@@ -1727,16 +1733,96 @@ function updateRecAudioSummary(s) {
     recAudioSummary.textContent = "Origineel kopiëren";
   } else {
     const khz = Math.round(Number(s.sample_rate || 16000) / 1000);
-    recAudioSummary.textContent = `AAC · ${khz} kHz · ${s.bitrate}`;
+    recAudioSummary.textContent = `Auto / AAC · ${khz} kHz · ${s.bitrate}`;
   }
 }
 
 function syncRecAudioFieldVisibility() {
   if (!recAudioForm) return;
-  const isAac = recAudioForm.querySelector('select[name="mode"]').value === "aac";
+  const isOff = recAudioForm.querySelector('select[name="mode"]').value === "off";
   for (const id of ["rec-audio-rate-wrap", "rec-audio-bitrate-wrap"]) {
     const el = document.getElementById(id);
-    if (el) el.classList.toggle("hidden", !isAac);
+    if (el) el.classList.toggle("hidden", isOff);
+  }
+}
+
+function effectiveAudioLabel(effective, profile) {
+  if (effective === "off") return "geen geluid (uit)";
+  if (effective === "copy") return "bron kopiëren (copy)";
+  return profile || recAudioResampleProfile;
+}
+
+function renderRecordingAudioCameras() {
+  if (!recAudioCamerasList) return;
+  if (!loadedCameras.length) {
+    recAudioCamerasList.innerHTML = `<p class="empty-note">Geen camera's geconfigureerd.</p>`;
+    return;
+  }
+  recAudioCamerasList.innerHTML = loadedCameras
+    .map((cam) => {
+      const info = recAudioInfoByCam.get(cam.id);
+      const mode = cam.audio_mode || "auto";
+      const srcAudio = info?.audio_codec
+        ? `${info.audio_codec}${info.audio_sample_rate ? ` (${info.audio_sample_rate} Hz)` : ""}`
+        : cam.enabled
+          ? "Nog niet doorgemeten"
+          : "Camera uitgeschakeld";
+      const activeText = info?.effective_audio_mode
+        ? effectiveAudioLabel(info.effective_audio_mode, recAudioResampleProfile)
+        : mode === "off"
+          ? "geen geluid (uit)"
+          : mode === "copy"
+            ? "bron kopiëren (copy)"
+            : recAudioResampleProfile;
+      const warnHtml =
+        info?.audio_warning && mode !== "off"
+          ? `<div class="setup-msg warn">${escapeHtml(info.audio_warning)}</div>`
+          : "";
+      return `
+        <article class="info-cam-item">
+          <div class="info-cam-head">
+            <div class="info-cam-title-group">
+              <strong class="info-cam-title">${escapeHtml(cameraDisplayTitle(cam))}</strong>
+              ${cameraDeviceTagHtml(cam)}
+              ${!cam.enabled ? `<span class="state-badge">Uit</span>` : ""}
+            </div>
+            <select
+              class="select-input rec-audio-cam-select"
+              data-camera-audio-mode="${escapeHtml(cam.id)}"
+              aria-label="Opname-audio voor ${escapeHtml(cameraDisplayTitle(cam))}"
+            >
+              <option value="auto" ${mode === "auto" ? "selected" : ""}>Automatisch (aanbevolen)</option>
+              <option value="resample" ${mode === "resample" ? "selected" : ""}>Altijd AAC hercoderen</option>
+              <option value="copy" ${mode === "copy" ? "selected" : ""}>Origineel kopiëren (copy)</option>
+              <option value="off" ${mode === "off" ? "selected" : ""}>Geen geluid (uit)</option>
+            </select>
+          </div>
+          <div class="info-cam-meta">
+            <div class="info-meta-kv"><span class="info-meta-k">Bron-audio</span><code>${escapeHtml(srcAudio)}</code></div>
+            <div class="info-meta-kv"><span class="info-meta-k">Actief</span><code>${escapeHtml(activeText)}</code></div>
+          </div>
+          ${warnHtml}
+        </article>
+      `;
+    })
+    .join("");
+}
+
+async function refreshRecordingAudioInfo() {
+  try {
+    const res = await fetch("/api/info");
+    if (!res.ok) return;
+    const data = await res.json();
+    recAudioInfoByCam.clear();
+    if (data.audio_resample_profile) {
+      recAudioResampleProfile = data.audio_resample_profile;
+    }
+    for (const row of data.cameras || []) {
+      recAudioInfoByCam.set(row.id, row);
+    }
+    renderRecordingAudioCameras();
+  } catch {
+    // Non-fatal: per-camera selectors still work without probe details
   }
 }
 
@@ -1750,6 +1836,7 @@ async function loadRecordingAudioSettings() {
   recAudioForm.querySelector('select[name="bitrate"]').value = s.bitrate || "64k";
   syncRecAudioFieldVisibility();
   updateRecAudioSummary(s);
+  await refreshRecordingAudioInfo();
 }
 
 async function saveRecordingAudioSettings() {
@@ -1769,7 +1856,42 @@ async function saveRecordingAudioSettings() {
   }
   const saved = await res.json();
   updateRecAudioSummary(saved);
+  await refreshRecordingAudioInfo();
   return saved;
+}
+
+if (recAudioCamerasList) {
+  recAudioCamerasList.addEventListener("change", async (e) => {
+    const select = e.target.closest("select[data-camera-audio-mode]");
+    if (!select) return;
+    const camId = select.dataset.cameraAudioMode;
+    const audioMode = select.value;
+    select.disabled = true;
+    if (recAudioAutosavePill) recAudioAutosavePill.textContent = "Opslaan…";
+    try {
+      const res = await fetch(`/api/setup/cameras/${encodeURIComponent(camId)}/quick`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ audio_mode: audioMode }),
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.detail || "Fout bij opslaan van camera-audio");
+      }
+      const updated = await res.json();
+      const idx = loadedCameras.findIndex((c) => c.id === camId);
+      if (idx >= 0) loadedCameras[idx] = updated;
+      const connSelect = document.getElementById(`conn-audio-${camId}`);
+      if (connSelect) connSelect.value = updated.audio_mode;
+      await refreshRecordingAudioInfo();
+      if (recAudioAutosavePill) recAudioAutosavePill.textContent = "Opgeslagen ✓";
+    } catch (err) {
+      if (recAudioAutosavePill) recAudioAutosavePill.textContent = "Fout";
+      setBanner(recAudioMsg, err.message, "error");
+    } finally {
+      select.disabled = false;
+    }
+  });
 }
 
 if (recAudioForm) {
@@ -1784,9 +1906,11 @@ if (recAudioForm) {
       setBanner(recAudioMsg, err.message, "error");
     }
   };
-  recAudioForm.querySelectorAll("select, input").forEach((el) => {
-    el.addEventListener("change", autoSaveRecAudio);
-  });
+  recAudioForm
+    .querySelectorAll('#rec-audio-mode, #rec-audio-rate, #rec-audio-bitrate')
+    .forEach((el) => {
+      el.addEventListener("change", autoSaveRecAudio);
+    });
   recAudioForm.addEventListener("submit", async (e) => {
     e.preventDefault();
     setBanner(recAudioMsg, "Opslaan…");

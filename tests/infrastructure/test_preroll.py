@@ -160,6 +160,20 @@ def test_audio_args_respects_global_settings_and_camera_overrides(tmp_path: Path
     assert build_audio_args(RecordingAudioSettings(mode="copy")) == ("-c:a", "copy")
     assert build_audio_args(RecordingAudioSettings()) == expected_default_aac
 
+    # Smart auto: probed clean AAC camera uses lossless copy; G.711 camera resamples to AAC
+    cfg[0] = RecordingAudioSettings(mode="aac", sample_rate=16000, bitrate="64k")
+    rec.set_auto_audio_mode("cam_reolink", "copy")
+    rec.set_auto_audio_mode("cam_foscam", "resample")
+    assert rec.effective_audio_mode("cam_reolink") == "copy"
+    assert rec._audio_args("cam_reolink") == ("-c:a", "copy")
+    assert rec.effective_audio_mode("cam_foscam") == "aac"
+    assert rec._audio_args("cam_foscam") == expected_default_aac
+
+    # Per-camera 'off' mutes recording audio regardless of global AAC setting
+    modes["cam_muted"] = "off"
+    assert rec.effective_audio_mode("cam_muted") == "off"
+    assert rec._audio_args("cam_muted") == ("-an",)
+
 
 async def test_buffered_manual_recording_flushes_chunk_through_buffer(tmp_path: Path) -> None:
     class FixedClock:

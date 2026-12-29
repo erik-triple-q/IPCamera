@@ -427,6 +427,7 @@ def create_app(
                 }
             )
         rec_audio = recording_audio_state[0]
+        proxy_cache = await asyncio.to_thread(clip_transcoder.cache_summary)
         return {
             "cameras": camera_rows,
             "recording_audio": RecordingAudioSettingsOut.from_domain(rec_audio).model_dump(),
@@ -434,6 +435,7 @@ def create_app(
                 f"AAC {rec_audio.sample_rate // 1000} kHz mono {rec_audio.bitrate}"
             ),
             "audio_copy_profile": "copy (originele AAC stream zonder hercodering)",
+            "proxy_cache": proxy_cache,
         }
 
     @app.get("/api/setup/cameras")
@@ -544,6 +546,8 @@ def create_app(
             updates["enabled"] = payload.enabled
         if payload.notifications_enabled is not None:
             updates["notifications_enabled"] = payload.notifications_enabled
+        if payload.audio_mode is not None:
+            updates["audio_mode"] = payload.audio_mode
 
         updated = cam.model_copy(update=updates)
         await asyncio.to_thread(camera_repo.upsert, updated)
@@ -952,8 +956,21 @@ def create_app(
 
     @app.get("/api/clips")
     async def list_clips(camera_id: str | None = None, limit: int | None = None) -> list[ClipOut]:
-        clips = await asyncio.to_thread(storage.list_recent, camera_id=camera_id, limit=limit)
-        return [ClipOut.from_domain(c) for c in clips]
+        def _load_with_proxy() -> list[ClipOut]:
+            clips = storage.list_recent(camera_id=camera_id, limit=limit)
+            result: list[ClipOut] = []
+            for clip in clips:
+                status, size_bytes = clip_transcoder.proxy_status(clip.file_path, clip.id)
+                result.append(
+                    ClipOut.from_domain(
+                        clip,
+                        proxy_status=status,
+                        proxy_size_bytes=size_bytes,
+                    )
+                )
+            return result
+
+        return await asyncio.to_thread(_load_with_proxy)
 
     async def _await_or_disconnect[T](
         request: Request, coro: Coroutine[object, object, T]

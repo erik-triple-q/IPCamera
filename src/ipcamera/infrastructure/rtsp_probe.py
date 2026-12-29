@@ -97,7 +97,7 @@ def summarize_probe(data: dict[str, Any]) -> ProbeResult:
             ):
                 audio_warning = (
                     "Lage audiokwaliteit (8 kHz/telefonie) — zet audio in de camera zelf "
-                    "bij voorkeur op AAC; opname wordt nu opgeschaald naar 48 kHz AAC."
+                    "bij voorkeur op AAC; opname wordt automatisch naar AAC omgezet."
                 )
         else:
             parts.append(f"{kind}: {codec}")

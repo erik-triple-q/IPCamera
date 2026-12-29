@@ -475,6 +475,16 @@ def test_recording_audio_settings_roundtrip(tmp_path: Path) -> None:
         assert reloaded.status_code == 200
         assert reloaded.json() == updated.json()
 
+        # Per-camera audio_mode quick patch supports 'off' and reflects immediately in /api/info
+        patch_res = client.patch("/api/setup/cameras/cam_front/quick", json={"audio_mode": "off"})
+        assert patch_res.status_code == 200
+        assert patch_res.json()["audio_mode"] == "off"
+
+        info_res = client.get("/api/info")
+        assert info_res.status_code == 200
+        assert info_res.json()["cameras"][0]["audio_mode"] == "off"
+        assert info_res.json()["cameras"][0]["effective_audio_mode"] == "off"
+
 
 def test_storage_settings_roundtrip_and_validation(tmp_path: Path) -> None:
     with _make_client(tmp_path) as client:
@@ -657,7 +667,7 @@ def test_html_pages_share_consistent_pwa_meta_tags(tmp_path: Path) -> None:
             assert '<meta name="theme-color" content="#06335a"' in html, route
             assert '<meta name="apple-mobile-web-app-title" content="IPCamera"' in html, route
             assert 'name="apple-mobile-web-app-status-bar-style"' in html, route
-            assert "/static/styles.css?v=61" in html, route
+            assert "/static/styles.css?v=63" in html, route
             assert "/static/pwa.js" in html, route
 
 
@@ -891,3 +901,33 @@ def test_setup_test_connection_reports_video_profile_and_keyframe_advice(
     assert body["video_codec"] == "hevc"
     assert body["keyframe_interval_seconds"] == 6.0
     assert body["keyframe_warning"] == "Keyframe-interval is 6.0s"
+
+
+def test_api_exposes_proxy_status_on_clips_and_cache_summary_on_info(tmp_path: Path) -> None:
+    _clip_with_video(tmp_path, "hevc_proxy", "hevc")
+    cache_dir = tmp_path / "data" / "compat_cache"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+
+    with _make_client(tmp_path) as client:
+        before = client.get("/api/clips").json()
+        assert before[0]["proxy_status"] == "none"
+        assert before[0]["proxy_size_bytes"] is None
+
+        # Simulate an active build temp file
+        tmp_file = cache_dir / ".hevc_proxy.tmp.mp4"
+        tmp_file.write_bytes(b"partial")
+        building = client.get("/api/clips").json()
+        assert building[0]["proxy_status"] == "building"
+
+        # Simulate finished proxy file newer than source
+        tmp_file.unlink()
+        ready_file = cache_dir / "hevc_proxy.mp4"
+        ready_file.write_bytes(b"x" * 2048)
+        after = client.get("/api/clips").json()
+        assert after[0]["proxy_status"] == "ready"
+        assert after[0]["proxy_size_bytes"] == 2048
+
+        info = client.get("/api/info").json()
+        assert info["proxy_cache"]["cached_count"] == 1
+        assert info["proxy_cache"]["cache_size_bytes"] == 2048
+        assert info["proxy_cache"]["max_cached_clips"] == 100
