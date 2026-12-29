@@ -60,12 +60,13 @@ The composition root is `create_app()` in `src/ipcamera/delivery/app.py`.
 
 1. The vision monitor fetches JPEG frames from go2rtc's sub stream at `poll_interval_seconds`.
 2. A NumPy frame-difference check gates further work; a still scene costs almost no CPU.
-3. On motion, YOLO11n (ONNX, 320×320) runs and a detection must persist for `min_consecutive_frames` before it triggers.
+3. On motion, YOLO11n (ONNX, 416×416) runs and a detection must persist for `min_consecutive_frames` before it triggers.
 
 ### Recording
 
 - Per enabled camera, FFmpeg continuously writes short keyframe-aligned Matroska (`.mkv`) segments into a RAM-backed ring buffer (`/dev/shm` when available) with `-c copy` (zero audio or video re-encoding while idle).
-- On a trigger, the recorder harvests the segments covering `pre_roll_seconds`, keeps recording, and concatenates them into one MP4 under `recordings/<camera_id>/` with `-c:v copy` (video is never re-encoded) and a single clean AAC audio encode pass (configurable under **Instellingen → Opname-audio** or via `IPCAM_RECORDING_AUDIO_*`).
+- On a trigger, the recorder harvests the segments covering `pre_roll_seconds`, keeps recording, and concatenates them into one MP4 under `recordings/<camera_id>/` with `-c:v copy` (video is never re-encoded) and a single clean AAC audio encode pass (configurable under **Instellingen → Opname-audio** or via `IPCAM_RECORDING_AUDIO_*`). Short triggered clips keep intermediate parts in `/dev/shm` via zero-copy rename (when free space exceeds 40%, < 60s, < 64 MiB) and spill automatically to disk when exceeded.
+- On-demand H.264 compatibility proxies for HEVC clips are stored under `recordings/.compat_cache` (`IPCAM_COMPAT_CACHE_DIR`) and are built lazily by default (`IPCAM_AUTO_WARM_PROXIES=false`).
 - Audio, vision and manual triggers share one active recording per camera; a manual **Stop** always produces its own clip.
 - A notification is sent only when a new recording actually starts, rate-limited by a cooldown.
 

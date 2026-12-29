@@ -6,6 +6,7 @@ import hmac
 import logging
 import re
 import shutil
+import threading
 from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -167,13 +168,15 @@ def create_app(
     broadcaster = AudioStatusBroadcaster()
     login_limiter = LoginRateLimiter()
     active_stream_ws = [0]
-    clip_transcoder = ClipTranscoder(cache_dir=cfg.data_dir / "compat_cache")
+    compat_cache_dir = cfg.compat_cache_dir or (cfg.recordings_dir / ".compat_cache")
+    clip_transcoder = ClipTranscoder(cache_dir=compat_cache_dir)
     app_loop: list[asyncio.AbstractEventLoop | None] = [None]
     maintenance_ref: list[MaintenanceService | None] = [None]
     disk_check_task: list[asyncio.Task[object] | None] = [None]
 
     def _schedule_post_clip_work(file_path: Path, clip_id: str, duration_seconds: float) -> None:
-        clip_transcoder.schedule_warm(file_path, clip_id, duration_seconds=duration_seconds)
+        if cfg.auto_warm_proxies:
+            clip_transcoder.schedule_warm(file_path, clip_id, duration_seconds=duration_seconds)
         maint = maintenance_ref[0]
         if maint is None:
             return
@@ -221,8 +224,9 @@ def create_app(
         audio_mode_for=lambda cid: c.audio_mode if (c := camera_repo.get(cid)) else "auto",
         recording_audio_for=lambda: recording_audio_state[0],
     )
-    classifier = YamnetOnnxClassifier(cfg.models_dir)
-    vision_detector = YoloOnnxDetector(cfg.models_dir)
+    ai_inference_lock = threading.Lock()
+    classifier = YamnetOnnxClassifier(cfg.models_dir, inference_lock=ai_inference_lock)
+    vision_detector = YoloOnnxDetector(cfg.models_dir, inference_lock=ai_inference_lock)
     notifier = NotificationDispatcher(
         load_settings=storage.load_notification_settings,
         snapshot_source=go2rtc,
@@ -279,6 +283,7 @@ def create_app(
         if start_monitor:
             go2rtc.set_hardware_encoding(await detect_hardware_encoding())
             await go2rtc.sync_streams(cameras)
+            await asyncio.to_thread(janitor.purge_orphan_preroll_dirs, set())
             for cam in cameras:
                 monitor.start_camera(cam)
                 vision_monitor.start_camera(cam)
@@ -307,7 +312,8 @@ def create_app(
                     if task is not None:
                         await task
 
-            warm_task = asyncio.create_task(_warm_recent_hevc(), name="compat-warm-recent")
+            if cfg.auto_warm_proxies:
+                warm_task = asyncio.create_task(_warm_recent_hevc(), name="compat-warm-recent")
         try:
             yield
         finally:
@@ -317,6 +323,7 @@ def create_app(
                     with contextlib.suppress(asyncio.CancelledError):
                         await bg_task
             await clip_transcoder.close()
+            await go2rtc.close()
             await monitor.stop_all()
             await vision_monitor.stop_all()
 
@@ -684,7 +691,7 @@ def create_app(
         updated = cam.model_copy(update=updates)
         await asyncio.to_thread(camera_repo.upsert, updated)
         if start_monitor:
-            if updated.enabled != cam.enabled:
+            if updated.enabled != cam.enabled or updated.audio_mode != cam.audio_mode:
                 await go2rtc.sync_streams(camera_repo.list_all())
                 await monitor.restart_camera(updated)
                 await vision_monitor.restart_camera(updated)
@@ -1027,11 +1034,7 @@ def create_app(
             rec_dir = cfg.recordings_dir
             target = rec_dir if rec_dir.exists() else Path(".")
             usage = shutil.disk_usage(target)
-            rec_bytes = (
-                sum(p.stat().st_size for p in rec_dir.rglob("*.mp4") if p.is_file())
-                if rec_dir.exists()
-                else 0
-            )
+            rec_bytes = storage.get_total_recordings_bytes()
             counts = storage.get_clip_counts()
             used_pct = round((usage.used / usage.total) * 100.0, 1) if usage.total > 0 else 0.0
             gib = 1024**3
@@ -1110,16 +1113,11 @@ def create_app(
         cam = camera_repo.get(src)
         if cam is None or not cam.enabled:
             raise HTTPException(status_code=404, detail="Camera not found or disabled")
-        async with httpx.AsyncClient(base_url=cfg.go2rtc_url, timeout=35.0) as client:
-            try:
-                resp = await client.get(
-                    "/api/stream.m3u8",
-                    params={"src": browser_stream_name(cam, quality)},
-                )
-                resp.raise_for_status()
-            except httpx.HTTPError as exc:
-                logger.warning("go2rtc HLS master failed for %s: %s", src, type(exc).__name__)
-                raise HTTPException(status_code=502, detail="Upstream stream error") from exc
+        try:
+            resp = await go2rtc.hls_master(browser_stream_name(cam, quality))
+        except httpx.HTTPError as exc:
+            logger.warning("go2rtc HLS master failed for %s: %s", src, type(exc).__name__)
+            raise HTTPException(status_code=502, detail="Upstream stream error") from exc
         return Response(
             content=resp.content,
             media_type=resp.headers.get("content-type", "application/vnd.apple.mpegurl"),
@@ -1137,21 +1135,16 @@ def create_app(
         params = {
             k: v for k, v in request.query_params.items() if k in _GO2RTC_HLS_ALLOWED_PARAMS
         }
-        async with httpx.AsyncClient(base_url=cfg.go2rtc_url, timeout=35.0) as client:
-            try:
-                resp = await client.get(
-                    f"/api/hls/{subpath}",
-                    params=params,
-                )
-                resp.raise_for_status()
-            except httpx.HTTPStatusError as exc:
-                raise HTTPException(
-                    status_code=exc.response.status_code,
-                    detail="HLS segment or session not found",
-                ) from exc
-            except httpx.HTTPError as exc:
-                logger.warning("go2rtc HLS segment failed: %s", type(exc).__name__)
-                raise HTTPException(status_code=502, detail="Upstream stream error") from exc
+        try:
+            resp = await go2rtc.hls_segment(subpath, params)
+        except httpx.HTTPStatusError as exc:
+            raise HTTPException(
+                status_code=exc.response.status_code,
+                detail="HLS segment or session not found",
+            ) from exc
+        except httpx.HTTPError as exc:
+            logger.warning("go2rtc HLS segment failed: %s", type(exc).__name__)
+            raise HTTPException(status_code=502, detail="Upstream stream error") from exc
         return Response(
             content=resp.content,
             media_type=resp.headers.get("content-type", "application/octet-stream"),

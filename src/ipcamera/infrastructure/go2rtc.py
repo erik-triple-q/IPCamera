@@ -40,7 +40,11 @@ def _forced_h264_streams(cam: Camera) -> dict[str, list[str]]:
     }
 
 
-def _camera_streams(cam: Camera, hardware_encoding: bool) -> dict[str, list[str]]:
+def _camera_streams(
+    cam: Camera,
+    hardware_encoding: bool,
+    rtsp_port: int = 8554,
+) -> dict[str, list[str]]:
     """Return go2rtc sources per stream name for one camera.
 
     go2rtc gives every consumer the first source whose codecs it accepts: RTSP consumers
@@ -58,7 +62,7 @@ def _camera_streams(cam: Camera, hardware_encoding: bool) -> dict[str, list[str]
     if cam.sub_rtsp_url:
         main_sources = [
             cam.rtsp_url,
-            cam.sub_rtsp_url,
+            f"rtsp://127.0.0.1:{rtsp_port}/{sub_name}",
             f"ffmpeg:{cam.id}#audio=aac",
             f"ffmpeg:{sub_name}{h264}",
         ]
@@ -83,7 +87,7 @@ def build_go2rtc_config_yaml(
     streams: dict[str, list[str]] = {}
     for cam in cameras:
         if cam.enabled:
-            streams.update(_camera_streams(cam, hardware_encoding))
+            streams.update(_camera_streams(cam, hardware_encoding, rtsp_port))
 
     # go2rtc's API and RTSP relay have no authentication and expose camera credentials;
     # only the app (via its authenticated proxy) and local FFmpeg consumers may reach them.
@@ -92,6 +96,9 @@ def build_go2rtc_config_yaml(
         "api": {"listen": "127.0.0.1:1984"},
         "rtsp": {"listen": f"127.0.0.1:{rtsp_port}"},
         "webrtc": {"listen": ":8555"},
+        "ffmpeg": {
+            "h264": "-codec:v libx264 -g:v 30 -preset:v ultrafast -tune:v zerolatency -threads 2"
+        },
         "streams": streams,
     }
     return yaml.safe_dump(payload, sort_keys=False)
@@ -155,6 +162,22 @@ class Go2RtcClient:
         self._config_path = config_path
         self._rtsp_port = rtsp_port
         self._hardware_encoding = hardware_encoding
+        self._client: httpx.AsyncClient | None = None
+
+    def _get_client(self) -> httpx.AsyncClient:
+        if self._client is None or self._client.is_closed:
+            self._client = httpx.AsyncClient(
+                base_url=self._base_url,
+                limits=httpx.Limits(max_keepalive_connections=16, max_connections=32),
+            )
+        return self._client
+
+    async def close(self) -> None:
+        """Close the reusable HTTP client pool."""
+        if self._client is not None:
+            client, self._client = self._client, None
+            if not client.is_closed:
+                await client.aclose()
 
     def set_hardware_encoding(self, enabled: bool) -> None:
         """Use a hardware H.264 encoder for browser transcode fallbacks."""
@@ -167,26 +190,25 @@ class Go2RtcClient:
         )
         if not changed:
             return
-        async with httpx.AsyncClient(base_url=self._base_url, timeout=5.0) as client:
-            try:
-                resp = await client.post("/api/restart")
-                resp.raise_for_status()
-            except httpx.HTTPError as exc:
-                logger.warning(
-                    "Could not reload go2rtc after config update: %s", type(exc).__name__
-                )
+        try:
+            resp = await self._get_client().post("/api/restart", timeout=5.0)
+            resp.raise_for_status()
+        except httpx.HTTPError as exc:
+            logger.warning(
+                "Could not reload go2rtc after config update: %s", type(exc).__name__
+            )
 
     async def webrtc_offer(self, camera_id: str, sdp_offer: str) -> str:
         """Forward a browser SDP offer to go2rtc and return the SDP answer."""
-        async with httpx.AsyncClient(base_url=self._base_url, timeout=10.0) as client:
-            resp = await client.post(
-                "/api/webrtc",
-                params={"src": camera_id},
-                content=sdp_offer,
-                headers={"Content-Type": "application/sdp"},
-            )
-            resp.raise_for_status()
-            return resp.text
+        resp = await self._get_client().post(
+            "/api/webrtc",
+            params={"src": camera_id},
+            content=sdp_offer,
+            headers={"Content-Type": "application/sdp"},
+            timeout=10.0,
+        )
+        resp.raise_for_status()
+        return resp.text
 
     def mp4_stream_url(self, camera_id: str) -> str:
         """Return go2rtc fMP4 stream URL for browser fallback playback."""
@@ -194,10 +216,33 @@ class Go2RtcClient:
 
     async def fetch_snapshot(self, stream_name: str) -> bytes | None:
         """Fetch a single JPEG frame from go2rtc for vision object detection."""
-        async with httpx.AsyncClient(base_url=self._base_url, timeout=3.0) as client:
-            try:
-                resp = await client.get("/api/frame.jpeg", params={"src": stream_name})
-                resp.raise_for_status()
-                return resp.content
-            except httpx.HTTPError:
-                return None
+        try:
+            resp = await self._get_client().get(
+                "/api/frame.jpeg",
+                params={"src": stream_name},
+                timeout=3.0,
+            )
+            resp.raise_for_status()
+            return resp.content
+        except httpx.HTTPError:
+            return None
+
+    async def hls_master(self, stream_name: str) -> httpx.Response:
+        """Fetch the HLS master playlist for a stream via the pooled client."""
+        resp = await self._get_client().get(
+            "/api/stream.m3u8",
+            params={"src": stream_name},
+            timeout=35.0,
+        )
+        resp.raise_for_status()
+        return resp
+
+    async def hls_segment(self, subpath: str, params: dict[str, str]) -> httpx.Response:
+        """Fetch an HLS playlist or segment via the pooled client."""
+        resp = await self._get_client().get(
+            f"/api/hls/{subpath}",
+            params=params,
+            timeout=35.0,
+        )
+        resp.raise_for_status()
+        return resp

@@ -876,6 +876,8 @@ function checkAllStreamsAndWakeLock() {
   for (const stream of activeStreams.values()) {
     stream.checkHealth();
   }
+  loadStorageSummary();
+  loadRecentActivity();
 }
 
 document.addEventListener("visibilitychange", checkAllStreamsAndWakeLock);
@@ -2089,6 +2091,7 @@ loadCameras().then(() => {
 });
 connectAudioWs();
 setInterval(() => {
+  if (document.hidden) return;
   loadStorageSummary();
   loadRecentActivity();
 }, 30000);

@@ -174,3 +174,96 @@ async def test_transcode_low_priority_proxy_produces_seekable_h264_mp4(tmp_path:
     assert proxy.is_file() and proxy.stat().st_size > 0
     assert transcoder.cached_path_if_fresh(src, "proxy_src") == proxy
     await transcoder.close()
+
+
+async def test_clip_transcoder_defaults_to_single_concurrent_slot(tmp_path: Path) -> None:
+    transcoder = ClipTranscoder(cache_dir=tmp_path / "cache")
+    assert transcoder._slots._value == 1
+    await transcoder.close()
+
+
+async def test_prune_idle_hls_evicts_expired_sessions_and_keeps_recent(tmp_path: Path) -> None:
+    from ipcamera.infrastructure.clip_transcoder import _HLS_IDLE_TTL_SECONDS, _HlsSession
+
+    transcoder = ClipTranscoder(cache_dir=tmp_path / "cache")
+    old_dir = tmp_path / "cache" / "hls" / "old_clip"
+    fresh_dir = tmp_path / "cache" / "hls" / "fresh_clip"
+    old_dir.mkdir(parents=True)
+    fresh_dir.mkdir(parents=True)
+
+    async def _done_proc() -> asyncio.subprocess.Process:
+        proc = await asyncio.create_subprocess_exec("true")
+        await proc.wait()
+        return proc
+
+    class _NoopStderr:
+        async def close(self) -> None:
+            return None
+
+    transcoder._hls_sessions["old_clip"] = _HlsSession(
+        clip_id="old_clip",
+        work_dir=old_dir,
+        playlist_path=old_dir / "index.m3u8",
+        process=await _done_proc(),
+        stderr=_NoopStderr(),  # type: ignore[arg-type]
+        last_access=100.0,
+    )
+    transcoder._hls_sessions["fresh_clip"] = _HlsSession(
+        clip_id="fresh_clip",
+        work_dir=fresh_dir,
+        playlist_path=fresh_dir / "index.m3u8",
+        process=await _done_proc(),
+        stderr=_NoopStderr(),  # type: ignore[arg-type]
+        last_access=100.0 + _HLS_IDLE_TTL_SECONDS - 10.0,
+    )
+
+    evicted = await transcoder.prune_idle_hls(now=100.0 + _HLS_IDLE_TTL_SECONDS + 1.0)
+
+    assert evicted == 1
+    assert "old_clip" not in transcoder._hls_sessions
+    assert not old_dir.exists()
+    assert "fresh_clip" in transcoder._hls_sessions
+    assert fresh_dir.exists()
+    await transcoder.close()
+
+
+async def test_low_priority_prefix_uses_nice_and_ionice_when_available(
+    monkeypatch: object,
+) -> None:
+    import pytest
+
+    from ipcamera.infrastructure.clip_transcoder import _low_priority_prefix
+
+    assert isinstance(monkeypatch, pytest.MonkeyPatch)
+    monkeypatch.setattr(
+        "ipcamera.infrastructure.clip_transcoder.shutil.which",
+        lambda cmd: f"/usr/bin/{cmd}" if cmd in {"nice", "ionice"} else None,
+    )
+    assert _low_priority_prefix(True) == ["ionice", "-c", "3", "nice", "-n", "10", "ffmpeg"]
+    assert _low_priority_prefix(False) == ["ffmpeg"]
+
+
+async def test_audio_transcode_args_copies_aac_and_encodes_others(
+    tmp_path: Path,
+    monkeypatch: object,
+) -> None:
+    import pytest
+
+    assert isinstance(monkeypatch, pytest.MonkeyPatch)
+
+    async def _aac(_path: Path) -> tuple[str | None, str | None]:
+        return ("hevc", "aac")
+
+    async def _mulaw(_path: Path) -> tuple[str | None, str | None]:
+        return ("hevc", "pcm_mulaw")
+
+    monkeypatch.setattr("ipcamera.infrastructure.clip_transcoder.probe_media_codecs", _aac)
+    assert await ClipTranscoder._audio_transcode_args(tmp_path / "a.mp4") == ["-c:a", "copy"]
+
+    monkeypatch.setattr("ipcamera.infrastructure.clip_transcoder.probe_media_codecs", _mulaw)
+    assert await ClipTranscoder._audio_transcode_args(tmp_path / "b.mp4") == [
+        "-c:a",
+        "aac",
+        "-b:a",
+        "96k",
+    ]

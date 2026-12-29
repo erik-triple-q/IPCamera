@@ -3,6 +3,8 @@
 import asyncio
 import contextlib
 import json
+import time
+from collections.abc import Callable
 
 from fastapi import WebSocket
 
@@ -13,11 +15,23 @@ from ipcamera.application.vision_monitor import VisionStatusEvent
 class AudioStatusBroadcaster:
     """Fans out AudioStatusEvent messages to connected WebSocket clients."""
 
-    def __init__(self, max_clients: int = 32) -> None:
+    def __init__(
+        self,
+        max_clients: int = 32,
+        *,
+        min_audio_interval_seconds: float = 0.2,
+        send_timeout_seconds: float = 2.0,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
         self._clients: set[WebSocket] = set()
         self._loop: asyncio.AbstractEventLoop | None = None
         self._max_clients = max_clients
         self._pending = 0
+        self._min_audio_interval_seconds = min_audio_interval_seconds
+        self._send_timeout_seconds = send_timeout_seconds
+        self._clock = clock
+        self._tasks: set[asyncio.Task[None]] = set()
+        self._last_audio_sent: dict[str, tuple[float, tuple[object, ...]]] = {}
 
     async def connect(self, websocket: WebSocket) -> bool:
         """Accept and register a WebSocket client if below the connection cap."""
@@ -37,10 +51,34 @@ class AudioStatusBroadcaster:
         """Unregister a WebSocket client."""
         self._clients.discard(websocket)
 
+    def _spawn(self, payload: str) -> None:
+        if self._loop is None or self._loop.is_closed():
+            return
+        task = self._loop.create_task(self._broadcast(payload))
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+
     def publish(self, event: AudioStatusEvent) -> None:
         """Schedule non-blocking broadcast of an audio status event."""
         if not self._clients or self._loop is None:
             return
+        signature: tuple[object, ...] = (
+            event.state,
+            event.trigger_enabled,
+            event.trigger_mode,
+            event.manual_recording,
+            event.trigger_reason,
+            event.ai_label,
+        )
+        now = self._clock()
+        prev = self._last_audio_sent.get(event.camera_id)
+        if (
+            prev is not None
+            and prev[1] == signature
+            and now - prev[0] < self._min_audio_interval_seconds
+        ):
+            return
+        self._last_audio_sent[event.camera_id] = (now, signature)
         payload = json.dumps(
             {
                 "type": "audio",
@@ -63,7 +101,7 @@ class AudioStatusBroadcaster:
                 "auto_threshold": event.auto_threshold,
             }
         )
-        self._loop.create_task(self._broadcast(payload))
+        self._spawn(payload)
 
     def publish_vision(self, event: VisionStatusEvent) -> None:
         """Schedule non-blocking broadcast of a vision detection event."""
@@ -83,22 +121,27 @@ class AudioStatusBroadcaster:
                 "trigger_reason": event.trigger_reason,
             }
         )
-        self._loop.create_task(self._broadcast(payload))
+        self._spawn(payload)
 
     def publish_clips_changed(self, camera_id: str | None = None) -> None:
         """Thread-safely notify connected clients that persisted clips changed."""
         if not self._clients or self._loop is None or self._loop.is_closed():
             return
         payload = json.dumps({"type": "clips_changed", "camera_id": camera_id})
-        self._loop.call_soon_threadsafe(self._loop.create_task, self._broadcast(payload))
+        self._loop.call_soon_threadsafe(self._spawn, payload)
 
     async def _broadcast(self, payload: str) -> None:
-        dead: list[WebSocket] = []
-        for ws in list(self._clients):
-            try:
-                await ws.send_text(payload)
-            except Exception:
-                dead.append(ws)
-        for ws in dead:
-            with contextlib.suppress(Exception):
-                self._clients.discard(ws)
+        clients = list(self._clients)
+        if not clients:
+            return
+        results = await asyncio.gather(
+            *(
+                asyncio.wait_for(ws.send_text(payload), timeout=self._send_timeout_seconds)
+                for ws in clients
+            ),
+            return_exceptions=True,
+        )
+        for ws, result in zip(clients, results, strict=True):
+            if isinstance(result, BaseException):
+                with contextlib.suppress(Exception):
+                    self._clients.discard(ws)

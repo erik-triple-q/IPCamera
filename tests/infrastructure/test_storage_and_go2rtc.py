@@ -61,10 +61,13 @@ def test_write_go2rtc_config_includes_only_enabled_cameras(tmp_path: Path) -> No
 
     parsed = yaml.safe_load(out.read_text(encoding="utf-8"))
     # Native first (recorder/RTSP and capable browsers), then AAC audio, then video transcode.
+    assert parsed["ffmpeg"]["h264"] == (
+        "-codec:v libx264 -g:v 30 -preset:v ultrafast -tune:v zerolatency -threads 2"
+    )
     assert parsed["streams"] == {
         "cam_front": [
             "rtsp://cam1/main",
-            "rtsp://cam1/sub",
+            "rtsp://127.0.0.1:8554/cam_front_sub",
             "ffmpeg:cam_front#audio=aac",
             "ffmpeg:cam_front_sub#video=h264",
         ],
@@ -408,3 +411,74 @@ def test_write_go2rtc_config_uses_atomic_0600_mode_and_tightens_existing(tmp_pat
     out.chmod(0o644)
     assert write_go2rtc_config(cameras, out) is False
     assert stat.S_IMODE(out.stat().st_mode) == 0o600
+
+
+def test_sqlite_tracks_file_size_bytes_backfills_legacy_rows_and_sums_total(
+    tmp_path: Path,
+) -> None:
+    import sqlite3
+
+    db_path = tmp_path / "legacy.db"
+    clip_file = tmp_path / "legacy.mp4"
+    clip_file.write_bytes(b"a" * 4096)
+
+    conn = sqlite3.connect(db_path)
+    conn.execute(
+        """
+        CREATE TABLE clips (
+            id TEXT PRIMARY KEY,
+            camera_id TEXT NOT NULL,
+            started_at TEXT NOT NULL,
+            duration_seconds REAL NOT NULL,
+            peak_dbfs REAL NOT NULL,
+            file_path TEXT NOT NULL,
+            trigger_reason TEXT NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        "INSERT INTO clips VALUES (?, ?, ?, ?, ?, ?, ?)",
+        ("leg1", "cam1", "2026-12-01T10:00:00+00:00", 12.0, -20.0, str(clip_file), "audio"),
+    )
+    conn.commit()
+    conn.close()
+
+    store = SqliteStorage(db_path)
+    assert store.get_total_recordings_bytes() == 4096
+
+    second = tmp_path / "second.mp4"
+    second.write_bytes(b"b" * 1024)
+    store.save(
+        RecordingClip(
+            id="c2",
+            camera_id="cam1",
+            started_at=datetime(2026, 12, 2, 10, 0, 0, tzinfo=UTC),
+            duration_seconds=5.0,
+            peak_dbfs=-18.0,
+            file_path=second,
+        )
+    )
+    assert store.get_total_recordings_bytes() == 5120
+
+
+def test_sqlite_delete_does_not_invoke_on_clip_saved(tmp_path: Path) -> None:
+    saved_events: list[str] = []
+    store = SqliteStorage(
+        tmp_path / "no_save_on_del.db",
+        on_clip_saved=lambda clip: saved_events.append(clip.id),
+    )
+    clip_file = tmp_path / "c1.mp4"
+    clip_file.write_bytes(b"mp4")
+    store.save(
+        RecordingClip(
+            id="c1",
+            camera_id="cam_front",
+            started_at=datetime(2026, 12, 1, 10, 0, 0, tzinfo=UTC),
+            duration_seconds=10.0,
+            peak_dbfs=-20.0,
+            file_path=clip_file,
+        )
+    )
+    saved_events.clear()
+    store.delete("c1")
+    assert saved_events == []

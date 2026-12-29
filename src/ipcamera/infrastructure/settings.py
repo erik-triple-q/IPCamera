@@ -69,6 +69,8 @@ class AppSettings(BaseSettings):
     data_dir: Path = Path("data")
     models_dir: Path = Path("models")
     preroll_dir: Path = Field(default_factory=_default_preroll_dir)
+    compat_cache_dir: Path | None = None
+    auto_warm_proxies: bool = False
     go2rtc_url: str = "http://127.0.0.1:1984"
     go2rtc_rtsp_port: int = 8554
     go2rtc_config_file: Path = Path("go2rtc.yaml")

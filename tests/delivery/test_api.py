@@ -917,8 +917,11 @@ def test_setup_test_connection_reports_video_profile_and_keyframe_advice(
 
 
 def test_api_exposes_proxy_status_on_clips_and_cache_summary_on_info(tmp_path: Path) -> None:
+    from ipcamera.infrastructure.settings import AppSettings
+
+    assert AppSettings(auth_secret="a" * 32).auto_warm_proxies is False
     _clip_with_video(tmp_path, "hevc_proxy", "hevc")
-    cache_dir = tmp_path / "data" / "compat_cache"
+    cache_dir = tmp_path / "recordings" / ".compat_cache"
     cache_dir.mkdir(parents=True, exist_ok=True)
 
     with _make_client(tmp_path) as client:
@@ -959,21 +962,14 @@ def test_hls_proxy_rejects_path_traversal_and_strips_extra_query_params(
         def raise_for_status(self) -> None:
             return None
 
-    class FakeClient:
-        def __init__(self, *args: object, **kwargs: object) -> None:
-            pass
+    async def fake_hls_segment(
+        _self: object, subpath: str, params: dict[str, str]
+    ) -> FakeResp:
+        seen.append((f"/api/hls/{subpath}", dict(params)))
+        return FakeResp()
 
-        async def __aenter__(self) -> FakeClient:
-            return self
-
-        async def __aexit__(self, *args: object) -> None:
-            return None
-
-        async def get(self, path: str, params: dict[str, str] | None = None) -> FakeResp:
-            seen.append((path, dict(params or {})))
-            return FakeResp()
-
-    monkeypatch.setattr(app_module.httpx, "AsyncClient", FakeClient)
+    # HLS proxy routes now reuse Go2RtcClient's pooled client instead of per-request AsyncClient.
+    monkeypatch.setattr(app_module.Go2RtcClient, "hls_segment", fake_hls_segment)
 
     with _make_client(tmp_path) as client:
         normalized = client.get("/api/hls/hls/../config")
@@ -1021,6 +1017,8 @@ def test_proxy_502_does_not_leak_internal_go2rtc_url(
             return None
 
     monkeypatch.setattr(app_module.Go2RtcClient, "webrtc_offer", boom)
+    monkeypatch.setattr(app_module.Go2RtcClient, "hls_master", boom)
+    monkeypatch.setattr(app_module.Go2RtcClient, "hls_segment", boom)
     monkeypatch.setattr(app_module.httpx, "AsyncClient", FakeFailingClient)
 
     routes = (

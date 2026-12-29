@@ -5,7 +5,7 @@ import json
 import os
 import sqlite3
 import stat
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -64,10 +64,15 @@ class SqliteStorage:
         self._db_path.parent.mkdir(parents=True, exist_ok=True)
         self._init_schema()
 
-    def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(self._db_path)
-        conn.row_factory = sqlite3.Row
-        return conn
+    @contextlib.contextmanager
+    def _connect(self) -> Iterator[sqlite3.Connection]:
+        with contextlib.closing(sqlite3.connect(self._db_path, timeout=10.0)) as conn:
+            conn.row_factory = sqlite3.Row
+            conn.execute("PRAGMA busy_timeout=10000;")
+            conn.execute("PRAGMA synchronous=NORMAL;")
+            conn.execute("PRAGMA temp_store=MEMORY;")
+            with conn:
+                yield conn
 
     def _init_schema(self) -> None:
         create_flags = os.O_CREAT | os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0)
@@ -77,7 +82,6 @@ class SqliteStorage:
         _tighten_file_mode(self._db_path)
         with self._connect() as conn:
             conn.execute("PRAGMA journal_mode=WAL;")
-            conn.execute("PRAGMA busy_timeout=5000;")
             conn.executescript(
                 """
                 CREATE TABLE IF NOT EXISTS clips (
@@ -87,10 +91,13 @@ class SqliteStorage:
                     duration_seconds REAL NOT NULL,
                     peak_dbfs REAL NOT NULL,
                     file_path TEXT NOT NULL,
-                    trigger_reason TEXT NOT NULL
+                    trigger_reason TEXT NOT NULL,
+                    file_size_bytes INTEGER NOT NULL DEFAULT 0
                 );
                 CREATE INDEX IF NOT EXISTS idx_clips_started_at
                     ON clips (started_at DESC);
+                CREATE INDEX IF NOT EXISTS idx_clips_camera_started
+                    ON clips (camera_id, started_at DESC);
                 CREATE TABLE IF NOT EXISTS trigger_configs (
                     camera_id TEXT PRIMARY KEY,
                     config_json TEXT NOT NULL
@@ -105,6 +112,21 @@ class SqliteStorage:
                 );
                 """
             )
+            cols = {str(r["name"]) for r in conn.execute("PRAGMA table_info(clips)").fetchall()}
+            if "file_size_bytes" not in cols:
+                conn.execute(
+                    "ALTER TABLE clips ADD COLUMN file_size_bytes INTEGER NOT NULL DEFAULT 0"
+                )
+            zero_rows = conn.execute(
+                "SELECT id, file_path FROM clips WHERE file_size_bytes = 0"
+            ).fetchall()
+            for row in zero_rows:
+                size = self._file_size(Path(str(row["file_path"])))
+                if size > 0:
+                    conn.execute(
+                        "UPDATE clips SET file_size_bytes = ? WHERE id = ?",
+                        (size, str(row["id"])),
+                    )
         for path in (
             self._db_path,
             Path(f"{self._db_path}-wal"),
@@ -114,12 +136,16 @@ class SqliteStorage:
 
     def save(self, clip: RecordingClip) -> None:
         """Persist a completed recording clip."""
+        file_size_bytes = self._file_size(clip.file_path)
         with self._connect() as conn:
             conn.execute(
                 """
                 INSERT OR REPLACE INTO clips
-                (id, camera_id, started_at, duration_seconds, peak_dbfs, file_path, trigger_reason)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
+                (
+                    id, camera_id, started_at, duration_seconds, peak_dbfs,
+                    file_path, trigger_reason, file_size_bytes
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     clip.id,
@@ -129,6 +155,7 @@ class SqliteStorage:
                     clip.peak_dbfs,
                     str(clip.file_path),
                     clip.trigger_reason,
+                    file_size_bytes,
                 ),
             )
         if self._on_clip_saved is not None:
@@ -187,8 +214,6 @@ class SqliteStorage:
         with self._connect() as conn:
             conn.execute("DELETE FROM clips WHERE id = ?", (clip_id,))
         clip.file_path.unlink(missing_ok=True)
-        if self._on_clip_saved is not None:
-            self._on_clip_saved(clip)
         if self._on_clips_changed is not None:
             self._on_clips_changed(clip.camera_id)
         return clip
@@ -220,12 +245,12 @@ class SqliteStorage:
             already = set(expired)
             with self._connect() as conn:
                 rows = conn.execute(
-                    "SELECT id, file_path, trigger_reason FROM clips ORDER BY started_at ASC",
+                    "SELECT id, file_size_bytes, trigger_reason FROM clips ORDER BY started_at ASC",
                 ).fetchall()
             sized = [
                 (
                     str(row["id"]),
-                    self._file_size(Path(str(row["file_path"]))),
+                    int(row["file_size_bytes"]),
                     str(row["trigger_reason"]),
                 )
                 for row in rows
@@ -253,10 +278,10 @@ class SqliteStorage:
             return []
         excluded = exclude_ids or set()
         query = (
-            "SELECT id, file_path FROM clips WHERE trigger_reason != 'manual' "
+            "SELECT id, file_size_bytes FROM clips WHERE trigger_reason != 'manual' "
             "ORDER BY started_at ASC"
             if protect_manual
-            else "SELECT id, file_path FROM clips ORDER BY started_at ASC"
+            else "SELECT id, file_size_bytes FROM clips ORDER BY started_at ASC"
         )
         with self._connect() as conn:
             rows = conn.execute(query).fetchall()
@@ -267,10 +292,18 @@ class SqliteStorage:
             if clip_id in excluded:
                 continue
             selected.append(clip_id)
-            freed += self._file_size(Path(str(row["file_path"])))
+            freed += int(row["file_size_bytes"])
             if freed >= bytes_to_free:
                 break
         return selected
+
+    def get_total_recordings_bytes(self) -> int:
+        """Return total persisted clip size in bytes from SQLite without walking disk."""
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT COALESCE(SUM(file_size_bytes), 0) AS total_bytes FROM clips"
+            ).fetchone()
+        return int(row["total_bytes"]) if row is not None else 0
 
     def delete_many(self, clip_ids: list[str]) -> int:
         """Delete clip records and their files in one batch; notify listeners once."""

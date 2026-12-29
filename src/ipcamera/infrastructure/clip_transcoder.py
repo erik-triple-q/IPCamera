@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
-from ipcamera.infrastructure.ffmpeg_process import StderrTail, probe_video_codec
+from ipcamera.infrastructure.ffmpeg_process import StderrTail, probe_media_codecs, probe_video_codec
 
 logger = logging.getLogger(__name__)
 
@@ -31,6 +31,21 @@ _STREAM_CHUNK_BYTES = 65536
 _HLS_SEGMENT_RE = re.compile(r"^seg_\d{5}\.ts$")
 _HLS_MAX_SESSIONS = 2
 _HLS_PLAYLIST_TIMEOUT_SECONDS = 25.0
+_HLS_IDLE_TTL_SECONDS = 300.0
+_HLS_REAPER_INTERVAL_SECONDS = 60.0
+
+
+def _low_priority_prefix(low_priority: bool) -> list[str]:
+    """Build ffmpeg command prefix with best-effort ionice/nice throttling."""
+    if not low_priority:
+        return ["ffmpeg"]
+    prefix: list[str] = []
+    if shutil.which("ionice") is not None:
+        prefix.extend(["ionice", "-c", "3"])
+    if shutil.which("nice") is not None:
+        prefix.extend(["nice", "-n", _NICE_PRIORITY])
+    prefix.append("ffmpeg")
+    return prefix
 
 
 @dataclass
@@ -47,6 +62,8 @@ class _HlsSession:
     process: asyncio.subprocess.Process
     stderr: StderrTail
     last_access: float
+    holds_slot: bool = False
+    wait_task: asyncio.Task[None] | None = None
 
 
 class ClipTranscoder:
@@ -56,7 +73,7 @@ class ClipTranscoder:
         self,
         cache_dir: Path | None = None,
         *,
-        max_concurrent: int = 2,
+        max_concurrent: int = 1,
         max_cached_clips: int = _DEFAULT_MAX_CACHED_CLIPS,
     ) -> None:
         self._cache_dir = cache_dir or (Path(tempfile.gettempdir()) / "ipcamera_compat")
@@ -67,6 +84,7 @@ class ClipTranscoder:
         self._warm_tasks: dict[str, asyncio.Task[None]] = {}
         self._hls_sessions: dict[str, _HlsSession] = {}
         self._hls_lock = asyncio.Lock()
+        self._hls_reaper_task: asyncio.Task[None] | None = None
 
     @property
     def max_cached_clips(self) -> int:
@@ -133,6 +151,7 @@ class ClipTranscoder:
         if await asyncio.to_thread(self._is_fresh, target, source):
             return target
 
+        effective_threads = threads or _BACKGROUND_THREADS
         job = self._active_jobs.get(clip_id)
         if job is None or job.task.done():
             task = asyncio.create_task(
@@ -140,7 +159,7 @@ class ClipTranscoder:
                     source,
                     target,
                     clip_id,
-                    threads=threads,
+                    threads=effective_threads,
                     max_width=max_width,
                     crf=crf,
                     low_priority=low_priority,
@@ -193,8 +212,9 @@ class ClipTranscoder:
     async def stream_h264(self, source: Path) -> AsyncIterator[bytes]:
         """Stream a fragmented H.264/AAC MP4 immediately; kills ffmpeg on client disconnect."""
         async with self._slots:
+            audio_args = await self._audio_transcode_args(source)
             proc = await asyncio.create_subprocess_exec(
-                "ffmpeg",
+                *_low_priority_prefix(True),
                 "-hide_banner",
                 "-loglevel",
                 "error",
@@ -204,11 +224,8 @@ class ClipTranscoder:
                 "0:v:0",
                 "-map",
                 "0:a:0?",
-                *self._video_encode_args(),
-                "-c:a",
-                "aac",
-                "-b:a",
-                "96k",
+                *self._video_encode_args(threads=_BACKGROUND_THREADS),
+                *audio_args,
                 "-movflags",
                 "+frag_keyframe+empty_moov+default_base_moof",
                 "-f",
@@ -232,59 +249,85 @@ class ClipTranscoder:
 
     async def ensure_hls_playlist(self, source: Path, clip_id: str) -> Path:
         """Start or reuse an on-demand HLS H.264 transcode session and wait for first segment."""
+        await self.prune_idle_hls()
+        session: _HlsSession | None
         async with self._hls_lock:
-            session = self._hls_sessions.get(clip_id)
-            if session is not None and session.work_dir.is_dir():
-                session.last_access = time.monotonic()
+            existing = self._hls_sessions.get(clip_id)
+            if existing is not None and existing.work_dir.is_dir():
+                existing.last_access = time.monotonic()
+                session = existing
             else:
-                await self._evict_oldest_hls_if_full(keep_id=clip_id)
-                work_dir = self._cache_dir / "hls" / clip_id
-                await asyncio.to_thread(shutil.rmtree, work_dir, True)
-                await asyncio.to_thread(work_dir.mkdir, parents=True, exist_ok=True)
-                playlist_path = work_dir / "index.m3u8"
-                proc = await asyncio.create_subprocess_exec(
-                    "ffmpeg",
-                    "-hide_banner",
-                    "-loglevel",
-                    "error",
-                    "-y",
-                    "-i",
-                    str(source),
-                    "-map",
-                    "0:v:0",
-                    "-map",
-                    "0:a:0?",
-                    *self._video_encode_args(threads=_BACKGROUND_THREADS),
-                    "-c:a",
-                    "aac",
-                    "-b:a",
-                    "96k",
-                    "-f",
-                    "hls",
-                    "-hls_time",
-                    "4",
-                    "-hls_list_size",
-                    "0",
-                    "-hls_playlist_type",
-                    "event",
-                    "-hls_flags",
-                    "independent_segments+temp_file",
-                    "-hls_segment_filename",
-                    str(work_dir / "seg_%05d.ts"),
-                    str(playlist_path),
-                    stdin=asyncio.subprocess.DEVNULL,
-                    stdout=asyncio.subprocess.DEVNULL,
-                    stderr=asyncio.subprocess.PIPE,
-                )
-                session = _HlsSession(
-                    clip_id=clip_id,
-                    work_dir=work_dir,
-                    playlist_path=playlist_path,
-                    process=proc,
-                    stderr=StderrTail(proc, f"hls-{clip_id}"),
-                    last_access=time.monotonic(),
-                )
-                self._hls_sessions[clip_id] = session
+                session = None
+
+        if session is None:
+            await self._slots.acquire()
+            holds_slot = True
+            try:
+                async with self._hls_lock:
+                    existing = self._hls_sessions.get(clip_id)
+                    if existing is not None and existing.work_dir.is_dir():
+                        existing.last_access = time.monotonic()
+                        session = existing
+                        self._slots.release()
+                        holds_slot = False
+                    else:
+                        await self._evict_oldest_hls_if_full(keep_id=clip_id)
+                        work_dir = self._cache_dir / "hls" / clip_id
+                        await asyncio.to_thread(shutil.rmtree, work_dir, True)
+                        await asyncio.to_thread(work_dir.mkdir, parents=True, exist_ok=True)
+                        playlist_path = work_dir / "index.m3u8"
+                        audio_args = await self._audio_transcode_args(source)
+                        proc = await asyncio.create_subprocess_exec(
+                            *_low_priority_prefix(True),
+                            "-hide_banner",
+                            "-loglevel",
+                            "error",
+                            "-y",
+                            "-i",
+                            str(source),
+                            "-map",
+                            "0:v:0",
+                            "-map",
+                            "0:a:0?",
+                            *self._video_encode_args(threads=_BACKGROUND_THREADS),
+                            *audio_args,
+                            "-f",
+                            "hls",
+                            "-hls_time",
+                            "4",
+                            "-hls_list_size",
+                            "0",
+                            "-hls_playlist_type",
+                            "event",
+                            "-hls_flags",
+                            "independent_segments+temp_file",
+                            "-hls_segment_filename",
+                            str(work_dir / "seg_%05d.ts"),
+                            str(playlist_path),
+                            stdin=asyncio.subprocess.DEVNULL,
+                            stdout=asyncio.subprocess.DEVNULL,
+                            stderr=asyncio.subprocess.PIPE,
+                        )
+                        session = _HlsSession(
+                            clip_id=clip_id,
+                            work_dir=work_dir,
+                            playlist_path=playlist_path,
+                            process=proc,
+                            stderr=StderrTail(proc, f"hls-{clip_id}"),
+                            last_access=time.monotonic(),
+                            holds_slot=True,
+                        )
+                        holds_slot = False
+                        session.wait_task = asyncio.create_task(
+                            self._release_hls_slot_on_exit(session),
+                            name=f"hls-slot-{clip_id}",
+                        )
+                        self._hls_sessions[clip_id] = session
+                        self._ensure_hls_reaper()
+            except BaseException:
+                if holds_slot:
+                    self._slots.release()
+                raise
 
         deadline = time.monotonic() + _HLS_PLAYLIST_TIMEOUT_SECONDS
         while time.monotonic() < deadline:
@@ -301,6 +344,38 @@ class ClipTranscoder:
         await self._stop_hls_session(clip_id)
         msg = f"Timed out waiting for HLS playlist for {clip_id}"
         raise RuntimeError(msg)
+
+    def _ensure_hls_reaper(self) -> None:
+        if self._hls_reaper_task is None or self._hls_reaper_task.done():
+            self._hls_reaper_task = asyncio.create_task(
+                self._hls_reaper_loop(),
+                name="hls-idle-reaper",
+            )
+
+    async def _hls_reaper_loop(self) -> None:
+        while self._hls_sessions:
+            await asyncio.sleep(_HLS_REAPER_INTERVAL_SECONDS)
+            await self.prune_idle_hls()
+
+    async def prune_idle_hls(self, *, now: float | None = None) -> int:
+        """Stop and remove HLS sessions idle longer than ``_HLS_IDLE_TTL_SECONDS``."""
+        current = time.monotonic() if now is None else now
+        async with self._hls_lock:
+            expired = [
+                cid
+                for cid, session in self._hls_sessions.items()
+                if current - session.last_access >= _HLS_IDLE_TTL_SECONDS
+            ]
+        for cid in expired:
+            await self._stop_hls_session(cid)
+        return len(expired)
+
+    async def _release_hls_slot_on_exit(self, session: _HlsSession) -> None:
+        with contextlib.suppress(ProcessLookupError):
+            await session.process.wait()
+        if session.holds_slot:
+            session.holds_slot = False
+            self._slots.release()
 
     def get_hls_segment(self, clip_id: str, segment_name: str) -> Path | None:
         """Return the path to a generated HLS segment if valid and present."""
@@ -324,10 +399,21 @@ class ClipTranscoder:
         session = self._hls_sessions.pop(clip_id, None)
         if session is None:
             return
+        if (
+            session.wait_task is not None
+            and not session.wait_task.done()
+            and session.wait_task is not asyncio.current_task()
+        ):
+            session.wait_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await session.wait_task
         if session.process.returncode is None:
             session.process.kill()
             with contextlib.suppress(ProcessLookupError):
                 await session.process.wait()
+        if session.holds_slot:
+            session.holds_slot = False
+            self._slots.release()
         await session.stderr.close()
         await asyncio.to_thread(shutil.rmtree, session.work_dir, True)
 
@@ -407,12 +493,15 @@ class ClipTranscoder:
         """Cancel any pending transcode, warm, and HLS tasks cleanly."""
         tasks: list[asyncio.Task[object]] = list(self._warm_tasks.values())
         tasks.extend(job.task for job in self._active_jobs.values())
+        if self._hls_reaper_task is not None:
+            tasks.append(self._hls_reaper_task)
         for task in tasks:
             task.cancel()
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
         self._warm_tasks.clear()
         self._active_jobs.clear()
+        self._hls_reaper_task = None
         for cid in list(self._hls_sessions):
             await self._stop_hls_session(cid)
 
@@ -421,9 +510,14 @@ class ClipTranscoder:
         if (task := self._warm_tasks.pop(clip_id, None)) is not None:
             task.cancel()
         if (session := self._hls_sessions.pop(clip_id, None)) is not None:
+            if session.wait_task is not None and not session.wait_task.done():
+                session.wait_task.cancel()
             if session.process.returncode is None:
                 with contextlib.suppress(ProcessLookupError):
                     session.process.kill()
+            if session.holds_slot:
+                session.holds_slot = False
+                self._slots.release()
             shutil.rmtree(session.work_dir, ignore_errors=True)
         (self._cache_dir / f"{clip_id}.mp4").unlink(missing_ok=True)
 
@@ -487,6 +581,13 @@ class ClipTranscoder:
             "4.0",
         ]
 
+    @staticmethod
+    async def _audio_transcode_args(source: Path) -> list[str]:
+        _, audio_codec = await probe_media_codecs(source)
+        if audio_codec == "aac":
+            return ["-c:a", "copy"]
+        return ["-c:a", "aac", "-b:a", "96k"]
+
     async def _transcode(
         self,
         source: Path,
@@ -497,13 +598,9 @@ class ClipTranscoder:
         crf: int = _DEFAULT_CRF,
         low_priority: bool = False,
     ) -> None:
-        cmd_prefix = (
-            ["nice", "-n", _NICE_PRIORITY, "ffmpeg"]
-            if low_priority and shutil.which("nice") is not None
-            else ["ffmpeg"]
-        )
+        audio_args = await self._audio_transcode_args(source)
         proc = await asyncio.create_subprocess_exec(
-            *cmd_prefix,
+            *_low_priority_prefix(low_priority),
             "-hide_banner",
             "-loglevel",
             "error",
@@ -514,11 +611,12 @@ class ClipTranscoder:
             "0:v:0",
             "-map",
             "0:a:0?",
-            *self._video_encode_args(threads=threads, max_width=max_width, crf=crf),
-            "-c:a",
-            "aac",
-            "-b:a",
-            "96k",
+            *self._video_encode_args(
+                threads=threads or _BACKGROUND_THREADS,
+                max_width=max_width,
+                crf=crf,
+            ),
+            *audio_args,
             "-movflags",
             "+faststart",
             "-f",
