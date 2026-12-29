@@ -725,6 +725,52 @@ def test_clip_video_compat_serves_h264_clip_unchanged(tmp_path: Path) -> None:
     assert compat.headers.get("accept-ranges") == "bytes"
 
 
+def test_long_uncached_hevc_clip_streams_instead_of_blocking_in_ensure_h264(
+    tmp_path: Path,
+) -> None:
+    _clip_with_video(tmp_path, "hevc_long", "hevc")
+    store = SqliteStorage(tmp_path / "data" / "ipcamera.db")
+    clip = store.get("hevc_long")
+    assert clip is not None
+    # Mark clip as a 15-minute manual recording (exceeds sync transcode threshold)
+    store.save(
+        RecordingClip(
+            id=clip.id,
+            camera_id=clip.camera_id,
+            started_at=clip.started_at,
+            duration_seconds=900.0,
+            peak_dbfs=clip.peak_dbfs,
+            file_path=clip.file_path,
+            trigger_reason="manual",
+        )
+    )
+
+    with _make_client(tmp_path) as client:
+        resp = client.get("/api/clips/hevc_long/video?compat=1")
+
+    assert resp.status_code == 200
+    assert _codec_of(resp.content, tmp_path) == "h264"
+    # Long clip was streamed on demand without blocking to build a full compat_cache file
+    assert not (tmp_path / "data" / "compat_cache" / "hevc_long.mp4").exists()
+
+
+def test_clip_hls_endpoints_serve_playlist_and_segment(tmp_path: Path) -> None:
+    _clip_with_video(tmp_path, "hevc_hls", "hevc")
+
+    with _make_client(tmp_path) as client:
+        pl = client.get("/api/clips/hevc_hls/hls/index.m3u8")
+        assert pl.status_code == 200
+        assert "#EXTM3U" in pl.text
+        assert "seg_00000.ts" in pl.text
+
+        seg = client.get("/api/clips/hevc_hls/hls/seg_00000.ts")
+        assert seg.status_code == 200
+        assert len(seg.content) > 0
+
+        bad = client.get("/api/clips/hevc_hls/hls/not_a_segment.txt")
+        assert bad.status_code == 404
+
+
 async def test_clip_transcoder_schedule_warm_precodes_hevc_and_skips_h264(tmp_path: Path) -> None:
     import asyncio
 

@@ -1,21 +1,48 @@
-"""On-demand and background H.264 transcode of HEVC clips for smooth browser/iOS playback."""
+"""On-demand, streaming, and HLS H.264 transcode of HEVC clips for smooth browser/iOS playback."""
 
 import asyncio
 import contextlib
 import logging
+import re
+import shutil
 import tempfile
+import time
+from collections.abc import AsyncIterator
+from dataclasses import dataclass
 from pathlib import Path
 
 from ipcamera.infrastructure.ffmpeg_process import StderrTail, probe_video_codec
 
 logger = logging.getLogger(__name__)
 
-_DEFAULT_MAX_CACHED_CLIPS = 30
+MAX_PREWARM_DURATION_SECONDS = 180.0
+MAX_SYNC_TRANSCODE_SECONDS = 120.0
+_DEFAULT_MAX_CACHED_CLIPS = 100
 _BACKGROUND_THREADS = "2"
+_STREAM_CHUNK_BYTES = 65536
+_HLS_SEGMENT_RE = re.compile(r"^seg_\d{5}\.ts$")
+_HLS_MAX_SESSIONS = 2
+_HLS_PLAYLIST_TIMEOUT_SECONDS = 25.0
+
+
+@dataclass
+class _TranscodeJob:
+    task: asyncio.Task[Path]
+    waiters: int = 0
+
+
+@dataclass
+class _HlsSession:
+    clip_id: str
+    work_dir: Path
+    playlist_path: Path
+    process: asyncio.subprocess.Process
+    stderr: StderrTail
+    last_access: float
 
 
 class ClipTranscoder:
-    """Transcodes HEVC clips to seekable H.264/AAC MP4 files with Range/206 support (iOS-safe)."""
+    """Transcodes HEVC clips to seekable H.264/AAC MP4, fragmented stream, or on-demand HLS."""
 
     def __init__(
         self,
@@ -28,15 +55,15 @@ class ClipTranscoder:
         self._slots = asyncio.Semaphore(max_concurrent)
         self._warm_lock = asyncio.Lock()
         self._max_cached_clips = max(1, max_cached_clips)
-        self._locks: dict[str, asyncio.Lock] = {}
+        self._active_jobs: dict[str, _TranscodeJob] = {}
         self._warm_tasks: dict[str, asyncio.Task[None]] = {}
+        self._hls_sessions: dict[str, _HlsSession] = {}
+        self._hls_lock = asyncio.Lock()
 
-    def _lock_for(self, clip_id: str) -> asyncio.Lock:
-        lock = self._locks.get(clip_id)
-        if lock is None:
-            lock = asyncio.Lock()
-            self._locks[clip_id] = lock
-        return lock
+    def cached_path_if_fresh(self, source: Path, clip_id: str) -> Path | None:
+        """Return the cached H.264 MP4 path if already present and up to date."""
+        target = self._cache_dir / f"{clip_id}.mp4"
+        return target if self._is_fresh(target, source) else None
 
     async def ensure_h264(
         self,
@@ -45,28 +72,211 @@ class ClipTranscoder:
         *,
         threads: str | None = None,
     ) -> Path:
-        """Return a cached H.264/AAC MP4 for ``source``, transcoding once on demand.
-
-        Serving a real file via FileResponse gives iOS Safari the HTTP 206 Range support
-        and Content-Length it requires to play MP4s without a black screen.
-        """
+        """Return a cached H.264/AAC MP4 for ``source``, cancelling ffmpeg if all waiters leave."""
         target = self._cache_dir / f"{clip_id}.mp4"
         if await asyncio.to_thread(self._is_fresh, target, source):
             return target
 
-        async with self._lock_for(clip_id):
+        job = self._active_jobs.get(clip_id)
+        if job is None or job.task.done():
+            task = asyncio.create_task(
+                self._run_cached_transcode(source, target, clip_id, threads=threads),
+                name=f"transcode-{clip_id}",
+            )
+            job = _TranscodeJob(task=task)
+            self._active_jobs[clip_id] = job
+
+        job.waiters += 1
+        try:
+            return await asyncio.shield(job.task)
+        finally:
+            job.waiters -= 1
+            if job.waiters == 0 and not job.task.done():
+                job.task.cancel()
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await job.task
+            if self._active_jobs.get(clip_id) is job and job.task.done():
+                self._active_jobs.pop(clip_id, None)
+
+    async def _run_cached_transcode(
+        self,
+        source: Path,
+        target: Path,
+        clip_id: str,
+        *,
+        threads: str | None = None,
+    ) -> Path:
+        await asyncio.to_thread(self._cache_dir.mkdir, parents=True, exist_ok=True)
+        tmp_target = self._cache_dir / f".{clip_id}.tmp.mp4"
+        async with self._slots:
             if await asyncio.to_thread(self._is_fresh, target, source):
                 return target
-            await asyncio.to_thread(self._cache_dir.mkdir, parents=True, exist_ok=True)
-            tmp_target = self._cache_dir / f".{clip_id}.tmp.mp4"
-            async with self._slots:
-                await self._transcode(source, tmp_target, threads=threads)
-            await asyncio.to_thread(tmp_target.replace, target)
-            await asyncio.to_thread(self._prune_cache)
-            return target
+            await self._transcode(source, tmp_target, threads=threads)
+        await asyncio.to_thread(tmp_target.replace, target)
+        await asyncio.to_thread(self._prune_cache)
+        return target
 
-    def schedule_warm(self, source: Path, clip_id: str) -> None:
-        """Queue a low-priority background pre-transcode if ``source`` is an HEVC clip."""
+    async def stream_h264(self, source: Path) -> AsyncIterator[bytes]:
+        """Stream a fragmented H.264/AAC MP4 immediately; kills ffmpeg on client disconnect."""
+        async with self._slots:
+            proc = await asyncio.create_subprocess_exec(
+                "ffmpeg",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-i",
+                str(source),
+                "-map",
+                "0:v:0",
+                "-map",
+                "0:a:0?",
+                *self._video_encode_args(),
+                "-c:a",
+                "aac",
+                "-b:a",
+                "96k",
+                "-movflags",
+                "+frag_keyframe+empty_moov+default_base_moof",
+                "-f",
+                "mp4",
+                "pipe:1",
+                stdin=asyncio.subprocess.DEVNULL,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+            stderr = StderrTail(proc, f"stream-{source.stem}")
+            assert proc.stdout is not None
+            try:
+                while chunk := await proc.stdout.read(_STREAM_CHUNK_BYTES):
+                    yield chunk
+            finally:
+                if proc.returncode is None:
+                    proc.kill()
+                    with contextlib.suppress(ProcessLookupError):
+                        await proc.wait()
+                await stderr.close()
+
+    async def ensure_hls_playlist(self, source: Path, clip_id: str) -> Path:
+        """Start or reuse an on-demand HLS H.264 transcode session and wait for first segment."""
+        async with self._hls_lock:
+            session = self._hls_sessions.get(clip_id)
+            if session is not None and session.work_dir.is_dir():
+                session.last_access = time.monotonic()
+            else:
+                await self._evict_oldest_hls_if_full(keep_id=clip_id)
+                work_dir = self._cache_dir / "hls" / clip_id
+                await asyncio.to_thread(shutil.rmtree, work_dir, True)
+                await asyncio.to_thread(work_dir.mkdir, parents=True, exist_ok=True)
+                playlist_path = work_dir / "index.m3u8"
+                proc = await asyncio.create_subprocess_exec(
+                    "ffmpeg",
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    "-y",
+                    "-i",
+                    str(source),
+                    "-map",
+                    "0:v:0",
+                    "-map",
+                    "0:a:0?",
+                    *self._video_encode_args(threads=_BACKGROUND_THREADS),
+                    "-c:a",
+                    "aac",
+                    "-b:a",
+                    "96k",
+                    "-f",
+                    "hls",
+                    "-hls_time",
+                    "4",
+                    "-hls_list_size",
+                    "0",
+                    "-hls_playlist_type",
+                    "event",
+                    "-hls_flags",
+                    "independent_segments+temp_file",
+                    "-hls_segment_filename",
+                    str(work_dir / "seg_%05d.ts"),
+                    str(playlist_path),
+                    stdin=asyncio.subprocess.DEVNULL,
+                    stdout=asyncio.subprocess.DEVNULL,
+                    stderr=asyncio.subprocess.PIPE,
+                )
+                session = _HlsSession(
+                    clip_id=clip_id,
+                    work_dir=work_dir,
+                    playlist_path=playlist_path,
+                    process=proc,
+                    stderr=StderrTail(proc, f"hls-{clip_id}"),
+                    last_access=time.monotonic(),
+                )
+                self._hls_sessions[clip_id] = session
+
+        deadline = time.monotonic() + _HLS_PLAYLIST_TIMEOUT_SECONDS
+        while time.monotonic() < deadline:
+            if await asyncio.to_thread(self._playlist_ready, session.playlist_path):
+                session.last_access = time.monotonic()
+                return session.playlist_path
+            if session.process.returncode is not None:
+                await session.stderr.close()
+                msg = f"HLS transcode failed for {clip_id}: {session.stderr.summary()}"
+                await self._stop_hls_session(clip_id)
+                raise RuntimeError(msg)
+            await asyncio.sleep(0.15)
+
+        await self._stop_hls_session(clip_id)
+        msg = f"Timed out waiting for HLS playlist for {clip_id}"
+        raise RuntimeError(msg)
+
+    def get_hls_segment(self, clip_id: str, segment_name: str) -> Path | None:
+        """Return the path to a generated HLS segment if valid and present."""
+        if _HLS_SEGMENT_RE.match(segment_name) is None:
+            return None
+        session = self._hls_sessions.get(clip_id)
+        if session is None:
+            return None
+        session.last_access = time.monotonic()
+        seg_path = session.work_dir / segment_name
+        return seg_path if seg_path.is_file() else None
+
+    async def _evict_oldest_hls_if_full(self, *, keep_id: str) -> None:
+        candidates = [s for cid, s in self._hls_sessions.items() if cid != keep_id]
+        candidates.sort(key=lambda s: s.last_access)
+        while len(self._hls_sessions) >= _HLS_MAX_SESSIONS and candidates:
+            victim = candidates.pop(0)
+            await self._stop_hls_session(victim.clip_id)
+
+    async def _stop_hls_session(self, clip_id: str) -> None:
+        session = self._hls_sessions.pop(clip_id, None)
+        if session is None:
+            return
+        if session.process.returncode is None:
+            session.process.kill()
+            with contextlib.suppress(ProcessLookupError):
+                await session.process.wait()
+        await session.stderr.close()
+        await asyncio.to_thread(shutil.rmtree, session.work_dir, True)
+
+    @staticmethod
+    def _playlist_ready(playlist_path: Path) -> bool:
+        if not playlist_path.is_file():
+            return False
+        try:
+            text = playlist_path.read_text(encoding="utf-8")
+        except OSError:
+            return False
+        return "#EXTM3U" in text and "seg_" in text
+
+    def schedule_warm(
+        self,
+        source: Path,
+        clip_id: str,
+        *,
+        duration_seconds: float | None = None,
+    ) -> None:
+        """Queue a low-priority background pre-transcode for short HEVC clips."""
+        if duration_seconds is not None and duration_seconds > MAX_PREWARM_DURATION_SECONDS:
+            return
         if clip_id in self._warm_tasks:
             return
         task = asyncio.create_task(self._warm_clip(source, clip_id), name=f"warm-{clip_id}")
@@ -91,23 +301,31 @@ class ClipTranscoder:
             logger.debug("Background pre-transcode skipped for %s", clip_id, exc_info=True)
 
     async def close(self) -> None:
-        """Cancel any pending background pre-transcode tasks cleanly."""
-        tasks = list(self._warm_tasks.values())
+        """Cancel any pending transcode, warm, and HLS tasks cleanly."""
+        tasks: list[asyncio.Task[object]] = list(self._warm_tasks.values())
+        tasks.extend(job.task for job in self._active_jobs.values())
         for task in tasks:
             task.cancel()
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
         self._warm_tasks.clear()
+        self._active_jobs.clear()
+        for cid in list(self._hls_sessions):
+            await self._stop_hls_session(cid)
 
     def evict(self, clip_id: str) -> None:
-        """Remove any cached compat file for a deleted clip."""
+        """Remove any cached compat file and stop background warming for a deleted clip."""
         if (task := self._warm_tasks.pop(clip_id, None)) is not None:
             task.cancel()
+        if (session := self._hls_sessions.pop(clip_id, None)) is not None:
+            if session.process.returncode is None:
+                with contextlib.suppress(ProcessLookupError):
+                    session.process.kill()
+            shutil.rmtree(session.work_dir, ignore_errors=True)
         (self._cache_dir / f"{clip_id}.mp4").unlink(missing_ok=True)
-        self._locks.pop(clip_id, None)
 
     def clear_cache(self) -> int:
-        """Remove all finished cached H.264 compat clips to reclaim disk space."""
+        """Remove all finished cached H.264 compat clips and stale HLS dirs to reclaim space."""
         if not self._cache_dir.is_dir():
             return 0
         removed = 0
@@ -116,10 +334,19 @@ class ClipTranscoder:
                 continue
             try:
                 path.unlink()
-                self._locks.pop(path.stem, None)
                 removed += 1
             except FileNotFoundError:
                 pass
+        hls_root = self._cache_dir / "hls"
+        if hls_root.is_dir():
+            active_hls = {
+                cid for cid, s in self._hls_sessions.items() if s.process.returncode is None
+            }
+            for entry in list(hls_root.iterdir()):
+                if entry.is_dir() and entry.name not in active_hls:
+                    shutil.rmtree(entry, ignore_errors=True)
+                    self._hls_sessions.pop(entry.name, None)
+                    removed += 1
         return removed
 
     @staticmethod
@@ -129,26 +356,10 @@ class ClipTranscoder:
         t_stat = target.stat()
         return t_stat.st_size > 0 and t_stat.st_mtime_ns >= source.stat().st_mtime_ns
 
-    async def _transcode(
-        self,
-        source: Path,
-        target: Path,
-        *,
-        threads: str | None = None,
-    ) -> None:
+    @staticmethod
+    def _video_encode_args(*, threads: str | None = None) -> list[str]:
         thread_args = ["-threads", threads] if threads else []
-        proc = await asyncio.create_subprocess_exec(
-            "ffmpeg",
-            "-hide_banner",
-            "-loglevel",
-            "error",
-            "-y",
-            "-i",
-            str(source),
-            "-map",
-            "0:v:0",
-            "-map",
-            "0:a:0?",
+        return [
             "-vf",
             "scale='min(1280,iw)':-2",
             "-c:v",
@@ -166,6 +377,28 @@ class ClipTranscoder:
             "main",
             "-level:v",
             "4.0",
+        ]
+
+    async def _transcode(
+        self,
+        source: Path,
+        target: Path,
+        *,
+        threads: str | None = None,
+    ) -> None:
+        proc = await asyncio.create_subprocess_exec(
+            "ffmpeg",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-y",
+            "-i",
+            str(source),
+            "-map",
+            "0:v:0",
+            "-map",
+            "0:a:0?",
+            *self._video_encode_args(threads=threads),
             "-c:a",
             "aac",
             "-b:a",
@@ -210,4 +443,3 @@ class ClipTranscoder:
         )
         for stale in files[self._max_cached_clips :]:
             stale.unlink(missing_ok=True)
-            self._locks.pop(stale.stem, None)

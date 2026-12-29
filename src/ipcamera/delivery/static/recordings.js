@@ -41,8 +41,16 @@ const canPlayHevc = Boolean(
   clipPlayer?.canPlayType('video/mp4; codecs="hvc1.1.6.L153.B0"') ||
     window.MediaSource?.isTypeSupported?.('video/mp4; codecs="hvc1.1.6.L153.B0"'),
 );
+const canPlayNativeHls = Boolean(clipPlayer?.canPlayType("application/vnd.apple.mpegurl"));
+const LONG_CLIP_STREAM_SECONDS = 120;
+
+const cameraForcesH264 = new Map();
 
 function playbackUrl(clip) {
+  const needsCompat = !canPlayHevc || Boolean(cameraForcesH264.get(clip.camera_id));
+  if (needsCompat && canPlayNativeHls && Number(clip.duration_seconds || 0) > LONG_CLIP_STREAM_SECONDS) {
+    return `/api/clips/${encodeURIComponent(clip.id)}/hls/index.m3u8`;
+  }
   return canPlayHevc ? clip.video_url : `${clip.video_url}?compat=1`;
 }
 
@@ -206,6 +214,7 @@ async function loadCameraFilter() {
     const deviceLabel = cameraDeviceLabel(cam);
     cameraNames.set(cam.id, label);
     cameraTags.set(cam.id, cameraDeviceTagHtml(cam));
+    cameraForcesH264.set(cam.id, Boolean(cam.transcode_h264));
     const opt = document.createElement("option");
     opt.value = cam.id;
     opt.textContent = deviceLabel ? `${label} · ${deviceLabel}` : label;
@@ -249,8 +258,10 @@ function syncPlayerPlacement() {
   }
 }
 
-function setPlayerLoading(isLoading) {
+function setPlayerLoading(isLoading, label = "Opname laden…") {
   if (clipPlayerLoading) {
+    const textEl = clipPlayerLoading.querySelector(".mono");
+    if (textEl && isLoading) textEl.textContent = label;
     clipPlayerLoading.classList.toggle("hidden", !isLoading);
   }
 }
@@ -287,10 +298,16 @@ function selectClip(clip, { autoplay = true } = {}) {
   syncPlayerPlacement();
 
   const src = playbackUrl(clip);
+  const needsCompat = !canPlayHevc || Boolean(cameraForcesH264.get(clip.camera_id));
+  const loadingLabel = needsCompat ? "Opname omzetten voor weergave…" : "Opname laden…";
   clipPlayer.preload = "metadata";
   if (clipPlayer.getAttribute("src") !== src) {
+    // Abort any pending HTTP request from the previously selected clip immediately.
+    clipPlayer.pause();
+    clipPlayer.removeAttribute("src");
+    clipPlayer.load();
     if (autoplay) {
-      setPlayerLoading(true);
+      setPlayerLoading(true, loadingLabel);
     }
     clipPlayer.src = src;
   } else if (clipPlayer.ended) {
@@ -301,7 +318,7 @@ function selectClip(clip, { autoplay = true } = {}) {
       autoScrollGuardUntil = performance.now() + 650;
     }
     if (clipPlayer.readyState < 3) {
-      setPlayerLoading(true);
+      setPlayerLoading(true, loadingLabel);
     }
     clipPlayer.play().catch(() => setPlayerLoading(false));
   } else {
