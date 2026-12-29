@@ -5,7 +5,7 @@ import hmac
 import time
 
 SESSION_COOKIE_NAME = "ipcam_session"
-_SESSION_TTL_SECONDS = 7 * 24 * 3600
+SESSION_TTL_SECONDS = 30 * 24 * 3600
 
 
 def verify_credentials(
@@ -21,8 +21,8 @@ def verify_credentials(
 
 
 def sign_session(username: str, secret: str) -> str:
-    """Create a signed session token valid for 7 days."""
-    expires = int(time.time()) + _SESSION_TTL_SECONDS
+    """Create a signed session token valid for 30 days."""
+    expires = int(time.time()) + SESSION_TTL_SECONDS
     payload = f"{username}:{expires}"
     sig = hmac.new(secret.encode("utf-8"), payload.encode("utf-8"), hashlib.sha256).hexdigest()
     return f"{payload}:{sig}"

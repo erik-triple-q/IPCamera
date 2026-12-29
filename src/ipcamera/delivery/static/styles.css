@@ -4548,3 +4548,23 @@ button:active:not(:disabled),
 .state-badge {
   letter-spacing: 0.03em;
 }
+
+/* ------------------------------------------------------------------ */
+/* PWA standalone mode & install button                                */
+/* ------------------------------------------------------------------ */
+@media (display-mode: standalone) {
+  html,
+  body {
+    overscroll-behavior-y: none;
+  }
+
+  .btn-install-pwa {
+    display: none;
+  }
+}
+
+.btn-install-pwa {
+  white-space: nowrap;
+  font-size: 0.78rem;
+  padding: 0.38rem 0.7rem;
+}

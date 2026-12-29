@@ -22,6 +22,7 @@ from ipcamera.application.monitor import AudioMonitorService
 from ipcamera.application.vision_monitor import VisionMonitorService
 from ipcamera.delivery.auth import (
     SESSION_COOKIE_NAME,
+    SESSION_TTL_SECONDS,
     sign_session,
     verify_credentials,
     verify_session,
@@ -287,7 +288,7 @@ def create_app(
 
         path = request.url.path
         if (
-            path in {"/login", "/health", "/favicon.ico", "/manifest.webmanifest"}
+            path in {"/login", "/health", "/favicon.ico", "/manifest.webmanifest", "/sw.js"}
             or path.startswith("/apple-touch-icon")
             or path.startswith("/static/")
         ):
@@ -317,13 +318,18 @@ def create_app(
         if not verify_credentials(username, password, cfg.auth_username, cfg.auth_password):
             return RedirectResponse(url="/login?error=1", status_code=303)
 
+        is_https = (
+            request.url.scheme == "https"
+            or request.headers.get("x-forwarded-proto", "").split(",")[0].strip().lower() == "https"
+        )
         resp = RedirectResponse(url="/", status_code=303)
         resp.set_cookie(
             key=SESSION_COOKIE_NAME,
             value=sign_session(username, cfg.auth_secret),
             httponly=True,
+            secure=is_https,
             samesite="lax",
-            max_age=7 * 24 * 3600,
+            max_age=SESSION_TTL_SECONDS,
         )
         return resp
 
@@ -349,12 +355,24 @@ def create_app(
             media_type="application/manifest+json",
         )
 
+    @app.get("/sw.js")
+    async def service_worker() -> FileResponse:
+        return FileResponse(
+            _STATIC_DIR / "sw.js",
+            media_type="application/javascript",
+            headers={
+                "Cache-Control": "no-cache",
+                "Service-Worker-Allowed": "/",
+            },
+        )
+
     @app.get("/apple-touch-icon.png")
     @app.get("/apple-touch-icon-precomposed.png")
     async def apple_touch_icon() -> Response:
-        icon_path = _STATIC_DIR / "icon-192.png"
-        if icon_path.exists():
-            return FileResponse(icon_path, media_type="image/png")
+        for candidate in ("icon-180.png", "icon-192.png"):
+            icon_path = _STATIC_DIR / candidate
+            if icon_path.exists():
+                return FileResponse(icon_path, media_type="image/png")
         return Response(status_code=204)
 
     @app.get("/")

@@ -604,11 +604,61 @@ def test_pwa_manifest_and_touch_icon_accessible_when_auth_enabled(tmp_path: Path
     with _make_client(tmp_path, auth_enabled=True) as client:
         manifest_res = client.get("/manifest.webmanifest")
         assert manifest_res.status_code == 200
-        assert manifest_res.json()["display"] == "standalone"
+        manifest = manifest_res.json()
+        assert manifest["id"] == "/"
+        assert manifest["display"] == "standalone"
+        sizes = {icon["sizes"] for icon in manifest["icons"]}
+        assert {"192x192", "512x512"}.issubset(sizes)
+        purposes = {icon.get("purpose") for icon in manifest["icons"]}
+        assert "maskable" in purposes
+        assert "any maskable" not in purposes
+        assert len(manifest.get("shortcuts", [])) >= 3
+
+        sw_res = client.get("/sw.js")
+        assert sw_res.status_code == 200
+        assert "javascript" in sw_res.headers["content-type"]
+        assert sw_res.headers.get("service-worker-allowed") == "/"
+        assert "no-cache" in sw_res.headers.get("cache-control", "")
 
         icon_res = client.get("/apple-touch-icon.png")
         assert icon_res.status_code == 200
         assert icon_res.headers["content-type"] == "image/png"
+
+        for asset in (
+            "/static/icon-180.png",
+            "/static/icon-192.png",
+            "/static/icon-512.png",
+            "/static/icon-maskable-512.png",
+            "/static/offline.html",
+            "/static/pwa.js",
+        ):
+            res = client.get(asset)
+            assert res.status_code == 200, f"Missing PWA asset {asset}"
+
+
+def test_login_cookie_uses_30_day_ttl_and_secure_flag_behind_https_proxy(tmp_path: Path) -> None:
+    with _make_client(tmp_path, auth_enabled=True) as client:
+        resp = client.post(
+            "/login",
+            data={"username": "admin", "password": "ipcamera"},
+            headers={"x-forwarded-proto": "https"},
+            follow_redirects=False,
+        )
+        assert resp.status_code == 303
+        set_cookie = resp.headers.get("set-cookie", "")
+        assert "Max-Age=2592000" in set_cookie
+        assert "; Secure" in set_cookie
+
+
+def test_html_pages_share_consistent_pwa_meta_tags(tmp_path: Path) -> None:
+    with _make_client(tmp_path) as client:
+        for route in ("/", "/recordings", "/settings", "/info", "/login"):
+            html = client.get(route).text
+            assert '<meta name="theme-color" content="#06335a"' in html, route
+            assert '<meta name="apple-mobile-web-app-title" content="IPCamera"' in html, route
+            assert 'name="apple-mobile-web-app-status-bar-style"' in html, route
+            assert "/static/styles.css?v=61" in html, route
+            assert "/static/pwa.js" in html, route
 
 
 def test_patch_trigger_auto_sensitivity_and_quick_camera_update(tmp_path: Path) -> None:

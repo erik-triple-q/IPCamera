@@ -1,0 +1,84 @@
+<!DOCTYPE html>
+<html lang="nl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#06335a" />
+  <title>Offline | IPCamera Monitor</title>
+  <style>
+    :root { color-scheme: light; }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100dvh;
+      display: grid;
+      place-items: center;
+      padding: 1.5rem;
+      background: #edf2f7;
+      color: #0f172a;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+    .card {
+      width: 100%;
+      max-width: 400px;
+      background: #ffffff;
+      border: 1px solid #cbd5e1;
+      padding: 1.75rem 1.5rem;
+      text-align: center;
+    }
+    .icon {
+      width: 48px;
+      height: 48px;
+      margin: 0 auto 1rem;
+      display: grid;
+      place-items: center;
+      background: #e1f0f4;
+      color: #06335a;
+    }
+    h1 {
+      margin: 0 0 0.5rem;
+      font-size: 1.15rem;
+      color: #06335a;
+    }
+    p {
+      margin: 0 0 1.25rem;
+      font-size: 0.9rem;
+      line-height: 1.5;
+      color: #475569;
+    }
+    button {
+      appearance: none;
+      border: 1px solid #06335a;
+      background: #06335a;
+      color: #ffffff;
+      font: inherit;
+      font-size: 0.9rem;
+      font-weight: 600;
+      padding: 0.6rem 1.1rem;
+      cursor: pointer;
+    }
+    button:hover { background: #106776; border-color: #106776; }
+  </style>
+</head>
+<body>
+  <main class="card">
+    <div class="icon" aria-hidden="true">
+      <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <line x1="1" y1="1" x2="23" y2="23" />
+        <path d="M16.72 11.06A10.94 10.94 0 0 1 19 12.55" />
+        <path d="M5 12.55a10.94 10.94 0 0 1 5.17-2.39" />
+        <path d="M10.71 5.05A16 16 0 0 1 22.58 9" />
+        <path d="M1.42 9a15.91 15.91 0 0 1 4.7-2.88" />
+        <path d="M8.53 16.11a6 6 0 0 1 6.95 0" />
+        <line x1="12" y1="20" x2="12.01" y2="20" />
+      </svg>
+    </div>
+    <h1>Geen verbinding met IPCamera</h1>
+    <p>De server is tijdelijk niet bereikbaar. Controleer je Wi-Fi of Tailscale-verbinding.</p>
+    <button type="button" onclick="location.reload()">Opnieuw proberen</button>
+  </main>
+  <script>
+    window.addEventListener("online", () => location.reload());
+  </script>
+</body>
+</html>
