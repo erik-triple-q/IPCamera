@@ -337,3 +337,50 @@ def test_sqlite_storage_settings_roundtrip(tmp_path: Path) -> None:
     )
     store.save_storage_settings(updated)
     assert store.load_storage_settings(default) == updated
+
+
+def test_sqlite_protect_manual_skips_manual_clips_in_expired_and_disk_free(
+    tmp_path: Path,
+) -> None:
+    store = SqliteStorage(tmp_path / "manual_protect.db")
+    base = datetime(2026, 11, 20, 18, 0, 0, tzinfo=UTC)
+    one_gb = 1024**3
+
+    for clip_id, age_days, reason in [
+        ("old_manual", 30, "manual"),
+        ("old_audio", 25, "audio"),
+        ("recent_manual", 2, "manual"),
+        ("recent_audio", 1, "audio"),
+    ]:
+        p = tmp_path / f"{clip_id}.mp4"
+        p.write_bytes(b"x" * 100)
+        store.save(
+            RecordingClip(
+                id=clip_id,
+                camera_id="cam_front",
+                started_at=base - timedelta(days=age_days),
+                duration_seconds=30.0,
+                peak_dbfs=-20.0,
+                file_path=p,
+                trigger_reason=reason,
+            )
+        )
+
+    # Retention + quota with protect_manual=True skips manual clips
+    expired = store.expired_clip_ids(
+        now=base,
+        retention_days=14,
+        max_recordings_gb=150 / one_gb,
+        protect_manual=True,
+    )
+    assert "old_manual" not in expired
+    assert "recent_manual" not in expired
+    assert "old_audio" in expired
+
+    # Disk-space selection with protect_manual=True skips manual clips
+    victims = store.oldest_clip_ids_for_bytes(250, protect_manual=True)
+    assert victims == ["old_audio", "recent_audio"]
+
+    # Default protect_manual=False still includes manual clips oldest-first
+    victims_all = store.oldest_clip_ids_for_bytes(250, protect_manual=False)
+    assert victims_all == ["old_manual", "old_audio", "recent_manual"]

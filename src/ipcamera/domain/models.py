@@ -47,6 +47,7 @@ class StorageSettings(BaseModel):
     min_free_disk_pct: float = Field(default=15.0, ge=0.0, le=80.0)
     free_disk_buffer_pct: float = Field(default=10.0, ge=0.0, le=50.0)
     notify_on_cleanup: bool = True
+    protect_manual_recordings: bool = False
 
     @model_validator(mode="after")
     def _validate_target_free_pct(self) -> StorageSettings:

@@ -161,7 +161,10 @@ class MaintenanceService:
         expired = _guarded(
             "retention",
             lambda: self._clip_store.expired_clip_ids(
-                now, settings.retention_days, settings.max_recordings_gb
+                now,
+                settings.retention_days,
+                settings.max_recordings_gb,
+                protect_manual=settings.protect_manual_recordings,
             ),
             no_ids,
         )
@@ -246,7 +249,9 @@ class MaintenanceService:
             return cache_removed, 0, usage.free_pct
 
         victims = self._clip_store.oldest_clip_ids_for_bytes(
-            bytes_needed, exclude_ids=protected_clip_ids
+            bytes_needed,
+            exclude_ids=protected_clip_ids,
+            protect_manual=settings.protect_manual_recordings,
         )
         clips_removed = self._delete_clips(victims) if victims else 0
         after = self._disk_usage_for()

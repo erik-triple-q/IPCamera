@@ -1876,6 +1876,9 @@ async function loadStorageSettings() {
   storageForm.querySelector('input[name="max_recordings_gb"]').value = String(s.max_recordings_gb);
   storageForm.querySelector('input[name="notify_on_cleanup"]').checked =
     s.notify_on_cleanup !== false;
+  storageForm.querySelector('input[name="protect_manual_recordings"]').checked = Boolean(
+    s.protect_manual_recordings,
+  );
   updateStorageSummaryText(s);
   loadStorageOverview();
 }
@@ -1891,6 +1894,9 @@ async function saveStorageSettings() {
       storageForm.querySelector('input[name="max_recordings_gb"]').value || 0,
     ),
     notify_on_cleanup: storageForm.querySelector('input[name="notify_on_cleanup"]').checked,
+    protect_manual_recordings: storageForm.querySelector(
+      'input[name="protect_manual_recordings"]',
+    ).checked,
   };
   const res = await fetch("/api/setup/storage", {
     method: "PUT",

@@ -154,16 +154,21 @@ class SqliteStorage:
         now: datetime,
         retention_days: int,
         max_recordings_gb: float,
+        *,
+        protect_manual: bool = False,
     ) -> list[str]:
         """Return IDs of clips past retention_days or, oldest first, over max_recordings_gb."""
         expired: list[str] = []
         if retention_days > 0:
             cutoff = (now - timedelta(days=retention_days)).isoformat()
+            query = (
+                "SELECT id FROM clips WHERE started_at < ? AND trigger_reason != 'manual' "
+                "ORDER BY started_at ASC"
+                if protect_manual
+                else "SELECT id FROM clips WHERE started_at < ? ORDER BY started_at ASC"
+            )
             with self._connect() as conn:
-                rows = conn.execute(
-                    "SELECT id FROM clips WHERE started_at < ? ORDER BY started_at ASC",
-                    (cutoff,),
-                ).fetchall()
+                rows = conn.execute(query, (cutoff,)).fetchall()
             expired = [str(row["id"]) for row in rows]
 
         if max_recordings_gb > 0.0:
@@ -171,17 +176,23 @@ class SqliteStorage:
             already = set(expired)
             with self._connect() as conn:
                 rows = conn.execute(
-                    "SELECT id, file_path FROM clips ORDER BY started_at ASC",
+                    "SELECT id, file_path, trigger_reason FROM clips ORDER BY started_at ASC",
                 ).fetchall()
             sized = [
-                (str(row["id"]), self._file_size(Path(str(row["file_path"]))))
+                (
+                    str(row["id"]),
+                    self._file_size(Path(str(row["file_path"]))),
+                    str(row["trigger_reason"]),
+                )
                 for row in rows
                 if str(row["id"]) not in already
             ]
-            total_bytes = sum(size for _, size in sized)
-            for clip_id, size in sized:
+            total_bytes = sum(size for _, size, _ in sized)
+            for clip_id, size, reason in sized:
                 if total_bytes <= max_bytes:
                     break
+                if protect_manual and reason == "manual":
+                    continue
                 expired.append(clip_id)
                 total_bytes -= size
         return expired
@@ -191,15 +202,20 @@ class SqliteStorage:
         bytes_to_free: int,
         *,
         exclude_ids: set[str] | None = None,
+        protect_manual: bool = False,
     ) -> list[str]:
         """Return oldest clip IDs whose combined file size covers at least ``bytes_to_free``."""
         if bytes_to_free <= 0:
             return []
         excluded = exclude_ids or set()
+        query = (
+            "SELECT id, file_path FROM clips WHERE trigger_reason != 'manual' "
+            "ORDER BY started_at ASC"
+            if protect_manual
+            else "SELECT id, file_path FROM clips ORDER BY started_at ASC"
+        )
         with self._connect() as conn:
-            rows = conn.execute(
-                "SELECT id, file_path FROM clips ORDER BY started_at ASC",
-            ).fetchall()
+            rows = conn.execute(query).fetchall()
         selected: list[str] = []
         freed = 0
         for row in rows:

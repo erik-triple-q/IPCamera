@@ -604,6 +604,7 @@ def create_app(
                 min_free_disk_pct=payload.min_free_disk_pct,
                 free_disk_buffer_pct=payload.free_disk_buffer_pct,
                 notify_on_cleanup=payload.notify_on_cleanup,
+                protect_manual_recordings=payload.protect_manual_recordings,
             )
         except ValidationError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc

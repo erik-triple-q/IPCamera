@@ -32,8 +32,14 @@ class FakeClipStore:
         return list(self.clips)
 
     def expired_clip_ids(
-        self, now: datetime, retention_days: int, max_recordings_gb: float
+        self,
+        now: datetime,
+        retention_days: int,
+        max_recordings_gb: float,
+        *,
+        protect_manual: bool = False,
     ) -> list[str]:
+        self.last_protect_manual_expired = protect_manual
         return list(self.expired)
 
     def oldest_clip_ids_for_bytes(
@@ -41,7 +47,9 @@ class FakeClipStore:
         bytes_to_free: int,
         *,
         exclude_ids: set[str] | None = None,
+        protect_manual: bool = False,
     ) -> list[str]:
+        self.last_protect_manual_disk = protect_manual
         if bytes_to_free <= 0:
             return []
         excluded = exclude_ids or set()
@@ -50,6 +58,8 @@ class FakeClipStore:
         freed = 0
         for clip in ordered:
             if clip.id in excluded:
+                continue
+            if protect_manual and clip.trigger_reason == "manual":
                 continue
             selected.append(clip.id)
             freed += self.sizes.get(clip.id, 100)
@@ -432,3 +442,40 @@ async def test_run_respects_notify_flag_and_notify_on_cleanup_setting() -> None:
     )
     await service3.run()
     assert len(notifier.events) == 1
+
+
+async def test_protect_manual_recordings_skips_manual_clips_during_cleanup() -> None:
+    manual = RecordingClip(
+        id="manual1",
+        camera_id="cam1",
+        started_at=_NOW - timedelta(hours=10),
+        duration_seconds=30.0,
+        peak_dbfs=-20.0,
+        file_path=Path("recordings/cam1/manual1.mp4"),
+        trigger_reason="manual",
+    )
+    auto = _dated_clip("auto1", 5)
+    store = FakeClipStore([manual, auto], sizes={"manual1": 200, "auto1": 200})
+    usages = iter([DiskUsage(1000, 100), DiskUsage(1000, 300)])
+
+    service = MaintenanceService(
+        clock=FakeClock(),
+        clip_store=store,
+        files=FakeFiles(existing={manual.file_path, auto.file_path}),
+        janitor=FakeJanitor(),
+        activity=FakeActivity(),
+        storage_settings_for=lambda: StorageSettings(
+            min_free_disk_pct=15.0,
+            free_disk_buffer_pct=10.0,
+            protect_manual_recordings=True,
+        ),
+        disk_usage_for=lambda: next(usages),
+    )
+
+    report = await service.run(notify=False)
+
+    assert store.last_protect_manual_expired is True
+    assert store.last_protect_manual_disk is True
+    assert report.disk_space_removed == 1
+    assert store.delete_calls == [["auto1"]]
+    assert [c.id for c in store.clips] == ["manual1"]

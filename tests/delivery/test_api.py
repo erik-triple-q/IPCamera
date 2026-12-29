@@ -486,6 +486,7 @@ def test_storage_settings_roundtrip_and_validation(tmp_path: Path) -> None:
             "min_free_disk_pct": 15.0,
             "free_disk_buffer_pct": 10.0,
             "notify_on_cleanup": True,
+            "protect_manual_recordings": False,
         }
 
         updated = client.put(
@@ -496,6 +497,7 @@ def test_storage_settings_roundtrip_and_validation(tmp_path: Path) -> None:
                 "min_free_disk_pct": 12.0,
                 "free_disk_buffer_pct": 8.0,
                 "notify_on_cleanup": False,
+                "protect_manual_recordings": True,
             },
         )
         assert updated.status_code == 200
@@ -505,6 +507,7 @@ def test_storage_settings_roundtrip_and_validation(tmp_path: Path) -> None:
             "min_free_disk_pct": 12.0,
             "free_disk_buffer_pct": 8.0,
             "notify_on_cleanup": False,
+            "protect_manual_recordings": True,
         }
 
         # /api/storage reflects the updated live max_recordings_gb

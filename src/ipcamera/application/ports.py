@@ -70,6 +70,8 @@ class MaintainedClipStore(Protocol):
         now: datetime,
         retention_days: int,
         max_recordings_gb: float,
+        *,
+        protect_manual: bool = False,
     ) -> list[str]:
         """Return IDs of clips that exceed the retention age or storage quota."""
         ...
@@ -79,6 +81,7 @@ class MaintainedClipStore(Protocol):
         bytes_to_free: int,
         *,
         exclude_ids: set[str] | None = None,
+        protect_manual: bool = False,
     ) -> list[str]:
         """Return oldest clip IDs whose combined file size covers at least ``bytes_to_free``."""
         ...

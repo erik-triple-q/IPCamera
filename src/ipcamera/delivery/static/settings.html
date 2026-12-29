@@ -16,7 +16,7 @@
   <link
     href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600;700&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap"
     rel="stylesheet" />
-  <link rel="stylesheet" href="/static/styles.css?v=59" />
+  <link rel="stylesheet" href="/static/styles.css?v=60" />
 </head>
 
 <body>
@@ -488,6 +488,10 @@
                 <input id="storage-max-gb" type="number" name="max_recordings_gb" min="0" max="100000" step="1" value="20" />
               </div>
               <label class="checkbox-row wide">
+                <input type="checkbox" name="protect_manual_recordings" />
+                <span>Handmatig gemaakte opnames overslaan bij automatisch opruimen</span>
+              </label>
+              <label class="checkbox-row wide">
                 <input type="checkbox" name="notify_on_cleanup" checked />
                 <span>Stuur melding op je telefoon wanneer opnames automatisch worden opgeruimd</span>
               </label>
@@ -533,7 +537,7 @@
 
   <script src="/static/display-preferences.js?v=1" defer></script>
   <script src="/static/audio-sensitivity.js?v=2" defer></script>
-  <script src="/static/settings.js?v=40" defer></script>
+  <script src="/static/settings.js?v=41" defer></script>
 </body>
 
 </html>

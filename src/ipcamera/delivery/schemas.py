@@ -408,6 +408,7 @@ class StorageSettingsOut(BaseModel):
     min_free_disk_pct: float
     free_disk_buffer_pct: float
     notify_on_cleanup: bool = True
+    protect_manual_recordings: bool = False
 
     @classmethod
     def from_domain(cls, s: StorageSettings) -> StorageSettingsOut:
@@ -418,6 +419,7 @@ class StorageSettingsOut(BaseModel):
             min_free_disk_pct=s.min_free_disk_pct,
             free_disk_buffer_pct=s.free_disk_buffer_pct,
             notify_on_cleanup=s.notify_on_cleanup,
+            protect_manual_recordings=s.protect_manual_recordings,
         )
 
 
@@ -431,6 +433,7 @@ class StorageSettingsUpdateIn(BaseModel):
     min_free_disk_pct: float = Field(default=15.0, ge=0.0, le=80.0)
     free_disk_buffer_pct: float = Field(default=10.0, ge=0.0, le=50.0)
     notify_on_cleanup: bool = True
+    protect_manual_recordings: bool = False
 
 
 class StorageCleanupOut(BaseModel):
