@@ -19,16 +19,26 @@ fi
 if [[ ! -x "$GO2RTC_BIN" ]]; then
   echo "go2rtc not found; downloading macOS binary to $GO2RTC_BIN..."
   mkdir -p "$ROOT_DIR/bin"
+  GO2RTC_VERSION="1.9.15"
   ARCH="$(uname -m)"
   if [[ "$ARCH" == "arm64" ]]; then
     ASSET="go2rtc_mac_arm64.zip"
+    EXPECTED_SHA256="d0cf858a71803dce2377423bc830639137ee96c335f88e9912e7f7898374266d"
   else
     ASSET="go2rtc_mac_amd64.zip"
+    EXPECTED_SHA256="7ca6075421b824eebe0383d20bd42a6f6a7ec7591a60931d42290f1d375169b9"
   fi
   TMP_ZIP="$(mktemp -t go2rtc.XXXXXX.zip)"
-  curl -fsSL "https://github.com/AlexxIT/go2rtc/releases/latest/download/${ASSET}" -o "$TMP_ZIP"
+  trap 'rm -f "$TMP_ZIP"' EXIT
+  curl -fsSL "https://github.com/AlexxIT/go2rtc/releases/download/v${GO2RTC_VERSION}/${ASSET}" -o "$TMP_ZIP"
+  if command -v sha256sum >/dev/null 2>&1; then
+    echo "${EXPECTED_SHA256}  ${TMP_ZIP}" | sha256sum -c -
+  else
+    echo "${EXPECTED_SHA256}  ${TMP_ZIP}" | shasum -a 256 -c -
+  fi
   unzip -oq "$TMP_ZIP" -d "$ROOT_DIR/bin"
   rm -f "$TMP_ZIP"
+  trap - EXIT
   chmod +x "$GO2RTC_BIN"
 fi
 

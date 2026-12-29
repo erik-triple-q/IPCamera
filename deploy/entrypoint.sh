@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+umask 077
 
 CONFIG_FILE="${IPCAM_GO2RTC_CONFIG_FILE:-/app/data/go2rtc.yaml}"
 mkdir -p "$(dirname "$CONFIG_FILE")"

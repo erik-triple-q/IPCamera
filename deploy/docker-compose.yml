@@ -8,11 +8,22 @@ services:
     # tini as PID 1 reaps orphaned ffmpeg children and forwards signals
     init: true
     network_mode: host
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp
+      - /home/ipcam/.cache
+    pids_limit: 256
+    mem_limit: 2g
     shm_size: "512m"
     env_file:
       - ../.env
     environment:
       IPCAM_GO2RTC_CONFIG_FILE: /app/data/go2rtc.yaml
+      PYTHONDONTWRITEBYTECODE: "1"
     volumes:
       - ../src:/app/src:ro
       - ../cameras.yaml:/app/cameras.yaml:ro

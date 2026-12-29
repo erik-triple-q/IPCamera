@@ -1,6 +1,10 @@
 """go2rtc configuration generator and HTTP/WebRTC proxy client."""
 
+import contextlib
 import logging
+import os
+import secrets
+import stat
 from pathlib import Path
 from typing import Any, Literal
 
@@ -93,18 +97,47 @@ def build_go2rtc_config_yaml(
     return yaml.safe_dump(payload, sort_keys=False)
 
 
+def _tighten_config_mode(config_path: Path) -> None:
+    o_flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    try:
+        fd = os.open(config_path, o_flags)
+    except OSError:
+        return
+    try:
+        if stat.S_ISREG(os.fstat(fd).st_mode):
+            with contextlib.suppress(OSError):
+                os.fchmod(fd, 0o600)
+    finally:
+        os.close(fd)
+
+
 def write_go2rtc_config(
     cameras: list[Camera],
     config_path: Path,
     rtsp_port: int = 8554,
     hardware_encoding: bool = False,
 ) -> bool:
-    """Write go2rtc.yaml if changed; return True when the file was updated."""
+    """Write go2rtc.yaml atomically (0o600) if changed; return True when updated."""
     rendered = build_go2rtc_config_yaml(cameras, rtsp_port, hardware_encoding)
     existing = config_path.read_text(encoding="utf-8") if config_path.exists() else ""
     if rendered == existing:
+        if config_path.exists():
+            _tighten_config_mode(config_path)
         return False
-    config_path.write_text(rendered, encoding="utf-8")
+    config_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_name = f".{config_path.name}.{os.getpid()}.{secrets.token_hex(6)}.tmp"
+    tmp_path = config_path.with_name(tmp_name)
+    fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(rendered.encode("utf-8"))
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_path, config_path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            tmp_path.unlink(missing_ok=True)
+        raise
     return True
 
 

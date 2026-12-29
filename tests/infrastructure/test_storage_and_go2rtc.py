@@ -384,3 +384,27 @@ def test_sqlite_protect_manual_skips_manual_clips_in_expired_and_disk_free(
     # Default protect_manual=False still includes manual clips oldest-first
     victims_all = store.oldest_clip_ids_for_bytes(250, protect_manual=False)
     assert victims_all == ["old_manual", "old_audio", "recent_manual"]
+
+
+def test_write_go2rtc_config_uses_atomic_0600_mode_and_tightens_existing(tmp_path: Path) -> None:
+    import stat
+
+    cameras = [
+        Camera(
+            id="cam_front",
+            name="Front",
+            vendor="generic",
+            model="M1",
+            rtsp_url="rtsp://admin:secret@192.0.2.10:554/s1",
+            enabled=True,
+        ),
+    ]
+    out = tmp_path / "go2rtc.yaml"
+    assert write_go2rtc_config(cameras, out) is True
+    assert stat.S_IMODE(out.stat().st_mode) == 0o600
+    assert list(tmp_path.glob(".*.tmp")) == []
+
+    # Loosening mode on disk is tightened back even when YAML contents are unchanged
+    out.chmod(0o644)
+    assert write_go2rtc_config(cameras, out) is False
+    assert stat.S_IMODE(out.stat().st_mode) == 0o600
