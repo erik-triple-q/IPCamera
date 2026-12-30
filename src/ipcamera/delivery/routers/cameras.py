@@ -8,6 +8,7 @@ from pydantic import ValidationError
 from ipcamera.delivery.context import AppContext
 from ipcamera.delivery.schemas import (
     CameraOut,
+    OnvifUpdateIn,
     TriggersToggleIn,
     TriggerUpdateIn,
     VisionUpdateIn,
@@ -86,6 +87,28 @@ def build_router(ctx: AppContext) -> APIRouter:
             offline_since=snap.offline_since,
         )
 
+    @router.patch("/api/cameras/{camera_id}/onvif", response_model=CameraOut)
+    async def update_onvif(camera_id: str, payload: OnvifUpdateIn) -> CameraOut:
+        cam = ctx.camera_repo.get(camera_id)
+        if cam is None:
+            raise HTTPException(status_code=404, detail="Camera not found")
+        updates = payload.model_dump(exclude_none=True)
+        try:
+            merged = cam.onvif.model_dump() | updates
+            new_onvif = type(cam.onvif).model_validate(merged)
+        except ValidationError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        updated_cam = cam.model_copy(update={"onvif": new_onvif})
+        await asyncio.to_thread(ctx.camera_repo.upsert, updated_cam)
+        if ctx.start_monitor:
+            await ctx.onvif_monitor.restart_camera(updated_cam)
+        snap = ctx.health_monitor.snapshot(camera_id)
+        return CameraOut.from_domain(
+            updated_cam,
+            health_status=snap.status.value,
+            offline_since=snap.offline_since,
+        )
+
     @router.patch("/api/cameras/{camera_id}/triggers", response_model=CameraOut)
     async def toggle_camera_triggers(camera_id: str, payload: TriggersToggleIn) -> CameraOut:
         cam = ctx.camera_repo.get(camera_id)
@@ -96,6 +119,7 @@ def build_router(ctx: AppContext) -> APIRouter:
         ctx.monitor.update_camera(updated_cam)
         if ctx.start_monitor:
             await ctx.vision_monitor.restart_camera(updated_cam)
+            await ctx.onvif_monitor.restart_camera(updated_cam)
         snap = ctx.health_monitor.snapshot(camera_id)
         return CameraOut.from_domain(
             updated_cam,

@@ -1128,11 +1128,25 @@ function formatVisionSummary(vision) {
   return `Beeld: ${classes.length ? classes.join(", ") : "Persoon, Kat, Hond"}`;
 }
 
+const ONVIF_EVENT_LABELS = {
+  motion: "Beweging",
+  person: "Persoon",
+  pet: "Dier",
+  vehicle: "Voertuig",
+};
+
+function formatOnvifSummary(onvif) {
+  if (!onvif || !onvif.enabled) return "ONVIF: Uit";
+  const events = (onvif.events || []).map((e) => ONVIF_EVENT_LABELS[e] || e);
+  return `ONVIF: ${events.length ? events.join(", ") : "Alle events"}`;
+}
+
 function syncCameraTriggerUi(cam) {
   cameraStateMap.set(cam.id, cam);
   const triggersOn = cam.triggers_enabled !== false;
   const audioActive = triggersOn && cam.audio_trigger.mode !== "off" && cam.audio_trigger.enabled;
   const visionActive = triggersOn && Boolean(cam.vision && cam.vision.enabled);
+  const onvifActive = triggersOn && Boolean(cam.onvif && cam.onvif.enabled);
 
   const toggleBtn = document.getElementById(`tools-toggle-${cam.id}`);
   if (toggleBtn) {
@@ -1170,6 +1184,10 @@ function syncCameraTriggerUi(cam) {
     const visEl = document.getElementById(`vision-${cam.id}`);
     if (visEl) visEl.classList.add("hidden");
   }
+  if (!onvifActive) {
+    const onvifEl = document.getElementById(`onvif-${cam.id}`);
+    if (onvifEl) onvifEl.classList.add("hidden");
+  }
 
   const audioIcon = document.getElementById(`detect-audio-${cam.id}`);
   if (audioIcon) {
@@ -1183,11 +1201,17 @@ function syncCameraTriggerUi(cam) {
     visionIcon.title = visionActive ? formatVisionSummary(cam.vision) : "Beelddetectie uit";
   }
 
+  const onvifIcon = document.getElementById(`detect-onvif-${cam.id}`);
+  if (onvifIcon) {
+    onvifIcon.classList.toggle("active", onvifActive);
+    onvifIcon.title = onvifActive ? formatOnvifSummary(cam.onvif) : "ONVIF-events uit";
+  }
+
   const stateEl = document.getElementById(`state-${cam.id}`);
   const recBtn = document.getElementById(`rec-${cam.id}`);
   const isManual = recBtn && recBtn.classList.contains("active");
   if (stateEl && !isManual) {
-    if (!triggersOn || (!audioActive && !visionActive)) {
+    if (!triggersOn || (!audioActive && !visionActive && !onvifActive)) {
       stateEl.textContent = "triggers uit";
       stateEl.className = "state-badge disabled";
     } else if (stateEl.classList.contains("disabled")) {
@@ -1209,7 +1233,8 @@ function renderCameraCard(cam) {
   const triggersOn = cam.triggers_enabled !== false;
   const audioActive = triggersOn && trig.mode !== "off" && trig.enabled;
   const visionActive = triggersOn && Boolean(cam.vision && cam.vision.enabled);
-  const anyTriggerActive = audioActive || visionActive;
+  const onvifActive = triggersOn && Boolean(cam.onvif && cam.onvif.enabled);
+  const anyTriggerActive = audioActive || visionActive || onvifActive;
   const canAdjustThreshold =
     audioActive && (trig.mode === "volume" || trig.mode === "ai_or_volume");
 
@@ -1262,6 +1287,16 @@ function renderCameraCard(cam) {
               <circle cx="12" cy="12" r="3"/>
             </svg>
           </span>
+          <span
+            class="detect-icon${onvifActive ? " active" : ""}"
+            id="detect-onvif-${esc(cam.id)}"
+            title="${esc(onvifActive ? formatOnvifSummary(cam.onvif) : "ONVIF-events uit")}"
+          >
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="2"/>
+              <path d="M16.24 7.76a6 6 0 0 1 0 8.49m-8.48-.01a6 6 0 0 1 0-8.49"/>
+            </svg>
+          </span>
         </span>
         <label class="trigger-switch">
           <input type="checkbox" id="trig-switch-${esc(cam.id)}" ${triggersOn ? "checked" : ""} aria-label="Triggers voor ${esc(displayTitle)}" />
@@ -1296,6 +1331,7 @@ function renderCameraCard(cam) {
       <div class="detection-overlay mono" id="det-strip-${cam.id}">
         <span class="ai-tag hidden" id="ai-${cam.id}"></span>
         <span class="ai-tag vision-tag hidden" id="vision-${cam.id}"></span>
+        <span class="ai-tag onvif-tag hidden" id="onvif-${cam.id}"></span>
       </div>
       <div class="video-top-right">
         <div class="video-status mono" id="vstatus-${cam.id}">Verbinden…</div>
@@ -1700,11 +1736,13 @@ async function loadCameras() {
 function syncDetectionIdle(cameraId) {
   const aiEl = document.getElementById(`ai-${cameraId}`);
   const visEl = document.getElementById(`vision-${cameraId}`);
+  const onvifEl = document.getElementById(`onvif-${cameraId}`);
   const idleEl = document.getElementById(`det-idle-${cameraId}`);
   if (!idleEl) return;
   const hasAny =
     (aiEl && !aiEl.classList.contains("hidden")) ||
-    (visEl && !visEl.classList.contains("hidden"));
+    (visEl && !visEl.classList.contains("hidden")) ||
+    (onvifEl && !onvifEl.classList.contains("hidden"));
   idleEl.classList.toggle("hidden", Boolean(hasAny));
 }
 
@@ -1712,6 +1750,9 @@ const TRIGGER_REASON_LABELS = {
   person: "persoon",
   cat: "kat",
   dog: "hond",
+  pet: "dier",
+  vehicle: "voertuig",
+  motion: "beweging",
   speech: "spraak",
   doorbell: "deurbel",
   alarm: "alarm",
@@ -1819,6 +1860,11 @@ function connectAudioWs() {
         visionRemaining: null,
         visionMaxRemaining: null,
         visionReason: null,
+        onvifHoldUntil: 0,
+        onvifRecording: false,
+        onvifRemaining: null,
+        onvifMaxRemaining: null,
+        onvifReason: null,
         smoothedRms: msg.rms_dbfs ?? -90.0,
       };
       uiThrottle.set(msg.camera_id, camUi);
@@ -1850,6 +1896,48 @@ function connectAudioWs() {
         const maxRem = camUi.visionMaxRemaining != null ? Math.ceil(camUi.visionMaxRemaining) : rem;
         const remPart = rem != null ? ` · ${rem}s` : "";
         const why = formatReasonTag(camUi.visionReason) || "beeld";
+        const nextText = `rec · ${why}${remPart}`;
+        const nextTitle =
+          rem != null && maxRem != null && maxRem > rem
+            ? `Opname · ${why} · nog ${rem}s (max ${maxRem}s)`
+            : nextText;
+        if (stateEl.textContent !== nextText) stateEl.textContent = nextText;
+        if (stateEl.className !== "state-badge recording") stateEl.className = "state-badge recording";
+        if (stateEl.title !== nextTitle) stateEl.title = nextTitle;
+      }
+      return;
+    }
+    if (msg.type === "onvif") {
+      const cam = cameraStateMap.get(msg.camera_id);
+      const onvifAllowed = !cam || (cam.triggers_enabled !== false && cam.onvif && cam.onvif.enabled);
+      camUi.onvifRecording = onvifAllowed && Boolean(msg.recording);
+      camUi.onvifRemaining = onvifAllowed ? (msg.remaining_seconds ?? null) : null;
+      camUi.onvifMaxRemaining = onvifAllowed ? (msg.max_remaining_seconds ?? null) : null;
+      camUi.onvifReason = onvifAllowed ? (msg.trigger_reason || null) : null;
+      const onvifEl = document.getElementById(`onvif-${msg.camera_id}`);
+      if (onvifEl) {
+        if (onvifAllowed && msg.event_type) {
+          camUi.onvifHoldUntil = nowMs + 2500;
+          const label = ONVIF_EVENT_LABELS[msg.event_type] || msg.event_type;
+          const nextText = `Camera: ${label}`;
+          if (onvifEl.textContent !== nextText) onvifEl.textContent = nextText;
+          if (onvifEl.classList.contains("hidden")) onvifEl.classList.remove("hidden");
+        } else if ((!onvifAllowed || nowMs >= camUi.onvifHoldUntil) && !onvifEl.classList.contains("hidden")) {
+          onvifEl.classList.add("hidden");
+        }
+        syncDetectionIdle(msg.camera_id);
+      }
+      const videoEl = document.getElementById(`video-${msg.camera_id}`);
+      if (videoEl && camUi.onvifRecording) {
+        videoEl.dataset.recording = "true";
+        if (!videoEl.muted) videoEl.muted = true;
+      }
+      const stateEl = document.getElementById(`state-${msg.camera_id}`);
+      if (stateEl && camUi.onvifRecording) {
+        const rem = camUi.onvifRemaining != null ? Math.ceil(camUi.onvifRemaining) : null;
+        const maxRem = camUi.onvifMaxRemaining != null ? Math.ceil(camUi.onvifMaxRemaining) : rem;
+        const remPart = rem != null ? ` · ${rem}s` : "";
+        const why = formatReasonTag(camUi.onvifReason) || "beweging";
         const nextText = `rec · ${why}${remPart}`;
         const nextTitle =
           rem != null && maxRem != null && maxRem > rem
@@ -1918,7 +2006,7 @@ function connectAudioWs() {
       }
     }
     if (videoEl) {
-      const isRec = msg.state === "recording";
+      const isRec = msg.state === "recording" || camUi.visionRecording || camUi.onvifRecording;
       const nextRec = isRec ? "true" : "false";
       if (videoEl.dataset.recording !== nextRec) {
         videoEl.dataset.recording = nextRec;
@@ -1947,9 +2035,22 @@ function connectAudioWs() {
             ? `Opname · ${why} · nog ${rem}s (max ${maxRem}s)`
             : "";
         nextClass = "state-badge recording";
+      } else if (camUi.onvifRecording && msg.state !== "recording") {
+        const rem = camUi.onvifRemaining != null ? Math.ceil(camUi.onvifRemaining) : null;
+        const maxRem = camUi.onvifMaxRemaining != null ? Math.ceil(camUi.onvifMaxRemaining) : rem;
+        const remPart = rem != null ? ` · ${rem}s` : "";
+        const why = formatReasonTag(camUi.onvifReason) || "beweging";
+        nextText = `rec · ${why}${remPart}`;
+        nextTitle =
+          rem != null && maxRem != null && maxRem > rem
+            ? `Opname · ${why} · nog ${rem}s (max ${maxRem}s)`
+            : "";
+        nextClass = "state-badge recording";
       } else if (
         msg.trigger_enabled === false &&
-        (!cam || cam.triggers_enabled === false || !cam.vision || !cam.vision.enabled)
+        (!cam ||
+          cam.triggers_enabled === false ||
+          ((!cam.vision || !cam.vision.enabled) && (!cam.onvif || !cam.onvif.enabled)))
       ) {
         nextText = "triggers uit";
         nextClass = "state-badge disabled";

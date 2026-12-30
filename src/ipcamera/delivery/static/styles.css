@@ -931,6 +931,12 @@ code {
   border-color: #bfdbfe;
 }
 
+.onvif-tag {
+  background: #ecfdf5;
+  color: #065f46;
+  border-color: #a7f3d0;
+}
+
 .trigger-summary-bar {
   padding: 0.5rem 0.9rem;
   border-top: 1px solid var(--border-subtle);
@@ -3339,15 +3345,21 @@ code {
   letter-spacing: -0.015em;
 }
 
-/* Segmented 3-Tab Control (Always fits 320px+ without horizontal scroll) */
+/* Segmented 4-Tab Control (Always fits 320px+ without horizontal scroll) */
 .settings-tabs {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 0.25rem;
   padding: 0.22rem;
   background: var(--bg-elevated);
   border: 1px solid var(--border-subtle);
   min-width: 0;
+}
+
+@container (max-width: 420px) {
+  .settings-tabs {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 
 .settings-tab {
@@ -4209,6 +4221,27 @@ button:active:not(:disabled),
 .clip-trigger-vision,
 .clip-trigger-ai {
   --marker: var(--accent-teal);
+}
+
+.clip-trigger-onvif {
+  --marker: #065f46;
+}
+
+.onvif-topics-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  margin-top: 0.5rem;
+}
+
+.onvif-topic-pill {
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  padding: 0.2rem 0.45rem;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+  word-break: break-all;
 }
 
 .clip-trigger-alarm {

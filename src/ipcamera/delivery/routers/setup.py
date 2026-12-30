@@ -9,6 +9,8 @@ from ipcamera.delivery.context import AppContext
 from ipcamera.delivery.schemas import (
     NotificationSettingsOut,
     NotificationSettingsUpdateIn,
+    OnvifTestIn,
+    OnvifTestOut,
     RecordingAudioSettingsOut,
     RecordingAudioSettingsUpdateIn,
     SetupCameraCreateIn,
@@ -177,10 +179,12 @@ def build_router(ctx: AppContext) -> APIRouter:
                 await ctx.go2rtc.sync_streams(ctx.camera_repo.list_all())
                 await ctx.monitor.restart_camera(updated)
                 await ctx.vision_monitor.restart_camera(updated)
+                await ctx.onvif_monitor.restart_camera(updated)
                 await ctx.health_monitor.restart_camera(updated)
             else:
                 ctx.monitor.update_camera(updated)
                 ctx.vision_monitor.update_camera_metadata(updated)
+                ctx.onvif_monitor.update_camera_metadata(updated)
                 ctx.health_monitor.update_camera(updated)
         return SetupCameraOut.from_domain(updated)
 
@@ -221,12 +225,15 @@ def build_router(ctx: AppContext) -> APIRouter:
                 await ctx.monitor.restart_camera(updated)
                 await ctx.vision_monitor.restart_camera(updated)
                 if updated.enabled != cam.enabled:
+                    await ctx.onvif_monitor.restart_camera(updated)
                     await ctx.health_monitor.restart_camera(updated)
                 else:
+                    ctx.onvif_monitor.update_camera_metadata(updated)
                     ctx.health_monitor.update_camera(updated)
             else:
                 ctx.monitor.update_camera(updated)
                 ctx.vision_monitor.update_camera_metadata(updated)
+                ctx.onvif_monitor.update_camera_metadata(updated)
                 ctx.health_monitor.update_camera(updated)
         return SetupCameraOut.from_domain(updated)
 
@@ -279,6 +286,7 @@ def build_router(ctx: AppContext) -> APIRouter:
             await ctx.go2rtc.sync_streams(ctx.camera_repo.list_all())
             ctx.monitor.start_camera(new_cam)
             ctx.vision_monitor.start_camera(new_cam)
+            ctx.onvif_monitor.start_camera(new_cam)
             ctx.health_monitor.start_camera(new_cam)
         return SetupCameraOut.from_domain(new_cam)
 
@@ -484,6 +492,27 @@ def build_router(ctx: AppContext) -> APIRouter:
             fps=result.fps,
             keyframe_interval_seconds=result.keyframe_interval_seconds,
             keyframe_warning=result.keyframe_warning,
+        )
+
+    @router.post("/api/setup/cameras/{camera_id}/onvif/test", response_model=OnvifTestOut)
+    async def test_setup_camera_onvif(
+        camera_id: str,
+        payload: OnvifTestIn,
+    ) -> OnvifTestOut:
+        cam = ctx.camera_repo.get(camera_id)
+        if cam is None:
+            raise HTTPException(status_code=404, detail="Camera not found")
+        host, _, _, _, _ = parse_rtsp_url(cam.rtsp_url)
+        port = payload.port if payload.port is not None else cam.onvif.port
+        await ctx.check_host(host, port, allow_unresolved=False)
+        async with ctx.probe_semaphore:
+            result = await ctx.onvif_client.probe(cam, port_override=port)
+        return OnvifTestOut(
+            ok=result.ok,
+            detail=result.detail,
+            events_url=result.events_url,
+            topics=list(result.topics),
+            supported_types=list(result.supported_types),
         )
 
     return router

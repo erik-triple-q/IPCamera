@@ -28,7 +28,7 @@ const reducedMotionSettingsQuery = window.matchMedia("(prefers-reduced-motion: r
 let loadedCameras = [];
 let activeView = "camera"; // "camera" | "notifications" | "display" | "add" | "none"
 let selectedCameraId = null;
-let activeTab = "audio"; // "audio" | "vision" | "connection"
+let activeTab = "audio"; // "audio" | "vision" | "onvif" | "connection"
 let hasAppliedInitialRoute = false;
 
 const liveAudioTelemetry = new Map(); // camId -> { rms, threshold, ambient, auto }
@@ -141,6 +141,11 @@ function summarizeVisionShort(vision) {
   return describeVisionSensitivity(visionConfigToSensitivity(vision)).split(" ")[0];
 }
 
+function summarizeOnvifShort(onvif) {
+  if (!onvif || !onvif.enabled) return "Uit";
+  return `Poort ${onvif.port || 8000}`;
+}
+
 function summarizeCameraSubline(cam) {
   if (!cam.enabled) return "Camera uitgeschakeld";
   const parts = [];
@@ -150,6 +155,7 @@ function summarizeCameraSubline(cam) {
     parts.push("Geluid: Uit");
   }
   parts.push(`Beeld: ${cam.vision && cam.vision.enabled ? "Aan" : "Uit"}`);
+  parts.push(`ONVIF: ${cam.onvif && cam.onvif.enabled ? "Aan" : "Uit"}`);
   return parts.join(" · ");
 }
 
@@ -403,6 +409,16 @@ function renderCameraDetail() {
 
   const trig = cam.audio_trigger;
   const vis = cam.vision || { enabled: false, classes: [] };
+  const onvif = cam.onvif || {
+    enabled: false,
+    port: 8000,
+    events: ["motion"],
+    record_duration_seconds: 30,
+    extend_tail_seconds: 15,
+    max_duration_seconds: 120,
+    cooldown_seconds: 5,
+    extend_on_retrigger: true,
+  };
   const passPlaceholder = cam.has_password ? "•••••••• (ongewijzigd laten)" : "Optioneel…";
   const displayTitle = cam.title || cam.name;
 
@@ -414,6 +430,9 @@ function renderCameraDetail() {
   const recSec = Number(trig.record_duration_seconds || 30);
   const visRecSec = Number(vis.record_duration_seconds || 30);
   const visPoll = Number(vis.poll_interval_seconds || 1.0);
+  const onvifRecSec = Number(onvif.record_duration_seconds || 30);
+  const onvifPort = Number(onvif.port || 8000);
+  const onvifEvents = Array.isArray(onvif.events) ? onvif.events : ["motion"];
 
   cameraDetailPanel.innerHTML = `
     <div class="settings-detail-header">
@@ -464,6 +483,10 @@ function renderCameraDetail() {
       <button type="button" role="tab" class="settings-tab${activeTab === "vision" ? " active" : ""}" data-tab="vision" aria-selected="${activeTab === "vision"}">
         <span class="settings-tab-label">Beeld</span>
         <span class="tab-pill mono" data-pill="vision">${escapeHtml(summarizeVisionShort(vis))}</span>
+      </button>
+      <button type="button" role="tab" class="settings-tab${activeTab === "onvif" ? " active" : ""}" data-tab="onvif" aria-selected="${activeTab === "onvif"}">
+        <span class="settings-tab-label">ONVIF</span>
+        <span class="tab-pill mono" data-pill="onvif">${escapeHtml(summarizeOnvifShort(onvif))}</span>
       </button>
       <button type="button" role="tab" class="settings-tab${activeTab === "connection" ? " active" : ""}" data-tab="connection" aria-selected="${activeTab === "connection"}">
         <span class="settings-tab-label">Verbinding</span>
@@ -797,7 +820,104 @@ function renderCameraDetail() {
       </section>
     </div>
 
-    <!-- PANE 3: VERBINDING (Explicit Test & Save) -->
+    <!-- PANE 3: ONVIF EVENTS -->
+    <div class="settings-form-stack tab-pane${activeTab === "onvif" ? "" : " hidden"}" id="onvif-pane-${escapeHtml(cam.id)}" data-pane="onvif">
+      <section class="settings-group">
+        <div class="settings-group-head">
+          <h3 class="settings-group-title">ONVIF camera-events (PullPoint)</h3>
+          <p class="form-section-help">Laat de camera zelf beweging of slimme herkenning melden via het lokale netwerk (laag CPU-gebruik op de Pi 5). Gebruikt hetzelfde adres en login als RTSP.</p>
+        </div>
+        <div class="setup-form">
+          <label class="checkbox-row wide">
+            <input type="checkbox" name="onvif_enabled" ${onvif.enabled ? "checked" : ""} />
+            <span>ONVIF-events als opnametrigger gebruiken</span>
+          </label>
+          <div class="field">
+            <label for="onvif-port-${escapeHtml(cam.id)}">ONVIF poort</label>
+            <input id="onvif-port-${escapeHtml(cam.id)}" type="number" name="onvif_port" min="1" max="65535" value="${onvifPort}" inputmode="numeric" />
+          </div>
+          <div class="field">
+            <label>Snelle merk-preset</label>
+            <div class="preset-pills" id="onvif-port-presets-${escapeHtml(cam.id)}">
+              <button type="button" class="preset-pill${onvifPort === 8000 ? " active" : ""}" data-port="8000">Reolink (8000)</button>
+              <button type="button" class="preset-pill${onvifPort === 888 ? " active" : ""}" data-port="888">Foscam (888)</button>
+              <button type="button" class="preset-pill${onvifPort === 80 ? " active" : ""}" data-port="80">Hikvision (80)</button>
+              <button type="button" class="preset-pill${onvifPort === 2020 ? " active" : ""}" data-port="2020">Tapo (2020)</button>
+            </div>
+          </div>
+        </div>
+        <div class="settings-form-footer" style="margin-top: 0.5rem;">
+          <div class="setup-status-banner mono hidden" id="onvif-test-msg-${escapeHtml(cam.id)}" role="status" aria-live="polite"></div>
+          <div class="form-actions">
+            <button type="button" class="btn-secondary" id="test-onvif-${escapeHtml(cam.id)}">Test ONVIF</button>
+          </div>
+        </div>
+        <div id="onvif-probe-details-${escapeHtml(cam.id)}" class="hidden"></div>
+      </section>
+
+      <section class="settings-group onvif-active-only${onvif.enabled ? "" : " hidden"}">
+        <div class="settings-group-head">
+          <h3 class="settings-group-title">Op welke camera-events opnemen?</h3>
+          <p class="form-section-help">Laat alles leeg om op elk herkend ONVIF-event te reageren. Niet elke camera meldt alle vier de types.</p>
+        </div>
+        <div class="ai-class-pills">
+          ${[
+            ["motion", "Beweging"],
+            ["person", "Persoon"],
+            ["pet", "Dier"],
+            ["vehicle", "Voertuig"],
+          ]
+            .map(
+              ([val, label]) => `
+            <label class="ai-class-pill">
+              <input type="checkbox" name="onvif_event" value="${val}" ${onvifEvents.includes(val) ? "checked" : ""} />
+              <span>${label}</span>
+            </label>`,
+            )
+            .join("")}
+        </div>
+
+        <div class="setup-form" style="margin-top: 0.5rem;">
+          <div class="field wide">
+            <label>Opnameduur bij ONVIF-event</label>
+            <div class="preset-pills" id="onvif-dur-presets-${escapeHtml(cam.id)}">
+              <button type="button" class="preset-pill${onvifRecSec === 15 ? " active" : ""}" data-orec="15" data-otail="10" data-omax="60">Kort (15s)</button>
+              <button type="button" class="preset-pill${onvifRecSec === 30 ? " active" : ""}" data-orec="30" data-otail="15" data-omax="120">Standaard (30s)</button>
+              <button type="button" class="preset-pill${onvifRecSec === 60 ? " active" : ""}" data-orec="60" data-otail="30" data-omax="300">Lang (1 min)</button>
+              ${![15, 30, 60].includes(onvifRecSec) ? `<button type="button" class="preset-pill active" data-custom="true">Aangepast (${onvifRecSec}s)</button>` : ""}
+            </div>
+          </div>
+          <label class="checkbox-row wide">
+            <input type="checkbox" name="onvif_extend_on_retrigger" ${onvif.extend_on_retrigger !== false ? "checked" : ""} />
+            <span>Blijf doorfilmen zolang nieuwe events binnenkomen</span>
+          </label>
+        </div>
+
+        <details class="advanced-details">
+          <summary>Geavanceerde ONVIF-duur &amp; cooldown</summary>
+          <div class="advanced-details-body setup-form">
+            <div class="field">
+              <label for="onvif-dur-${escapeHtml(cam.id)}">Startduur opname (sec)</label>
+              <input id="onvif-dur-${escapeHtml(cam.id)}" type="number" name="onvif_record_duration_seconds" min="5" max="3600" step="1" value="${onvif.record_duration_seconds ?? 30}" />
+            </div>
+            <div class="field">
+              <label for="onvif-tail-${escapeHtml(cam.id)}">Uitloop bij verlenging (sec)</label>
+              <input id="onvif-tail-${escapeHtml(cam.id)}" type="number" name="onvif_extend_tail_seconds" min="0" max="600" step="1" value="${onvif.extend_tail_seconds ?? 15}" />
+            </div>
+            <div class="field">
+              <label for="onvif-maxdur-${escapeHtml(cam.id)}">Maximale opnameduur (sec)</label>
+              <input id="onvif-maxdur-${escapeHtml(cam.id)}" type="number" name="onvif_max_duration_seconds" min="10" max="7200" step="5" value="${onvif.max_duration_seconds ?? 120}" />
+            </div>
+            <div class="field">
+              <label for="onvif-cool-${escapeHtml(cam.id)}">Rusttijd na opname (sec)</label>
+              <input id="onvif-cool-${escapeHtml(cam.id)}" type="number" name="onvif_cooldown_seconds" min="0" max="300" step="1" value="${onvif.cooldown_seconds ?? 5}" />
+            </div>
+          </div>
+        </details>
+      </section>
+    </div>
+
+    <!-- PANE 4: VERBINDING (Explicit Test & Save) -->
     <form class="settings-form-stack tab-pane${activeTab === "connection" ? "" : " hidden"}" id="setup-form-${escapeHtml(cam.id)}" data-pane="connection" autocomplete="off">
       <section class="settings-group">
         <div class="settings-group-head">
@@ -1225,7 +1345,156 @@ function bindCameraInteractiveControls(cam) {
     });
   });
 
-  // --- 3. Connection Form (Explicit Test & Save) ---
+  // --- 3. ONVIF Pane (Instant / Debounced Auto-Save + Probe) ---
+  const onvifPane = document.getElementById(`onvif-pane-${camId}`);
+  const onvifEnabledCb = onvifPane.querySelector('input[name="onvif_enabled"]');
+  const onvifPortInput = document.getElementById(`onvif-port-${camId}`);
+  const onvifDurInput = document.getElementById(`onvif-dur-${camId}`);
+  const onvifTailInput = document.getElementById(`onvif-tail-${camId}`);
+  const onvifMaxDurInput = document.getElementById(`onvif-maxdur-${camId}`);
+  const onvifCoolInput = document.getElementById(`onvif-cool-${camId}`);
+  const onvifTestBtn = document.getElementById(`test-onvif-${camId}`);
+  const onvifTestMsg = document.getElementById(`onvif-test-msg-${camId}`);
+  const onvifProbeDetails = document.getElementById(`onvif-probe-details-${camId}`);
+
+  const syncOnvifPortPresets = (portVal) => {
+    onvifPane
+      .querySelectorAll(`#onvif-port-presets-${CSS.escape(camId)} .preset-pill`)
+      .forEach((b) => b.classList.toggle("active", Number(b.dataset.port) === Number(portVal)));
+  };
+
+  const collectAndSaveOnvif = async () => {
+    setAutosaveState(camId, "saving");
+    const recDur = Math.max(5, Number(onvifDurInput.value || 30));
+    const maxDur = Math.max(recDur, Number(onvifMaxDurInput.value || 120));
+    onvifMaxDurInput.value = String(maxDur);
+    const portVal = Math.min(65535, Math.max(1, Number(onvifPortInput.value || 8000)));
+    onvifPortInput.value = String(portVal);
+    syncOnvifPortPresets(portVal);
+    const payload = {
+      enabled: onvifEnabledCb.checked,
+      port: portVal,
+      events: [...onvifPane.querySelectorAll('input[name="onvif_event"]:checked')].map(
+        (el) => el.value,
+      ),
+      record_duration_seconds: recDur,
+      extend_tail_seconds: Number(onvifTailInput.value || 15),
+      max_duration_seconds: maxDur,
+      cooldown_seconds: Number(onvifCoolInput.value || 5),
+      extend_on_retrigger: onvifPane.querySelector('input[name="onvif_extend_on_retrigger"]')
+        .checked,
+    };
+    try {
+      const res = await fetch(`/api/cameras/${encodeURIComponent(camId)}/onvif`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      if (!res.ok) throw new Error("Fout bij opslaan");
+      const updatedCam = await res.json();
+      const idx = loadedCameras.findIndex((c) => c.id === camId);
+      if (idx !== -1) {
+        loadedCameras[idx] = { ...loadedCameras[idx], onvif: updatedCam.onvif };
+        updateSidebarCameraRow(loadedCameras[idx]);
+      }
+      const pill = cameraDetailPanel.querySelector('[data-pill="onvif"]');
+      if (pill) pill.textContent = summarizeOnvifShort(updatedCam.onvif);
+      setAutosaveState(camId, "saved");
+    } catch {
+      setAutosaveState(camId, "error");
+    }
+  };
+
+  onvifEnabledCb.addEventListener("change", () => {
+    const on = onvifEnabledCb.checked;
+    onvifPane.querySelectorAll(".onvif-active-only").forEach((el) => {
+      el.classList.toggle("hidden", !on);
+    });
+    collectAndSaveOnvif();
+  });
+
+  onvifPortInput.addEventListener("change", collectAndSaveOnvif);
+
+  onvifPane
+    .querySelectorAll(`#onvif-port-presets-${CSS.escape(camId)} .preset-pill`)
+    .forEach((btn) => {
+      btn.addEventListener("click", () => {
+        onvifPortInput.value = btn.dataset.port;
+        syncOnvifPortPresets(btn.dataset.port);
+        collectAndSaveOnvif();
+      });
+    });
+
+  onvifPane
+    .querySelectorAll(`#onvif-dur-presets-${CSS.escape(camId)} .preset-pill`)
+    .forEach((btn) => {
+      if (btn.dataset.custom) return;
+      btn.addEventListener("click", () => {
+        onvifDurInput.value = btn.dataset.orec;
+        onvifTailInput.value = btn.dataset.otail;
+        onvifMaxDurInput.value = btn.dataset.omax;
+        onvifPane
+          .querySelectorAll(`#onvif-dur-presets-${CSS.escape(camId)} .preset-pill`)
+          .forEach((b) => b.classList.toggle("active", b === btn));
+        collectAndSaveOnvif();
+      });
+    });
+
+  onvifPane
+    .querySelectorAll('input[name="onvif_event"], input[name="onvif_extend_on_retrigger"]')
+    .forEach((cb) => cb.addEventListener("change", collectAndSaveOnvif));
+
+  onvifPane.querySelectorAll(".advanced-details input").forEach((inp) => {
+    inp.addEventListener("change", () => {
+      scheduleDebounced(`onvif-adv-${camId}`, 250, collectAndSaveOnvif);
+    });
+  });
+
+  onvifTestBtn.addEventListener("click", async () => {
+    const portVal = Math.min(65535, Math.max(1, Number(onvifPortInput.value || 8000)));
+    setBanner(onvifTestMsg, `ONVIF PullPoint testen op poort ${portVal}…`);
+    onvifProbeDetails.classList.add("hidden");
+    onvifProbeDetails.innerHTML = "";
+    try {
+      const res = await fetch(`/api/setup/cameras/${encodeURIComponent(camId)}/onvif/test`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ port: portVal }),
+      });
+      if (!res.ok) {
+        setBanner(onvifTestMsg, "ONVIF-test geblokkeerd of ongeldige camera-instelling.", "error");
+        return;
+      }
+      const result = await res.json();
+      setBanner(onvifTestMsg, result.detail || "ONVIF-test voltooid", result.ok ? "ok" : "error");
+      if (result.ok && Array.isArray(result.topics) && result.topics.length > 0) {
+        const typeLabels = {
+          motion: "Beweging",
+          person: "Persoon",
+          pet: "Dier",
+          vehicle: "Voertuig",
+        };
+        const typesHtml = (result.supported_types || [])
+          .map((t) => `<span class="meta-pill mono">${escapeHtml(typeLabels[t] || t)}</span>`)
+          .join("");
+        const topicsHtml = result.topics
+          .map((t) => `<span class="onvif-topic-pill">${escapeHtml(t)}</span>`)
+          .join("");
+        onvifProbeDetails.innerHTML = `
+          ${typesHtml ? `<div class="onvif-topics-list">${typesHtml}</div>` : ""}
+          <details class="advanced-details" style="margin-top: 0.5rem;">
+            <summary>Alle ondersteunde topics (${result.topics.length})</summary>
+            <div class="advanced-details-body onvif-topics-list">${topicsHtml}</div>
+          </details>
+        `;
+        onvifProbeDetails.classList.remove("hidden");
+      }
+    } catch {
+      setBanner(onvifTestMsg, "Geen antwoord van server tijdens ONVIF-test.", "error");
+    }
+  });
+
+  // --- 4. Connection Form (Explicit Test & Save) ---
   const connForm = document.getElementById(`setup-form-${camId}`);
   const connMsg = document.getElementById(`setup-msg-${camId}`);
   const testBtn = document.getElementById(`test-conn-${camId}`);
@@ -1474,7 +1743,12 @@ async function loadSetupCameras() {
       const target = explicitTarget || (!mobileSettingsQuery.matches ? loadedCameras[0] : null);
       if (target) {
         selectedCameraId = target.id;
-        if (requestedTab === "vision" || requestedTab === "connection" || requestedTab === "audio") {
+        if (
+          requestedTab === "vision" ||
+          requestedTab === "onvif" ||
+          requestedTab === "connection" ||
+          requestedTab === "audio"
+        ) {
           activeTab = requestedTab;
         } else if (
           location.hash === "#triggers" &&

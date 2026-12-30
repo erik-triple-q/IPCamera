@@ -12,6 +12,8 @@ from fastapi import HTTPException, Request
 from ipcamera.application.health_monitor import CameraHealthMonitorService
 from ipcamera.application.maintenance import MaintenanceService
 from ipcamera.application.monitor import AudioMonitorService
+from ipcamera.application.onvif_monitor import OnvifEventMonitorService
+from ipcamera.application.ports import OnvifEventSource
 from ipcamera.application.vision_monitor import VisionMonitorService
 from ipcamera.delivery.auth import verify_session
 from ipcamera.delivery.broadcaster import AudioStatusBroadcaster
@@ -50,6 +52,8 @@ class AppContext:
     recorder: FfmpegClipRecorder
     monitor: AudioMonitorService
     vision_monitor: VisionMonitorService
+    onvif_client: OnvifEventSource
+    onvif_monitor: OnvifEventMonitorService
     health_monitor: CameraHealthMonitorService
     maintenance: MaintenanceService
     broadcaster: AudioStatusBroadcaster

@@ -1,5 +1,5 @@
 /* Minimal Service Worker for IPCamera PWA: shell caching + offline fallback only. */
-const CACHE_NAME = "ipcamera-shell-v5";
+const CACHE_NAME = "ipcamera-shell-v6";
 const OFFLINE_URL = "/static/offline.html";
 const PRECACHE_URLS = [
   OFFLINE_URL,

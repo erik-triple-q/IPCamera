@@ -10,6 +10,7 @@ from fastapi import WebSocket
 
 from ipcamera.application.health_monitor import CameraHealthEvent
 from ipcamera.application.monitor import AudioStatusEvent
+from ipcamera.application.onvif_monitor import OnvifStatusEvent
 from ipcamera.application.vision_monitor import VisionStatusEvent
 
 
@@ -116,6 +117,24 @@ class AudioStatusBroadcaster:
                 "label": event.label,
                 "confidence": event.confidence,
                 "count": event.count,
+                "recording": event.recording,
+                "remaining_seconds": event.remaining_seconds,
+                "max_remaining_seconds": event.max_remaining_seconds,
+                "trigger_reason": event.trigger_reason,
+            }
+        )
+        self._spawn(payload)
+
+    def publish_onvif(self, event: OnvifStatusEvent) -> None:
+        """Schedule non-blocking broadcast of an ONVIF camera event."""
+        if not self._clients or self._loop is None:
+            return
+        payload = json.dumps(
+            {
+                "type": "onvif",
+                "camera_id": event.camera_id,
+                "timestamp": event.timestamp.isoformat(),
+                "event_type": event.event_type,
                 "recording": event.recording,
                 "remaining_seconds": event.remaining_seconds,
                 "max_remaining_seconds": event.max_remaining_seconds,

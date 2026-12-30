@@ -22,6 +22,7 @@ from ipcamera.domain.models import (
     TriggerMode,
     VisionConfig,
 )
+from ipcamera.domain.onvif_events import OnvifConfig, OnvifEventType
 from ipcamera.domain.vision_classes import VisionClass
 
 _INVALID_HOST_CHARS: frozenset[str] = frozenset("@/\\?#%")
@@ -150,6 +151,7 @@ class CameraOut(BaseModel):
     triggers_enabled: bool
     audio_trigger: AudioTriggerConfig
     vision: VisionConfig
+    onvif: OnvifConfig = Field(default_factory=OnvifConfig)
     has_sub_stream: bool = False
     health_status: str = "checking"
     offline_since: datetime | None = None
@@ -173,6 +175,7 @@ class CameraOut(BaseModel):
             triggers_enabled=camera.triggers_enabled,
             audio_trigger=camera.audio_trigger,
             vision=camera.vision,
+            onvif=camera.onvif,
             has_sub_stream=bool(camera.sub_rtsp_url),
             health_status=health_status,
             offline_since=offline_since,
@@ -208,6 +211,7 @@ class SetupCameraOut(BaseModel):
     notifications_enabled: bool
     audio_trigger: AudioTriggerConfig
     vision: VisionConfig
+    onvif: OnvifConfig = Field(default_factory=OnvifConfig)
 
     @classmethod
     def from_domain(cls, camera: Camera) -> SetupCameraOut:
@@ -235,6 +239,7 @@ class SetupCameraOut(BaseModel):
             notifications_enabled=camera.notifications_enabled,
             audio_trigger=camera.audio_trigger,
             vision=camera.vision,
+            onvif=camera.onvif,
         )
 
 
@@ -371,6 +376,37 @@ class VisionUpdateIn(BaseModel):
     extend_tail_seconds: float | None = Field(default=None, ge=0.0, le=600.0)
     max_duration_seconds: float | None = Field(default=None, gt=0.0, le=7200.0)
     extend_on_retrigger: bool | None = None
+
+
+class OnvifUpdateIn(BaseModel):
+    """Partial update payload for a camera's ONVIF PullPoint event configuration."""
+
+    enabled: bool | None = None
+    port: int | None = Field(default=None, ge=1, le=65535)
+    events: list[OnvifEventType] | None = None
+    record_duration_seconds: float | None = Field(default=None, gt=0.0, le=3600.0)
+    extend_tail_seconds: float | None = Field(default=None, ge=0.0, le=600.0)
+    max_duration_seconds: float | None = Field(default=None, gt=0.0, le=7200.0)
+    cooldown_seconds: float | None = Field(default=None, ge=0.0, le=300.0)
+    extend_on_retrigger: bool | None = None
+
+
+class OnvifTestIn(BaseModel):
+    """Request payload to probe a camera's ONVIF PullPoint event service."""
+
+    port: int | None = Field(default=None, ge=1, le=65535)
+
+
+class OnvifTestOut(BaseModel):
+    """ONVIF PullPoint probe result."""
+
+    model_config = ConfigDict(frozen=True)
+
+    ok: bool
+    detail: str
+    events_url: str | None = None
+    topics: list[str] = Field(default_factory=list)
+    supported_types: list[OnvifEventType] = Field(default_factory=list)
 
 
 class ClipOut(BaseModel):

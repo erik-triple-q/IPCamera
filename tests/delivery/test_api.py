@@ -8,9 +8,12 @@ import httpx
 from fastapi.testclient import TestClient
 from pytest import LogCaptureFixture, MonkeyPatch
 
+from ipcamera.application.onvif_monitor import OnvifStatusEvent
 from ipcamera.delivery import app as app_module
 from ipcamera.delivery.app import create_app
-from ipcamera.domain.models import RecordingClip
+from ipcamera.delivery.broadcaster import AudioStatusBroadcaster
+from ipcamera.domain.models import Camera, RecordingClip
+from ipcamera.domain.onvif_events import OnvifEventType, OnvifProbeResult
 from ipcamera.infrastructure.rtsp_probe import ProbeResult
 from ipcamera.infrastructure.settings import AppSettings
 from ipcamera.infrastructure.sqlite_repo import SqliteStorage
@@ -701,7 +704,7 @@ def test_html_pages_share_consistent_pwa_meta_tags(tmp_path: Path) -> None:
             assert '<meta name="theme-color" content="#06335a"' in html, route
             assert '<meta name="apple-mobile-web-app-title" content="IPCamera"' in html, route
             assert 'name="apple-mobile-web-app-status-bar-style"' in html, route
-            assert "/static/styles.css?v=67" in html, route
+            assert "/static/styles.css?v=68" in html, route
             assert "fonts.googleapis.com" not in html, route
             assert "fonts.gstatic.com" not in html, route
             assert "<script>" not in html, route
@@ -1380,6 +1383,7 @@ def test_lifespan_stops_monitors_before_closing_clients(
 
     monkeypatch.setattr(ctx.health_monitor, "stop_all", lambda: _rec("health"))
     monkeypatch.setattr(ctx.vision_monitor, "stop_all", lambda: _rec("vision"))
+    monkeypatch.setattr(ctx.onvif_monitor, "stop_all", lambda: _rec("onvif"))
     monkeypatch.setattr(ctx.monitor, "stop_all", lambda: _rec("audio"))
     monkeypatch.setattr(ctx.clip_transcoder, "close", lambda: _rec("transcoder"))
     monkeypatch.setattr(ctx.go2rtc, "close", lambda: _rec("go2rtc"))
@@ -1387,4 +1391,129 @@ def test_lifespan_stops_monitors_before_closing_clients(
     with TestClient(app):
         pass
 
-    assert calls == ["health", "vision", "audio", "transcoder", "go2rtc"]
+    assert calls == ["health", "vision", "onvif", "audio", "transcoder", "go2rtc"]
+
+
+def test_patch_camera_onvif_persists_and_validates(tmp_path: Path) -> None:
+    with _make_client(tmp_path) as client:
+        missing = client.patch("/api/cameras/unknown_cam/onvif", json={"enabled": True})
+        assert missing.status_code == 404
+
+        invalid = client.patch(
+            "/api/cameras/cam_front/onvif",
+            json={"record_duration_seconds": 60.0, "max_duration_seconds": 30.0},
+        )
+        assert invalid.status_code == 422
+
+        res = client.patch(
+            "/api/cameras/cam_front/onvif",
+            json={"enabled": True, "port": 888, "events": ["motion", "person"]},
+        )
+        assert res.status_code == 200
+        onvif = res.json()["onvif"]
+        assert onvif["enabled"] is True
+        assert onvif["port"] == 888
+        assert onvif["events"] == ["motion", "person"]
+
+        cams = client.get("/api/cameras").json()
+        assert cams[0]["onvif"]["port"] == 888
+
+        setup_cams = client.get("/api/setup/cameras").json()
+        front = next(c for c in setup_cams if c["id"] == "cam_front")
+        assert front["onvif"]["enabled"] is True
+        assert front["onvif"]["events"] == ["motion", "person"]
+
+
+def test_post_onvif_test_returns_probe_result_and_blocks_loopback(
+    tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    seen_ports: list[int | None] = []
+
+    class _FakeProbeClient:
+        async def probe(
+            self, camera: Camera, *, port_override: int | None = None
+        ) -> OnvifProbeResult:
+            _ = camera
+            seen_ports.append(port_override)
+            return OnvifProbeResult(
+                ok=True,
+                detail="ONVIF PullPoint verbonden — 2 topics gevonden",
+                events_url="http://192.0.2.100:8000/onvif/event_service",
+                topics=("RuleEngine/CellMotionDetector/Motion", "RuleEngine/PeopleDetect/People"),
+                supported_types=(OnvifEventType.MOTION, OnvifEventType.PERSON),
+            )
+
+    with _make_client(tmp_path) as client:
+        ctx = client.app.state.ctx
+        monkeypatch.setattr(ctx, "onvif_client", _FakeProbeClient())
+        res = client.post("/api/setup/cameras/cam_front/onvif/test", json={"port": 8000})
+        assert res.status_code == 200
+        body = res.json()
+        assert body["ok"] is True
+        assert body["supported_types"] == ["motion", "person"]
+        assert seen_ports == [8000]
+
+        loopback_cam = ctx.camera_repo.get("cam_front").model_copy(
+            update={"rtsp_url": "rtsp://admin:pass@127.0.0.1:554/stream"}
+        )
+        ctx.camera_repo.upsert(loopback_cam)
+        blocked = client.post("/api/setup/cameras/cam_front/onvif/test", json={"port": 1984})
+        assert blocked.status_code == 400
+
+
+def test_onvif_broadcaster_payload() -> None:
+    import asyncio
+    import json
+
+    sent: list[str] = []
+
+    class _FakeWs:
+        async def accept(self) -> None:
+            pass
+
+        async def send_text(self, text: str) -> None:
+            sent.append(text)
+
+    async def _run() -> None:
+        broadcaster = AudioStatusBroadcaster()
+        ws = _FakeWs()
+        await broadcaster.connect(ws)  # type: ignore[arg-type]
+        broadcaster.publish_onvif(
+            OnvifStatusEvent(
+                camera_id="cam_front",
+                timestamp=datetime(2026, 12, 30, 12, 0, 0, tzinfo=UTC),
+                event_type="motion",
+                recording=True,
+                remaining_seconds=25.0,
+                max_remaining_seconds=115.0,
+                trigger_reason="motion",
+            )
+        )
+        await asyncio.sleep(0)
+
+    asyncio.run(_run())
+    assert len(sent) == 1
+    payload = json.loads(sent[0])
+    assert payload["type"] == "onvif"
+    assert payload["camera_id"] == "cam_front"
+    assert payload["event_type"] == "motion"
+    assert payload["recording"] is True
+    assert payload["remaining_seconds"] == 25.0
+    assert payload["max_remaining_seconds"] == 115.0
+    assert payload["trigger_reason"] == "motion"
+
+
+def test_toggle_triggers_restarts_onvif_monitor(tmp_path: Path, monkeypatch: MonkeyPatch) -> None:
+    restarted: list[tuple[str, bool]] = []
+
+    async def _fake_restart(cam: Camera) -> None:
+        restarted.append((cam.id, cam.triggers_enabled))
+
+    with _make_client(tmp_path) as client:
+        ctx = client.app.state.ctx  # type: ignore[attr-defined]
+        ctx.start_monitor = True
+        monkeypatch.setattr(ctx.onvif_monitor, "restart_camera", _fake_restart)
+        monkeypatch.setattr(ctx.vision_monitor, "restart_camera", _fake_restart)
+        res = client.patch("/api/cameras/cam_front/triggers", json={"triggers_enabled": False})
+        assert res.status_code == 200
+        assert ("cam_front", False) in restarted

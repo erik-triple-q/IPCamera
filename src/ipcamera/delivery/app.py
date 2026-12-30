@@ -18,6 +18,7 @@ from fastapi.staticfiles import StaticFiles
 from ipcamera.application.health_monitor import CameraHealthMonitorService
 from ipcamera.application.maintenance import MaintenanceService
 from ipcamera.application.monitor import AudioMonitorService
+from ipcamera.application.onvif_monitor import OnvifEventMonitorService
 from ipcamera.application.vision_monitor import VisionMonitorService
 from ipcamera.delivery.auth import SESSION_COOKIE_NAME
 from ipcamera.delivery.broadcaster import AudioStatusBroadcaster
@@ -40,6 +41,7 @@ from ipcamera.infrastructure.ffmpeg_recorder import FfmpegClipRecorder
 from ipcamera.infrastructure.go2rtc import Go2RtcClient
 from ipcamera.infrastructure.hw_encoders import detect_hardware_encoding
 from ipcamera.infrastructure.notifier import NotificationDispatcher
+from ipcamera.infrastructure.onvif_client import OnvifPullPointClient
 from ipcamera.infrastructure.recordings_janitor import RecordingsJanitor
 from ipcamera.infrastructure.rtsp_probe import (
     ProbeResult,
@@ -215,6 +217,15 @@ def create_app(
         notifier=notifier,
         frame_source=frame_source,
     )
+    onvif_client = OnvifPullPointClient(allowed_loopback_ports=allowed_loopback_ports)
+    onvif_monitor = OnvifEventMonitorService(
+        clock=clock,
+        event_source=onvif_client,
+        recorder=recorder,
+        clip_repo=storage,
+        on_status=broadcaster.publish_onvif,
+        notifier=notifier,
+    )
     health_monitor = CameraHealthMonitorService(
         clock=clock,
         buffer_liveness=recorder,
@@ -248,6 +259,8 @@ def create_app(
         recorder=recorder,
         monitor=monitor,
         vision_monitor=vision_monitor,
+        onvif_client=onvif_client,
+        onvif_monitor=onvif_monitor,
         health_monitor=health_monitor,
         maintenance=maintenance,
         broadcaster=broadcaster,
@@ -276,6 +289,7 @@ def create_app(
             for cam in cameras_list:
                 monitor.start_camera(cam)
                 vision_monitor.start_camera(cam)
+                onvif_monitor.start_camera(cam)
                 health_monitor.start_camera(cam)
             maintenance_task = asyncio.create_task(
                 _maintenance_loop(maintenance),
@@ -314,6 +328,7 @@ def create_app(
             ctx.app_loop = None
             await health_monitor.stop_all()
             await vision_monitor.stop_all()
+            await onvif_monitor.stop_all()
             await monitor.stop_all()
             for bg_task in (maintenance_task, probe_task, warm_task, ctx.disk_check_task):
                 if bg_task is not None:
