@@ -3108,6 +3108,141 @@ code {
   background: var(--bg-surface);
 }
 
+/* 30s Audio Calibration Sparkline */
+.audio-sparkline-wrap {
+  margin-top: 0.45rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.audio-sparkline-head {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.audio-sparkline-title {
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.audio-sparkline-stats {
+  font-size: 0.72rem;
+  color: var(--text-muted);
+  margin-right: auto;
+}
+
+.btn-ghost-xs {
+  padding: 0.14rem 0.45rem;
+  background: transparent;
+  border: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+  font-family: var(--font-sans);
+  font-size: 0.72rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.btn-ghost-xs:hover {
+  border-color: var(--accent-teal);
+  color: var(--accent-teal);
+}
+
+.audio-sparkline-svg {
+  display: block;
+  width: 100%;
+  height: 76px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+}
+
+.spark-grid {
+  stroke: var(--border-subtle);
+  stroke-width: 1;
+}
+
+.spark-grid-label {
+  fill: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: 9px;
+  text-anchor: end;
+}
+
+.spark-area {
+  fill: rgba(15, 118, 110, 0.12);
+}
+
+.spark-line {
+  fill: none;
+  stroke: var(--accent-teal);
+  stroke-width: 1.6;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+
+.spark-line-above {
+  fill: none;
+  stroke: var(--danger);
+  stroke-width: 1.9;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+
+.spark-threshold {
+  stroke: var(--accent-amber);
+  stroke-width: 1.3;
+  stroke-dasharray: 4 3;
+}
+
+.spark-ambient {
+  stroke: var(--text-muted);
+  stroke-width: 1;
+  stroke-dasharray: 2 3;
+}
+
+.audio-sparkline-legend {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.35rem 0.75rem;
+  font-size: 0.71rem;
+  color: var(--text-muted);
+}
+
+.audio-sparkline-legend > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+}
+
+.audio-sparkline-axis {
+  margin-left: auto;
+}
+
+.spark-swatch {
+  display: inline-block;
+  width: 12px;
+  height: 0;
+  border-top: 2px solid var(--accent-teal);
+}
+
+.spark-swatch.is-above {
+  border-top-color: var(--danger);
+}
+
+.spark-swatch.is-thresh {
+  border-top-color: var(--accent-amber);
+  border-top-style: dashed;
+}
+
+.spark-swatch.is-ambient {
+  border-top-color: var(--text-muted);
+  border-top-style: dotted;
+}
+
 /* Preset Pills */
 .preset-pills {
   display: flex;

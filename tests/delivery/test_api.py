@@ -679,7 +679,7 @@ def test_html_pages_share_consistent_pwa_meta_tags(tmp_path: Path) -> None:
             assert '<meta name="theme-color" content="#06335a"' in html, route
             assert '<meta name="apple-mobile-web-app-title" content="IPCamera"' in html, route
             assert 'name="apple-mobile-web-app-status-bar-style"' in html, route
-            assert "/static/styles.css?v=66" in html, route
+            assert "/static/styles.css?v=67" in html, route
             assert "fonts.googleapis.com" not in html, route
             assert "fonts.gstatic.com" not in html, route
             assert "<script>" not in html, route
@@ -1314,6 +1314,7 @@ def test_health_reports_degraded_and_db_error(tmp_path: Path, monkeypatch: Monke
 def test_notification_settings_roundtrip_offline_fields(tmp_path: Path) -> None:
     with _make_client(tmp_path) as client:
         settings_html = client.get("/settings").text
+        assert "/static/audio-sparkline.js?v=1" in settings_html
         assert 'name="notify_on_camera_offline"' in settings_html
         assert 'name="camera_offline_grace_seconds"' in settings_html
 

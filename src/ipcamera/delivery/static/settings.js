@@ -32,6 +32,9 @@ let activeTab = "audio"; // "audio" | "vision" | "connection"
 let hasAppliedInitialRoute = false;
 
 const liveAudioTelemetry = new Map(); // camId -> { rms, threshold, ambient, auto }
+const audioHistory = window.AudioSparkline
+  ? window.AudioSparkline.createAudioHistoryBuffer()
+  : null;
 let saveDebounceTimers = new Map();
 
 function escapeHtml(str) {
@@ -571,6 +574,38 @@ function renderCameraDetail() {
               <div class="meter-noise-floor hidden" id="settings-meter-ambient-${escapeHtml(cam.id)}" title="Gemeten achtergrondgeluid"></div>
               <div class="meter-threshold" id="settings-meter-thresh-${escapeHtml(cam.id)}" style="left: ${dbfsToPct(trig.threshold_dbfs)}%" title="Actieve opnamegrens"></div>
             </div>
+            <div class="audio-sparkline-wrap">
+              <div class="audio-sparkline-head">
+                <span class="audio-sparkline-title">30s verloop</span>
+                <span class="audio-sparkline-stats mono" id="spark-stats-${escapeHtml(cam.id)}">Wachten op samples…</span>
+                <button type="button" class="btn-ghost-xs" id="spark-reset-${escapeHtml(cam.id)}" title="Wis 30s verloop en piek">Reset</button>
+              </div>
+              <svg class="audio-sparkline-svg" id="spark-svg-${escapeHtml(cam.id)}" viewBox="0 0 360 76" preserveAspectRatio="none" role="img" aria-label="30 seconden geluidsverloop in dBFS">
+                <defs>
+                  <clipPath id="spark-clip-${escapeHtml(cam.id)}">
+                    <rect id="spark-clip-rect-${escapeHtml(cam.id)}" x="28" y="6" width="328" height="0" />
+                  </clipPath>
+                </defs>
+                <line class="spark-grid" x1="28" y1="20.22" x2="356" y2="20.22" />
+                <text class="spark-grid-label" x="24" y="23.22">-20</text>
+                <line class="spark-grid" x1="28" y1="34.44" x2="356" y2="34.44" />
+                <text class="spark-grid-label" x="24" y="37.44">-40</text>
+                <line class="spark-grid" x1="28" y1="48.67" x2="356" y2="48.67" />
+                <text class="spark-grid-label" x="24" y="51.67">-60</text>
+                <path class="spark-area" id="spark-area-${escapeHtml(cam.id)}" d="" />
+                <line class="spark-ambient hidden" id="spark-ambient-${escapeHtml(cam.id)}" x1="28" y1="0" x2="356" y2="0" />
+                <polyline class="spark-line" id="spark-line-${escapeHtml(cam.id)}" points="" />
+                <polyline class="spark-line-above" id="spark-line-above-${escapeHtml(cam.id)}" points="" clip-path="url(#spark-clip-${escapeHtml(cam.id)})" />
+                <line class="spark-threshold hidden" id="spark-thresh-${escapeHtml(cam.id)}" x1="28" y1="0" x2="356" y2="0" />
+              </svg>
+              <div class="audio-sparkline-legend">
+                <span><i class="spark-swatch is-signal"></i>Signaal</span>
+                <span><i class="spark-swatch is-above"></i>Boven grens</span>
+                <span><i class="spark-swatch is-thresh"></i>Drempel</span>
+                <span><i class="spark-swatch is-ambient"></i>Ruisvloer</span>
+                <span class="audio-sparkline-axis mono">30s → nu</span>
+              </div>
+            </div>
           </div>
         </div>
 
@@ -855,6 +890,13 @@ function bindCameraInteractiveControls(cam) {
   const quickEnabled = document.getElementById(`quick-enabled-${camId}`);
   const quickNotif = document.getElementById(`quick-notif-${camId}`);
   const detailHeading = document.getElementById(`detail-heading-${camId}`);
+  const sparkResetBtn = document.getElementById(`spark-reset-${camId}`);
+  if (sparkResetBtn) {
+    sparkResetBtn.addEventListener("click", () => {
+      audioHistory?.clear(camId);
+      paintAudioSparkline(camId);
+    });
+  }
 
   const saveQuickMetadata = async (patch) => {
     setAutosaveState(camId, "saving");
@@ -1272,6 +1314,71 @@ function paintLiveTelemetryIntoSettings(camId) {
   }
   if (metaEl) metaEl.textContent = data.auto ? "Auto-drempel" : "Vaste drempel";
   paintThresholdBadge(camId, threshold);
+  paintAudioSparkline(camId, threshold);
+}
+
+function paintAudioSparkline(camId, thresholdOverride = null) {
+  const spark = window.AudioSparkline;
+  if (!spark || !audioHistory) return;
+  const lineEl = document.getElementById(`spark-line-${camId}`);
+  const lineAboveEl = document.getElementById(`spark-line-above-${camId}`);
+  const areaEl = document.getElementById(`spark-area-${camId}`);
+  const threshLineEl = document.getElementById(`spark-thresh-${camId}`);
+  const ambLineEl = document.getElementById(`spark-ambient-${camId}`);
+  const clipRectEl = document.getElementById(`spark-clip-rect-${camId}`);
+  const statsEl = document.getElementById(`spark-stats-${camId}`);
+  if (!lineEl) return;
+
+  const live = liveAudioTelemetry.get(camId);
+  const cam = loadedCameras.find((c) => c.id === camId);
+  const fallbackThresh = cam?.audio_trigger?.threshold_dbfs ?? null;
+  const threshold =
+    thresholdOverride != null
+      ? thresholdOverride
+      : thresholdPreview.resolve(camId, live?.threshold ?? fallbackThresh, live?.ambient ?? null);
+  const samples = audioHistory.getSamples(camId, Date.now());
+  const geo = spark.buildSparklineGeometry(samples, {
+    width: 360,
+    height: 76,
+    padTop: 6,
+    padBottom: 6,
+    padLeft: 28,
+    padRight: 4,
+    nowMs: Date.now(),
+    thresholdDbfs: threshold,
+    ambientDbfs: live?.ambient ?? null,
+  });
+
+  lineEl.setAttribute("points", geo.rmsPoints);
+  if (lineAboveEl) lineAboveEl.setAttribute("points", geo.rmsPoints);
+  if (areaEl) areaEl.setAttribute("d", geo.areaPath);
+  if (clipRectEl) clipRectEl.setAttribute("height", String(geo.clipHeight));
+  if (threshLineEl) {
+    if (geo.thresholdY != null) {
+      threshLineEl.classList.remove("hidden");
+      threshLineEl.setAttribute("y1", String(geo.thresholdY));
+      threshLineEl.setAttribute("y2", String(geo.thresholdY));
+    } else {
+      threshLineEl.classList.add("hidden");
+    }
+  }
+  if (ambLineEl) {
+    if (geo.ambientY != null) {
+      ambLineEl.classList.remove("hidden");
+      ambLineEl.setAttribute("y1", String(geo.ambientY));
+      ambLineEl.setAttribute("y2", String(geo.ambientY));
+    } else {
+      ambLineEl.classList.add("hidden");
+    }
+  }
+  if (statsEl) {
+    const summary = spark.summarizeSamples(samples, threshold);
+    if (summary.count === 0) {
+      statsEl.textContent = "Wachten op samples…";
+    } else {
+      statsEl.textContent = `Gem. ${summary.avgDbfs.toFixed(1)} · Piek ${summary.peakDbfs.toFixed(1)} dBFS · ${summary.aboveCount}× boven grens`;
+    }
+  }
 }
 
 function paintThresholdBadge(camId, threshold) {
@@ -1287,6 +1394,7 @@ function paintThresholdPreview(camId, isAuto, pct) {
   const threshEl = document.getElementById(`settings-meter-thresh-${camId}`);
   if (threshEl) threshEl.style.left = `${dbfsToPct(threshold)}%`;
   paintThresholdBadge(camId, threshold);
+  paintAudioSparkline(camId, threshold);
 }
 
 function connectSettingsTelemetryWs() {
@@ -1309,8 +1417,15 @@ function connectSettingsTelemetryWs() {
       ambient: msg.ambient_dbfs,
       auto: Boolean(msg.auto_threshold),
     });
+    audioHistory?.push(msg.camera_id, {
+      tsMs: Date.now(),
+      rms: smoothed,
+      peak: msg.peak_dbfs ?? smoothed,
+      threshold: msg.threshold_dbfs,
+      ambient: msg.ambient_dbfs,
+    });
     const now = performance.now();
-    if (msg.camera_id === selectedCameraId && now - lastPaintAt >= 120) {
+    if (!document.hidden && msg.camera_id === selectedCameraId && now - lastPaintAt >= 120) {
       lastPaintAt = now;
       paintLiveTelemetryIntoSettings(msg.camera_id);
     }
@@ -1322,6 +1437,10 @@ function connectSettingsTelemetryWs() {
 
 async function loadSetupCameras() {
   const res = await fetch("/api/setup/cameras");
+  if (res.status === 401) {
+    location.replace("/login");
+    return;
+  }
   loadedCameras = await res.json();
 
   let scrollInitialMobile = false;
