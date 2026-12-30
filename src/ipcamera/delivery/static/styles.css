@@ -2952,6 +2952,16 @@ code {
   min-width: 0;
 }
 
+.mode-cards-grid.mode-cards-3 {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+@container (max-width: 600px) {
+  .mode-cards-grid.mode-cards-3 {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
 @container (max-width: 520px) {
   .mode-cards-grid {
     grid-template-columns: minmax(0, 1fr);
@@ -3345,21 +3355,15 @@ code {
   letter-spacing: -0.015em;
 }
 
-/* Segmented 4-Tab Control (Always fits 320px+ without horizontal scroll) */
+/* Segmented 3-Tab Control (Always fits 320px+ without horizontal scroll) */
 .settings-tabs {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 0.25rem;
   padding: 0.22rem;
   background: var(--bg-elevated);
   border: 1px solid var(--border-subtle);
   min-width: 0;
-}
-
-@container (max-width: 420px) {
-  .settings-tabs {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
 }
 
 .settings-tab {
@@ -3428,6 +3432,87 @@ code {
   flex-direction: column;
   gap: 1.15rem;
   min-width: 0;
+}
+
+.settings-fieldset {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1.15rem;
+}
+
+.settings-fieldset.is-disabled,
+.settings-group.is-disabled {
+  opacity: 0.58;
+}
+
+.field.is-disabled,
+.checkbox-row.is-disabled,
+.preset-pills.is-disabled {
+  opacity: 0.62;
+}
+
+.checkbox-row.is-disabled {
+  flex-wrap: wrap;
+  cursor: not-allowed;
+}
+
+.checkbox-row.is-disabled:hover {
+  border-color: var(--border-subtle);
+}
+
+.field.is-disabled input,
+.field.is-disabled select,
+.preset-pills.is-disabled button {
+  cursor: not-allowed;
+}
+
+.field-disabled-hint {
+  display: block;
+  margin-top: 0.25rem;
+  font-size: 0.74rem;
+  line-height: 1.35;
+  color: var(--text-secondary);
+}
+
+.checkbox-row > .field-disabled-hint {
+  flex: 1 0 100%;
+  order: 3;
+  margin-top: 0.15rem;
+}
+
+.settings-banner-warn,
+.settings-banner-info {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.65rem;
+  flex-wrap: wrap;
+  padding: 0.6rem 0.8rem;
+  font-size: 0.8rem;
+  line-height: 1.4;
+}
+
+.settings-banner-warn {
+  background: #fffbeb;
+  border: 1px solid #fcd34d;
+  color: #78350f;
+}
+
+.settings-banner-info {
+  background: var(--bg-ice);
+  border: 1px solid color-mix(in srgb, var(--accent-teal) 35%, var(--border-subtle));
+  color: var(--text-primary);
+}
+
+.btn-xs {
+  padding: 0.28rem 0.6rem;
+  font-size: 0.76rem;
+  min-height: 28px;
+  white-space: nowrap;
 }
 
 .settings-group {

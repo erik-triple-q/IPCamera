@@ -28,7 +28,7 @@ const reducedMotionSettingsQuery = window.matchMedia("(prefers-reduced-motion: r
 let loadedCameras = [];
 let activeView = "camera"; // "camera" | "notifications" | "display" | "add" | "none"
 let selectedCameraId = null;
-let activeTab = "audio"; // "audio" | "vision" | "onvif" | "connection"
+let activeTab = "audio"; // "audio" | "vision" | "connection"
 let hasAppliedInitialRoute = false;
 
 const liveAudioTelemetry = new Map(); // camId -> { rms, threshold, ambient, auto }
@@ -61,7 +61,49 @@ const {
 } = window.AudioSensitivity;
 const thresholdPreview = window.AudioSensitivity.createPreviewHold();
 
+const {
+  resolveVideoTriggerMode,
+  computeAudioFieldStates,
+  computeVisionFieldStates,
+  computeOnvifFieldStates,
+} = window.SettingsConstraints;
+
+const AUDIO_AUTO_PRESETS = [
+  { pct: 80, label: "Hoog" },
+  { pct: 60, label: "Normaal" },
+  { pct: 35, label: "Rustig" },
+  { pct: 15, label: "Alleen hard" },
+];
+
 const formatDbfs = (dbfs) => `${Number(dbfs).toFixed(1)} dBFS`;
+
+function applyDisabledState(containerEl, controlEls, fieldState, hintHost = containerEl) {
+  const disabled = Boolean(fieldState?.disabled);
+  const reason = disabled ? fieldState?.reason || "" : "";
+  const controls = controlEls
+    ? typeof controlEls.length === "number" && !controlEls.tagName
+      ? [...controlEls]
+      : [controlEls]
+    : [];
+  for (const el of controls) {
+    if (el) el.disabled = disabled;
+  }
+  if (containerEl) {
+    containerEl.classList.toggle("is-disabled", disabled);
+  }
+  if (!hintHost) return;
+  let hintEl = hintHost.querySelector(":scope > .field-disabled-hint");
+  if (reason) {
+    if (!hintEl) {
+      hintEl = document.createElement("span");
+      hintEl.className = "field-disabled-hint";
+      hintHost.appendChild(hintEl);
+    }
+    hintEl.textContent = reason;
+  } else if (hintEl) {
+    hintEl.remove();
+  }
+}
 
 /** Friendly name for a vision sensitivity percentage (same bands as the audio slider). */
 function describeVisionSensitivity(pct) {
@@ -136,14 +178,15 @@ function summarizeAudioShort(trig) {
   return `${trig.threshold_dbfs} dBFS`;
 }
 
-function summarizeVisionShort(vision) {
-  if (!vision || !vision.enabled) return "Uit";
-  return describeVisionSensitivity(visionConfigToSensitivity(vision)).split(" ")[0];
-}
-
-function summarizeOnvifShort(onvif) {
-  if (!onvif || !onvif.enabled) return "Uit";
-  return `Poort ${onvif.port || 8000}`;
+function summarizeVideoShort(vision, onvif) {
+  const mode = resolveVideoTriggerMode({
+    visionEnabled: Boolean(vision && vision.enabled),
+    onvifEnabled: Boolean(onvif && onvif.enabled),
+  });
+  if (mode === "both") return "YOLO + ONVIF";
+  if (mode === "onvif") return `ONVIF · ${(onvif && onvif.port) || 8000}`;
+  if (mode === "vision") return "YOLO";
+  return "Uit";
 }
 
 function summarizeCameraSubline(cam) {
@@ -154,8 +197,7 @@ function summarizeCameraSubline(cam) {
   } else {
     parts.push("Geluid: Uit");
   }
-  parts.push(`Beeld: ${cam.vision && cam.vision.enabled ? "Aan" : "Uit"}`);
-  parts.push(`ONVIF: ${cam.onvif && cam.onvif.enabled ? "Aan" : "Uit"}`);
+  parts.push(`Beeld: ${summarizeVideoShort(cam.vision, cam.onvif)}`);
   return parts.join(" · ");
 }
 
@@ -423,9 +465,9 @@ function renderCameraDetail() {
   const displayTitle = cam.title || cam.name;
 
   const isAutoAudio = Boolean(trig.auto_threshold);
-  const currentAudioSens = isAutoAudio
-    ? Number(trig.sensitivity_pct ?? 60)
-    : dbfsToManualSensitivity(trig.threshold_dbfs);
+  const currentAutoPct = Number(trig.sensitivity_pct ?? 60);
+  const currentManualSens = dbfsToManualSensitivity(trig.threshold_dbfs);
+  const isCustomAutoPct = !AUDIO_AUTO_PRESETS.some((p) => p.pct === currentAutoPct);
   const currentVisionSens = visionConfigToSensitivity(vis);
   const recSec = Number(trig.record_duration_seconds || 30);
   const visRecSec = Number(vis.record_duration_seconds || 30);
@@ -433,6 +475,13 @@ function renderCameraDetail() {
   const onvifRecSec = Number(onvif.record_duration_seconds || 30);
   const onvifPort = Number(onvif.port || 8000);
   const onvifEvents = Array.isArray(onvif.events) ? onvif.events : ["motion"];
+  const videoMode = resolveVideoTriggerMode({
+    visionEnabled: Boolean(vis.enabled),
+    onvifEnabled: Boolean(onvif.enabled),
+  });
+  const showVisionBlock = videoMode === "vision" || videoMode === "both";
+  const showOnvifBlock = videoMode === "onvif" || videoMode === "both";
+  const isCameraAudioOff = cam.audio_mode === "off";
 
   cameraDetailPanel.innerHTML = `
     <div class="settings-detail-header">
@@ -467,12 +516,16 @@ function renderCameraDetail() {
           <input type="checkbox" id="quick-enabled-${escapeHtml(cam.id)}" ${cam.enabled ? "checked" : ""} />
           <span>Camera actief</span>
         </label>
-        <label class="checkbox-row">
-          <input type="checkbox" id="quick-notif-${escapeHtml(cam.id)}" ${cam.notifications_enabled !== false ? "checked" : ""} />
+        <label class="checkbox-row${!cam.enabled ? " is-disabled" : ""}">
+          <input type="checkbox" id="quick-notif-${escapeHtml(cam.id)}" ${cam.notifications_enabled !== false ? "checked" : ""} ${!cam.enabled ? "disabled" : ""} />
           <span>Meldingen sturen</span>
         </label>
       </div>
     </section>
+
+    <div class="settings-banner-warn${cam.enabled ? " hidden" : ""}" id="camera-disabled-banner-${escapeHtml(cam.id)}" role="note">
+      Camera is uitgeschakeld — opnames en meldingen zijn gepauzeerd. Je kunt instellingen wel alvast voorbereiden.
+    </div>
 
     <!-- 3 Calm Section Tabs -->
     <div class="settings-tabs" role="tablist" aria-label="Onderdelen voor ${escapeHtml(displayTitle)}">
@@ -482,11 +535,7 @@ function renderCameraDetail() {
       </button>
       <button type="button" role="tab" class="settings-tab${activeTab === "vision" ? " active" : ""}" data-tab="vision" aria-selected="${activeTab === "vision"}">
         <span class="settings-tab-label">Beeld</span>
-        <span class="tab-pill mono" data-pill="vision">${escapeHtml(summarizeVisionShort(vis))}</span>
-      </button>
-      <button type="button" role="tab" class="settings-tab${activeTab === "onvif" ? " active" : ""}" data-tab="onvif" aria-selected="${activeTab === "onvif"}">
-        <span class="settings-tab-label">ONVIF</span>
-        <span class="tab-pill mono" data-pill="onvif">${escapeHtml(summarizeOnvifShort(onvif))}</span>
+        <span class="tab-pill mono" data-pill="vision">${escapeHtml(summarizeVideoShort(vis, onvif))}</span>
       </button>
       <button type="button" role="tab" class="settings-tab${activeTab === "connection" ? " active" : ""}" data-tab="connection" aria-selected="${activeTab === "connection"}">
         <span class="settings-tab-label">Verbinding</span>
@@ -496,6 +545,12 @@ function renderCameraDetail() {
 
     <!-- PANE 1: GELUID -->
     <div class="settings-form-stack tab-pane${activeTab === "audio" ? "" : " hidden"}" id="audio-pane-${escapeHtml(cam.id)}" data-pane="audio">
+      <div class="settings-banner-warn${isCameraAudioOff ? "" : " hidden"}" id="audio-off-banner-${escapeHtml(cam.id)}" role="note">
+        <span>Opname-audio staat uit op het tabblad Verbinding. Geluidsdetectie werkt pas weer als je audio inschakelt.</span>
+        <button type="button" class="btn-secondary btn-xs" id="goto-connection-${escapeHtml(cam.id)}">Open Verbinding</button>
+      </div>
+
+      <fieldset id="audio-fieldset-${escapeHtml(cam.id)}" class="settings-fieldset${isCameraAudioOff ? " is-disabled" : ""}" ${isCameraAudioOff ? "disabled" : ""}>
       <section class="settings-group">
         <div class="settings-group-head">
           <h3 class="settings-group-title">Wanneer opnemen op geluid?</h3>
@@ -558,32 +613,52 @@ function renderCameraDetail() {
             ${
               isAutoAudio
                 ? "Past zich continu aan op het rustige achtergrondgeluid in deze ruimte, zodat airco, regen of verkeer geen valse opnames geeft."
-                : "Vaste gevoeligheid. Gebruik de schuifregelaar terwijl je naar de live geluidsbalk kijkt."
+                : "Vaste opnamegrens. Schuif terwijl je naar de live geluidsbalk hieronder kijkt."
             }
           </p>
         </div>
 
         <div class="friendly-slider-card">
-          <div class="slider-top-row">
-            <label for="audio-sens-${escapeHtml(cam.id)}" class="slider-main-label" id="audio-sens-desc-${escapeHtml(cam.id)}">
-              ${describeSensitivity(currentAudioSens)}
-            </label>
-            <span class="slider-pct-badge mono" id="audio-sens-val-${escapeHtml(cam.id)}" title="Drempel waarboven een opname start">${isAutoAudio ? "Auto" : formatDbfs(trig.threshold_dbfs)}</span>
+          <div id="audio-auto-controls-${escapeHtml(cam.id)}" class="${isAutoAudio ? "" : "hidden"}">
+            <div class="slider-top-row">
+              <span class="slider-main-label">Gevoeligheid (automatisch)</span>
+              <span class="slider-pct-badge mono" id="audio-sens-auto-val-${escapeHtml(cam.id)}" title="Berekende opnamegrens op basis van achtergrondgeluid">Auto</span>
+            </div>
+            <div class="preset-pills" id="audio-auto-presets-${escapeHtml(cam.id)}" role="group" aria-label="Automatische gevoeligheid">
+              ${AUDIO_AUTO_PRESETS.map(
+                ({ pct, label }) =>
+                  `<button type="button" class="preset-pill${currentAutoPct === pct ? " active" : ""}" data-pct="${pct}">${label}</button>`,
+              ).join("")}
+              ${
+                isCustomAutoPct
+                  ? `<button type="button" class="preset-pill active" data-pct="${currentAutoPct}" data-custom="true">Aangepast (${currentAutoPct}%)</button>`
+                  : ""
+              }
+            </div>
           </div>
-          <input
-            id="audio-sens-${escapeHtml(cam.id)}"
-            type="range"
-            class="friendly-range"
-            min="0"
-            max="100"
-            step="5"
-            value="${sensitivityToSlider(currentAudioSens)}"
-            aria-valuetext="${escapeHtml(describeSensitivity(currentAudioSens))}"
-          />
-          <div class="slider-scale-labels">
-            <span>Ook zacht geluid</span>
-            <span>Normaal</span>
-            <span>Alleen hard geluid</span>
+
+          <div id="audio-manual-controls-${escapeHtml(cam.id)}" class="${isAutoAudio ? "hidden" : ""}">
+            <div class="slider-top-row">
+              <label for="audio-sens-${escapeHtml(cam.id)}" class="slider-main-label" id="audio-sens-desc-${escapeHtml(cam.id)}">
+                Vaste opnamegrens — ${describeSensitivity(currentManualSens)}
+              </label>
+              <span class="slider-pct-badge mono" id="audio-sens-manual-val-${escapeHtml(cam.id)}" title="Vaste drempel waarboven een opname start">${formatDbfs(trig.threshold_dbfs)}</span>
+            </div>
+            <input
+              id="audio-sens-${escapeHtml(cam.id)}"
+              type="range"
+              class="friendly-range"
+              min="0"
+              max="100"
+              step="5"
+              value="${sensitivityToSlider(currentManualSens)}"
+              aria-valuetext="${escapeHtml(`Vaste opnamegrens — ${describeSensitivity(currentManualSens)}`)}"
+            />
+            <div class="slider-scale-labels">
+              <span>-60 dBFS (gevoelig)</span>
+              <span>-38 dBFS</span>
+              <span>-15 dBFS (streng)</span>
+            </div>
           </div>
 
           <!-- Live Room Sound Meter -->
@@ -650,7 +725,7 @@ function renderCameraDetail() {
             <input type="checkbox" name="speech_bandpass" ${trig.speech_bandpass ? "checked" : ""} />
             <span>Wind- &amp; bromfilter (focust op stemgeluid)</span>
           </label>
-          <label class="checkbox-row">
+          <label class="checkbox-row" id="audio-vad-row-${escapeHtml(cam.id)}">
             <input type="checkbox" name="vad_enabled" ${trig.vad_enabled ? "checked" : ""} />
             <span>Alleen menselijke spraak bevestigen (Silero VAD)</span>
           </label>
@@ -659,19 +734,19 @@ function renderCameraDetail() {
         <details class="advanced-details">
           <summary>Geavanceerde audio-details (exacte dBFS &amp; seconden)</summary>
           <div class="advanced-details-body setup-form">
-            <div class="field">
+            <div class="field" id="field-adv-thresh-${escapeHtml(cam.id)}">
               <label for="adv-thresh-${escapeHtml(cam.id)}">Handmatige drempel (dBFS)</label>
               <input id="adv-thresh-${escapeHtml(cam.id)}" type="number" name="threshold_dbfs" min="-90" max="0" step="1" value="${trig.threshold_dbfs}" />
             </div>
-            <div class="field">
+            <div class="field" id="field-adv-floor-${escapeHtml(cam.id)}">
               <label for="adv-floor-${escapeHtml(cam.id)}">Handmatige AI-ruisvloer (dBFS)</label>
               <input id="adv-floor-${escapeHtml(cam.id)}" type="number" name="ai_noise_floor_dbfs" min="-90" max="-10" step="1" value="${trig.ai_noise_floor_dbfs ?? -60}" />
             </div>
-            <div class="field">
+            <div class="field" id="field-adv-aiconf-${escapeHtml(cam.id)}">
               <label for="adv-aiconf-${escapeHtml(cam.id)}">Minimale AI-zekerheid (0.05–1.0)</label>
               <input id="adv-aiconf-${escapeHtml(cam.id)}" type="number" name="ai_min_confidence" min="0.05" max="1.0" step="0.05" value="${trig.ai_min_confidence ?? 0.4}" />
             </div>
-            <div class="field">
+            <div class="field" id="field-adv-vadthresh-${escapeHtml(cam.id)}">
               <label for="adv-vadthresh-${escapeHtml(cam.id)}">VAD spraakdrempel (0.1–0.95)</label>
               <input id="adv-vadthresh-${escapeHtml(cam.id)}" type="number" name="vad_threshold" min="0.1" max="0.95" step="0.05" value="${trig.vad_threshold ?? 0.5}" />
             </div>
@@ -683,11 +758,11 @@ function renderCameraDetail() {
               <label for="adv-recdur-${escapeHtml(cam.id)}">Startduur opname (sec)</label>
               <input id="adv-recdur-${escapeHtml(cam.id)}" type="number" name="record_duration_seconds" min="5" max="3600" step="1" value="${trig.record_duration_seconds}" />
             </div>
-            <div class="field">
+            <div class="field" id="field-adv-tail-${escapeHtml(cam.id)}">
               <label for="adv-tail-${escapeHtml(cam.id)}">Uitloop bij verlenging (sec)</label>
               <input id="adv-tail-${escapeHtml(cam.id)}" type="number" name="extend_tail_seconds" min="0" max="600" step="1" value="${trig.extend_tail_seconds}" />
             </div>
-            <div class="field">
+            <div class="field" id="field-adv-maxdur-${escapeHtml(cam.id)}">
               <label for="adv-maxdur-${escapeHtml(cam.id)}">Maximale opnameduur (sec)</label>
               <input id="adv-maxdur-${escapeHtml(cam.id)}" type="number" name="max_duration_seconds" min="10" max="7200" step="5" value="${trig.max_duration_seconds}" />
             </div>
@@ -698,31 +773,47 @@ function renderCameraDetail() {
           </div>
         </details>
       </section>
+      </fieldset>
     </div>
 
-    <!-- PANE 2: BEELD -->
+    <!-- PANE 2: BEELD (YOLO OF ONVIF) -->
     <div class="settings-form-stack tab-pane${activeTab === "vision" ? "" : " hidden"}" id="vision-pane-${escapeHtml(cam.id)}" data-pane="vision">
       <section class="settings-group">
         <div class="settings-group-head">
-          <h3 class="settings-group-title">Slimme beeldherkenning</h3>
-          <p class="form-section-help">Controleert het camerabeeld lokaal op personen, katten en honden.</p>
+          <h3 class="settings-group-title">Hoe wil je beeldtriggers detecteren?</h3>
+          <p class="form-section-help">Kies één methode om dubbel opnemen en onnodige CPU-belasting te voorkomen.</p>
         </div>
-        <div class="setup-form">
-          <label class="checkbox-row">
-            <input type="checkbox" name="vision_enabled" ${vis.enabled ? "checked" : ""} />
-            <span>Beeldherkenning aan</span>
-          </label>
-          <label class="checkbox-row vision-active-only${vis.enabled ? "" : " hidden"}">
-            <input type="checkbox" name="record_on_detect" ${vis.record_on_detect !== false ? "checked" : ""} />
-            <span>Start opname zodra iets in beeld komt</span>
-          </label>
+        <div class="mode-cards-grid mode-cards-3" role="radiogroup" aria-label="Beelddetectiemodus">
+          ${[
+            ["off", "Uit", "Geen automatische beeldopname"],
+            ["vision", "Slimme beeldherkenning (YOLO)", "Lokale AI op persoon, hond en kat"],
+            ["onvif", "Camera-events (ONVIF)", "Laag CPU-gebruik — camera meldt events zelf"],
+          ]
+            .map(
+              ([val, title, desc]) => `
+            <label class="mode-choice-card${videoMode === val ? " is-selected" : ""}">
+              <input type="radio" name="video_mode_choice_${escapeHtml(cam.id)}" value="${val}" ${videoMode === val ? "checked" : ""} />
+              <span class="mode-choice-title">${title}</span>
+              <span class="mode-choice-desc">${desc}</span>
+            </label>`,
+            )
+            .join("")}
+        </div>
+        <div class="settings-banner-warn${videoMode === "both" ? "" : " hidden"}" id="video-both-banner-${escapeHtml(cam.id)}" role="alert">
+          Beide modi (YOLO en ONVIF) stonden tegelijk aan in een oude configuratie. Kies hierboven één modus om dubbel opnemen te voorkomen.
         </div>
       </section>
 
-      <section class="settings-group vision-active-only${vis.enabled ? "" : " hidden"}">
+      <section class="settings-group vision-mode-only${showVisionBlock ? "" : " hidden"}">
         <div class="settings-group-head">
           <h3 class="settings-group-title">Waarop moet de camera letten?</h3>
           <p class="form-section-help">Geen selectie betekent automatisch letten op persoon, kat én hond.</p>
+        </div>
+        <div class="setup-form">
+          <label class="checkbox-row wide">
+            <input type="checkbox" name="record_on_detect" ${vis.record_on_detect !== false ? "checked" : ""} />
+            <span>Start opname zodra iets in beeld komt</span>
+          </label>
         </div>
         <div class="ai-class-pills">
           ${[
@@ -773,7 +864,7 @@ function renderCameraDetail() {
               <button type="button" class="preset-pill${visPoll <= 0.6 ? " active" : ""}" data-poll="0.5">Snel (0,5s)</button>
             </div>
           </div>
-          <div class="field">
+          <div class="field" id="field-vision-dur-presets-${escapeHtml(cam.id)}">
             <label>Opnameduur bij detectie</label>
             <div class="preset-pills" id="vision-dur-presets-${escapeHtml(cam.id)}">
               <button type="button" class="preset-pill${visRecSec === 15 ? " active" : ""}" data-vrec="15" data-vtail="10" data-vmax="60">Kort (15s)</button>
@@ -782,7 +873,7 @@ function renderCameraDetail() {
               ${![15, 30, 60].includes(visRecSec) ? `<button type="button" class="preset-pill active" data-custom="true">Aangepast (${visRecSec}s)</button>` : ""}
             </div>
           </div>
-          <label class="checkbox-row">
+          <label class="checkbox-row wide" id="vision-extend-row-${escapeHtml(cam.id)}">
             <input type="checkbox" name="vision_extend_on_retrigger" ${vis.extend_on_retrigger !== false ? "checked" : ""} />
             <span>Blijf doorfilmen zolang het object in beeld blijft</span>
           </label>
@@ -803,35 +894,28 @@ function renderCameraDetail() {
               <label for="vis-poll-${escapeHtml(cam.id)}">Controle-interval (sec)</label>
               <input id="vis-poll-${escapeHtml(cam.id)}" type="number" name="poll_interval_seconds" min="0.5" max="10" step="0.5" value="${vis.poll_interval_seconds ?? 1.0}" />
             </div>
-            <div class="field">
+            <div class="field" id="field-vis-dur-${escapeHtml(cam.id)}">
               <label for="vis-dur-${escapeHtml(cam.id)}">Startduur opname (sec)</label>
               <input id="vis-dur-${escapeHtml(cam.id)}" type="number" name="record_duration_seconds" min="5" max="3600" step="1" value="${vis.record_duration_seconds ?? 30}" />
             </div>
-            <div class="field">
+            <div class="field" id="field-vis-tail-${escapeHtml(cam.id)}">
               <label for="vis-tail-${escapeHtml(cam.id)}">Uitloop bij verlenging (sec)</label>
               <input id="vis-tail-${escapeHtml(cam.id)}" type="number" name="extend_tail_seconds" min="0" max="600" step="1" value="${vis.extend_tail_seconds ?? 15}" />
             </div>
-            <div class="field">
+            <div class="field" id="field-vis-maxdur-${escapeHtml(cam.id)}">
               <label for="vis-maxdur-${escapeHtml(cam.id)}">Maximale opnameduur (sec)</label>
               <input id="vis-maxdur-${escapeHtml(cam.id)}" type="number" name="max_duration_seconds" min="10" max="7200" step="5" value="${vis.max_duration_seconds ?? 120}" />
             </div>
           </div>
         </details>
       </section>
-    </div>
 
-    <!-- PANE 3: ONVIF EVENTS -->
-    <div class="settings-form-stack tab-pane${activeTab === "onvif" ? "" : " hidden"}" id="onvif-pane-${escapeHtml(cam.id)}" data-pane="onvif">
-      <section class="settings-group">
+      <section class="settings-group onvif-mode-only${showOnvifBlock ? "" : " hidden"}">
         <div class="settings-group-head">
           <h3 class="settings-group-title">ONVIF camera-events (PullPoint)</h3>
-          <p class="form-section-help">Laat de camera zelf beweging of slimme herkenning melden via het lokale netwerk (laag CPU-gebruik op de Pi 5). Gebruikt hetzelfde adres en login als RTSP.</p>
+          <p class="form-section-help">Laat de camera zelf beweging of slimme herkenning melden via het lokale netwerk. Gebruikt hetzelfde adres en login als RTSP.</p>
         </div>
         <div class="setup-form">
-          <label class="checkbox-row wide">
-            <input type="checkbox" name="onvif_enabled" ${onvif.enabled ? "checked" : ""} />
-            <span>ONVIF-events als opnametrigger gebruiken</span>
-          </label>
           <div class="field">
             <label for="onvif-port-${escapeHtml(cam.id)}">ONVIF poort</label>
             <input id="onvif-port-${escapeHtml(cam.id)}" type="number" name="onvif_port" min="1" max="65535" value="${onvifPort}" inputmode="numeric" />
@@ -853,10 +937,8 @@ function renderCameraDetail() {
           </div>
         </div>
         <div id="onvif-probe-details-${escapeHtml(cam.id)}" class="hidden"></div>
-      </section>
 
-      <section class="settings-group onvif-active-only${onvif.enabled ? "" : " hidden"}">
-        <div class="settings-group-head">
+        <div class="settings-group-head" style="margin-top: 0.35rem;">
           <h3 class="settings-group-title">Op welke camera-events opnemen?</h3>
           <p class="form-section-help">Laat alles leeg om op elk herkend ONVIF-event te reageren. Niet elke camera meldt alle vier de types.</p>
         </div>
@@ -900,11 +982,11 @@ function renderCameraDetail() {
               <label for="onvif-dur-${escapeHtml(cam.id)}">Startduur opname (sec)</label>
               <input id="onvif-dur-${escapeHtml(cam.id)}" type="number" name="onvif_record_duration_seconds" min="5" max="3600" step="1" value="${onvif.record_duration_seconds ?? 30}" />
             </div>
-            <div class="field">
+            <div class="field" id="field-onvif-tail-${escapeHtml(cam.id)}">
               <label for="onvif-tail-${escapeHtml(cam.id)}">Uitloop bij verlenging (sec)</label>
               <input id="onvif-tail-${escapeHtml(cam.id)}" type="number" name="onvif_extend_tail_seconds" min="0" max="600" step="1" value="${onvif.extend_tail_seconds ?? 15}" />
             </div>
-            <div class="field">
+            <div class="field" id="field-onvif-maxdur-${escapeHtml(cam.id)}">
               <label for="onvif-maxdur-${escapeHtml(cam.id)}">Maximale opnameduur (sec)</label>
               <input id="onvif-maxdur-${escapeHtml(cam.id)}" type="number" name="onvif_max_duration_seconds" min="10" max="7200" step="5" value="${onvif.max_duration_seconds ?? 120}" />
             </div>
@@ -917,7 +999,7 @@ function renderCameraDetail() {
       </section>
     </div>
 
-    <!-- PANE 4: VERBINDING (Explicit Test & Save) -->
+    <!-- PANE 3: VERBINDING (Explicit Test & Save) -->
     <form class="settings-form-stack tab-pane${activeTab === "connection" ? "" : " hidden"}" id="setup-form-${escapeHtml(cam.id)}" data-pane="connection" autocomplete="off">
       <section class="settings-group">
         <div class="settings-group-head">
@@ -990,26 +1072,28 @@ function renderCameraDetail() {
   `;
 
   // Tab switching
-  cameraDetailPanel.querySelectorAll(".settings-tab").forEach((tabBtn) => {
-    tabBtn.addEventListener("click", () => {
-      activeTab = tabBtn.dataset.tab;
-      cameraDetailPanel.querySelectorAll(".settings-tab").forEach((b) => {
-        const isSel = b.dataset.tab === activeTab;
-        b.classList.toggle("active", isSel);
-        b.setAttribute("aria-selected", String(isSel));
-      });
-      cameraDetailPanel.querySelectorAll(".tab-pane").forEach((pane) => {
-        pane.classList.toggle("hidden", pane.dataset.pane !== activeTab);
-      });
-      syncUrlState();
+  const selectTab = (nextTab) => {
+    activeTab = nextTab;
+    cameraDetailPanel.querySelectorAll(".settings-tab").forEach((b) => {
+      const isSel = b.dataset.tab === activeTab;
+      b.classList.toggle("active", isSel);
+      b.setAttribute("aria-selected", String(isSel));
     });
+    cameraDetailPanel.querySelectorAll(".tab-pane").forEach((pane) => {
+      pane.classList.toggle("hidden", pane.dataset.pane !== activeTab);
+    });
+    syncUrlState();
+  };
+
+  cameraDetailPanel.querySelectorAll(".settings-tab").forEach((tabBtn) => {
+    tabBtn.addEventListener("click", () => selectTab(tabBtn.dataset.tab));
   });
 
-  bindCameraInteractiveControls(cam);
+  bindCameraInteractiveControls(cam, selectTab);
   paintLiveTelemetryIntoSettings(cam.id);
 }
 
-function bindCameraInteractiveControls(cam) {
+function bindCameraInteractiveControls(cam, selectTab) {
   const camId = cam.id;
   const getCam = () => loadedCameras.find((c) => c.id === camId) || cam;
 
@@ -1017,6 +1101,8 @@ function bindCameraInteractiveControls(cam) {
   const quickTitle = document.getElementById(`quick-title-${camId}`);
   const quickEnabled = document.getElementById(`quick-enabled-${camId}`);
   const quickNotif = document.getElementById(`quick-notif-${camId}`);
+  const quickNotifRow = quickNotif?.closest(".checkbox-row");
+  const cameraDisabledBanner = document.getElementById(`camera-disabled-banner-${camId}`);
   const detailHeading = document.getElementById(`detail-heading-${camId}`);
   const sparkResetBtn = document.getElementById(`spark-reset-${camId}`);
   if (sparkResetBtn) {
@@ -1025,6 +1111,12 @@ function bindCameraInteractiveControls(cam) {
       paintAudioSparkline(camId);
     });
   }
+
+  const syncCameraEnabledBanner = (enabled) => {
+    if (cameraDisabledBanner) cameraDisabledBanner.classList.toggle("hidden", enabled);
+    if (quickNotif) quickNotif.disabled = !enabled;
+    if (quickNotifRow) quickNotifRow.classList.toggle("is-disabled", !enabled);
+  };
 
   const saveQuickMetadata = async (patch) => {
     setAutosaveState(camId, "saving");
@@ -1038,12 +1130,14 @@ function bindCameraInteractiveControls(cam) {
       const updated = await res.json();
       const idx = loadedCameras.findIndex((c) => c.id === camId);
       if (idx !== -1) loadedCameras[idx] = updated;
+      syncCameraEnabledBanner(Boolean(updated.enabled));
       if (detailHeading) detailHeading.textContent = updated.title || updated.name;
       const detailTag = document.getElementById(`detail-tag-${camId}`);
       if (detailTag) detailTag.textContent = detailTag.title = cameraDeviceLabel(updated);
       updateSidebarCameraRow(updated);
       setAutosaveState(camId, "saved");
     } catch {
+      syncCameraEnabledBanner(Boolean(getCam().enabled));
       setAutosaveState(camId, "error");
     }
   };
@@ -1057,6 +1151,7 @@ function bindCameraInteractiveControls(cam) {
   });
 
   quickEnabled.addEventListener("change", () => {
+    syncCameraEnabledBanner(quickEnabled.checked);
     saveQuickMetadata({ enabled: quickEnabled.checked });
   });
 
@@ -1066,32 +1161,112 @@ function bindCameraInteractiveControls(cam) {
 
   // --- 1. Audio Pane (Instant / Debounced Auto-Save) ---
   const audioPane = document.getElementById(`audio-pane-${camId}`);
+  const audioOffBanner = document.getElementById(`audio-off-banner-${camId}`);
+  const audioFieldset = document.getElementById(`audio-fieldset-${camId}`);
+  const gotoConnBtn = document.getElementById(`goto-connection-${camId}`);
+  if (gotoConnBtn) {
+    gotoConnBtn.addEventListener("click", () => selectTab("connection"));
+  }
+  const audioAutoControls = document.getElementById(`audio-auto-controls-${camId}`);
+  const audioManualControls = document.getElementById(`audio-manual-controls-${camId}`);
+  const audioAutoPresets = document.getElementById(`audio-auto-presets-${camId}`);
   const audioSensSlider = document.getElementById(`audio-sens-${camId}`);
-  /** Puts the slider, its name and its screen-reader text on a stored sensitivity. */
-  const showAudioSensitivity = (pct) => {
-    audioSensSlider.value = String(sensitivityToSlider(pct));
-    audioSensDesc.textContent = describeSensitivity(pct);
-    audioSensSlider.setAttribute("aria-valuetext", describeSensitivity(pct));
-  };
   const audioSensDesc = document.getElementById(`audio-sens-desc-${camId}`);
+  const audioSensManualVal = document.getElementById(`audio-sens-manual-val-${camId}`);
   const audioAutoHelp = document.getElementById(`audio-auto-help-${camId}`);
+  const audioVadRow = document.getElementById(`audio-vad-row-${camId}`);
+  const audioVadCb = audioPane.querySelector('input[name="vad_enabled"]');
+  const audioExtendCb = audioPane.querySelector('input[name="extend_on_retrigger"]');
   const advThreshInput = document.getElementById(`adv-thresh-${camId}`);
   const advFloorInput = document.getElementById(`adv-floor-${camId}`);
   const advAiConfInput = document.getElementById(`adv-aiconf-${camId}`);
+  const advVadThreshInput = document.getElementById(`adv-vadthresh-${camId}`);
   const advMinDurInput = document.getElementById(`adv-mindur-${camId}`);
   const advRecDurInput = document.getElementById(`adv-recdur-${camId}`);
   const advTailInput = document.getElementById(`adv-tail-${camId}`);
   const advMaxDurInput = document.getElementById(`adv-maxdur-${camId}`);
   const advCoolInput = document.getElementById(`adv-cool-${camId}`);
 
+  /** Puts the manual slider, its label, and its badge on a manual sensitivity percentage. */
+  const showManualAudioSensitivity = (pct, thresholdDbfs = manualSensitivityToDbfs(pct)) => {
+    const labelText = `Vaste opnamegrens — ${describeSensitivity(pct)}`;
+    audioSensSlider.value = String(sensitivityToSlider(pct));
+    audioSensDesc.textContent = labelText;
+    audioSensSlider.setAttribute("aria-valuetext", labelText);
+    if (audioSensManualVal) audioSensManualVal.textContent = formatDbfs(thresholdDbfs);
+  };
+
   let isAutoMode = Boolean(getCam().audio_trigger.auto_threshold);
+  let currentAutoPct = Number(getCam().audio_trigger.sensitivity_pct ?? 60);
+
+  const getSelectedAudioMode = () => {
+    const radio = audioPane.querySelector(
+      `input[name="audio_mode_choice_${CSS.escape(camId)}"]:checked`,
+    );
+    return radio ? radio.value : getCam().audio_trigger.mode;
+  };
+
+  const syncAudioFieldConstraints = () => {
+    const aiClasses = [...audioPane.querySelectorAll('input[name="ai_class"]:checked')].map(
+      (el) => el.value,
+    );
+    const states = computeAudioFieldStates({
+      audioMode: getCam().audio_mode || "auto",
+      triggerMode: getSelectedAudioMode(),
+      autoThreshold: isAutoMode,
+      aiClasses,
+      vadEnabled: Boolean(audioVadCb?.checked),
+      extendOnRetrigger: Boolean(audioExtendCb?.checked),
+    });
+
+    if (audioOffBanner) audioOffBanner.classList.toggle("hidden", !states.allDisabled);
+    if (audioFieldset) {
+      audioFieldset.disabled = states.allDisabled;
+      audioFieldset.classList.toggle("is-disabled", states.allDisabled);
+    }
+    if (audioAutoControls) audioAutoControls.classList.toggle("hidden", !states.showAutoPresets);
+    if (audioManualControls) {
+      audioManualControls.classList.toggle("hidden", !states.showManualSlider);
+    }
+
+    if (states.allDisabled) return;
+
+    applyDisabledState(
+      document.getElementById(`field-adv-thresh-${camId}`),
+      advThreshInput,
+      states.thresholdDbfs,
+    );
+    applyDisabledState(
+      document.getElementById(`field-adv-floor-${camId}`),
+      advFloorInput,
+      states.aiNoiseFloorDbfs,
+    );
+    applyDisabledState(
+      document.getElementById(`field-adv-aiconf-${camId}`),
+      advAiConfInput,
+      states.aiMinConfidence,
+    );
+    applyDisabledState(audioVadRow, audioVadCb, states.vadEnabled);
+    applyDisabledState(
+      document.getElementById(`field-adv-vadthresh-${camId}`),
+      advVadThreshInput,
+      states.vadThreshold,
+    );
+    applyDisabledState(
+      document.getElementById(`field-adv-tail-${camId}`),
+      advTailInput,
+      states.extendTailSeconds,
+    );
+    applyDisabledState(
+      document.getElementById(`field-adv-maxdur-${camId}`),
+      advMaxDurInput,
+      states.maxDurationSeconds,
+    );
+  };
 
   const collectAndSaveAudio = async () => {
     setAutosaveState(camId, "saving");
-    const selectedModeRadio = audioPane.querySelector(
-      `input[name="audio_mode_choice_${CSS.escape(camId)}"]:checked`,
-    );
-    const mode = selectedModeRadio ? selectedModeRadio.value : getCam().audio_trigger.mode;
+    const mode = getSelectedAudioMode();
     const recDur = Math.max(5, Number(advRecDurInput.value || 30));
     const maxDur = Math.max(recDur, Number(advMaxDurInput.value || 120));
     advMaxDurInput.value = String(maxDur);
@@ -1099,7 +1274,7 @@ function bindCameraInteractiveControls(cam) {
     const payload = {
       mode,
       auto_threshold: isAutoMode,
-      sensitivity_pct: sliderToSensitivity(audioSensSlider.value),
+      sensitivity_pct: currentAutoPct,
       threshold_dbfs: Number(advThreshInput.value),
       ai_noise_floor_dbfs: Number(advFloorInput.value),
       ai_min_confidence: Number(advAiConfInput.value || 0.4),
@@ -1108,10 +1283,10 @@ function bindCameraInteractiveControls(cam) {
       extend_tail_seconds: Number(advTailInput.value || 15),
       max_duration_seconds: maxDur,
       cooldown_seconds: Number(advCoolInput.value || 10),
-      extend_on_retrigger: audioPane.querySelector('input[name="extend_on_retrigger"]').checked,
+      extend_on_retrigger: Boolean(audioExtendCb?.checked),
       speech_bandpass: audioPane.querySelector('input[name="speech_bandpass"]').checked,
-      vad_enabled: Boolean(audioPane.querySelector('input[name="vad_enabled"]')?.checked),
-      vad_threshold: Number(audioPane.querySelector('input[name="vad_threshold"]')?.value || 0.5),
+      vad_enabled: Boolean(audioVadCb?.checked),
+      vad_threshold: Number(advVadThreshInput?.value || 0.5),
       ai_classes: [...audioPane.querySelectorAll('input[name="ai_class"]:checked')].map(
         (el) => el.value,
       ),
@@ -1153,6 +1328,7 @@ function bindCameraInteractiveControls(cam) {
         audioPane.querySelectorAll(".audio-ai-only").forEach((el) => {
           el.classList.toggle("hidden", mode !== "ai" && mode !== "ai_or_volume");
         });
+        syncAudioFieldConstraints();
         collectAndSaveAudio();
       });
     });
@@ -1164,33 +1340,49 @@ function bindCameraInteractiveControls(cam) {
       audioPane.querySelectorAll(".seg-mini-btn").forEach((b) => {
         b.classList.toggle("active", b === btn);
       });
-      const currentTrig = getCam().audio_trigger;
-      const nextSens = isAutoMode
-        ? Number(currentTrig.sensitivity_pct ?? 60)
+      const previewPct = isAutoMode
+        ? currentAutoPct
         : dbfsToManualSensitivity(advThreshInput.value);
-      showAudioSensitivity(nextSens);
-      thresholdPreview.set(camId, isAutoMode, nextSens);
-      paintThresholdPreview(camId, isAutoMode, nextSens);
+      if (!isAutoMode) {
+        showManualAudioSensitivity(previewPct, Number(advThreshInput.value));
+      }
+      thresholdPreview.set(camId, isAutoMode, previewPct);
+      paintThresholdPreview(camId, isAutoMode, previewPct);
       audioAutoHelp.textContent = isAutoMode
         ? "Past zich continu aan op het rustige achtergrondgeluid in deze ruimte, zodat airco, regen of verkeer geen valse opnames geeft."
-        : "Vaste gevoeligheid. Gebruik de schuifregelaar terwijl je naar de live geluidsbalk kijkt.";
+        : "Vaste opnamegrens. Schuif terwijl je naar de live geluidsbalk hieronder kijkt.";
+      syncAudioFieldConstraints();
       collectAndSaveAudio();
     });
   });
 
-  // Friendly audio sensitivity slider
+  // Auto sensitivity preset pills
+  if (audioAutoPresets) {
+    audioAutoPresets.querySelectorAll(".preset-pill").forEach((btn) => {
+      if (btn.dataset.custom) return;
+      btn.addEventListener("click", () => {
+        currentAutoPct = Number(btn.dataset.pct);
+        advAiConfInput.value = String(autoAiConfidence(currentAutoPct));
+        audioAutoPresets.querySelectorAll(".preset-pill").forEach((b) => {
+          if (b.dataset.custom) b.remove();
+          else b.classList.toggle("active", b === btn);
+        });
+        thresholdPreview.set(camId, true, currentAutoPct);
+        paintThresholdPreview(camId, true, currentAutoPct);
+        collectAndSaveAudio();
+      });
+    });
+  }
+
+  // Manual audio sensitivity slider
   audioSensSlider.addEventListener("input", () => {
     const pct = sliderToSensitivity(audioSensSlider.value);
-    showAudioSensitivity(pct);
-    if (isAutoMode) {
-      advAiConfInput.value = String(autoAiConfidence(pct));
-    } else {
-      const nextDbfs = manualSensitivityToDbfs(pct);
-      advThreshInput.value = String(nextDbfs);
-      advFloorInput.value = String(manualNoiseFloorDbfs(nextDbfs));
-    }
-    thresholdPreview.set(camId, isAutoMode, pct);
-    paintThresholdPreview(camId, isAutoMode, pct);
+    const nextDbfs = manualSensitivityToDbfs(pct);
+    showManualAudioSensitivity(pct, nextDbfs);
+    advThreshInput.value = String(nextDbfs);
+    advFloorInput.value = String(manualNoiseFloorDbfs(nextDbfs));
+    thresholdPreview.set(camId, false, pct);
+    paintThresholdPreview(camId, false, pct);
     scheduleDebounced(`audio-sens-${camId}`, 350, collectAndSaveAudio);
   });
 
@@ -1212,7 +1404,10 @@ function bindCameraInteractiveControls(cam) {
   audioPane
     .querySelectorAll('input[name="ai_class"], input[name="extend_on_retrigger"], input[name="speech_bandpass"], input[name="vad_enabled"]')
     .forEach((cb) => {
-      cb.addEventListener("change", collectAndSaveAudio);
+      cb.addEventListener("change", () => {
+        syncAudioFieldConstraints();
+        collectAndSaveAudio();
+      });
     });
 
   // Advanced numeric audio inputs
@@ -1220,7 +1415,7 @@ function bindCameraInteractiveControls(cam) {
     inp.addEventListener("change", () => {
       if (inp.name === "threshold_dbfs" && !isAutoMode) {
         const pct = dbfsToManualSensitivity(inp.value);
-        showAudioSensitivity(pct);
+        showManualAudioSensitivity(pct, Number(inp.value));
         thresholdPreview.set(camId, false, pct);
         paintThresholdPreview(camId, false, pct);
       }
@@ -1228,9 +1423,14 @@ function bindCameraInteractiveControls(cam) {
     });
   });
 
-  // --- 2. Vision Pane (Instant / Debounced Auto-Save) ---
+  syncAudioFieldConstraints();
+
+  // --- 2. Merged Beeld Pane (Off / YOLO / ONVIF mutually exclusive) ---
   const visionPane = document.getElementById(`vision-pane-${camId}`);
-  const visionEnabledCb = visionPane.querySelector('input[name="vision_enabled"]');
+  const videoBothBanner = document.getElementById(`video-both-banner-${camId}`);
+  const visionRecordCb = visionPane.querySelector('input[name="record_on_detect"]');
+  const visionExtendCb = visionPane.querySelector('input[name="vision_extend_on_retrigger"]');
+  const visionDurPresets = document.getElementById(`vision-dur-presets-${camId}`);
   const visionSensSlider = document.getElementById(`vision-sens-${camId}`);
   const visionSensVal = document.getElementById(`vision-sens-val-${camId}`);
   /** Puts the vision slider, its name and badge on a sensitivity and its confidence. */
@@ -1248,14 +1448,99 @@ function bindCameraInteractiveControls(cam) {
   const visTailInput = document.getElementById(`vis-tail-${camId}`);
   const visMaxDurInput = document.getElementById(`vis-maxdur-${camId}`);
 
-  const collectAndSaveVision = async () => {
+  const onvifExtendCb = visionPane.querySelector('input[name="onvif_extend_on_retrigger"]');
+  const onvifPortInput = document.getElementById(`onvif-port-${camId}`);
+  const onvifDurInput = document.getElementById(`onvif-dur-${camId}`);
+  const onvifTailInput = document.getElementById(`onvif-tail-${camId}`);
+  const onvifMaxDurInput = document.getElementById(`onvif-maxdur-${camId}`);
+  const onvifCoolInput = document.getElementById(`onvif-cool-${camId}`);
+  const onvifTestBtn = document.getElementById(`test-onvif-${camId}`);
+  const onvifTestMsg = document.getElementById(`onvif-test-msg-${camId}`);
+  const onvifProbeDetails = document.getElementById(`onvif-probe-details-${camId}`);
+
+  const syncVisionFieldConstraints = () => {
+    const states = computeVisionFieldStates({
+      enabled: Boolean(getCam().vision?.enabled),
+      recordOnDetect: Boolean(visionRecordCb?.checked),
+      extendOnRetrigger: Boolean(visionExtendCb?.checked),
+    });
+    applyDisabledState(
+      visionDurPresets,
+      visionDurPresets ? visionDurPresets.querySelectorAll("button") : [],
+      states.durationPresets,
+      document.getElementById(`field-vision-dur-presets-${camId}`),
+    );
+    applyDisabledState(
+      document.getElementById(`vision-extend-row-${camId}`),
+      visionExtendCb,
+      states.extendOnRetrigger,
+    );
+    applyDisabledState(
+      document.getElementById(`field-vis-dur-${camId}`),
+      visDurInput,
+      states.recordDurationSeconds,
+    );
+    applyDisabledState(
+      document.getElementById(`field-vis-tail-${camId}`),
+      visTailInput,
+      states.extendTailSeconds,
+    );
+    applyDisabledState(
+      document.getElementById(`field-vis-maxdur-${camId}`),
+      visMaxDurInput,
+      states.maxDurationSeconds,
+    );
+  };
+
+  const syncOnvifFieldConstraints = () => {
+    const states = computeOnvifFieldStates({
+      enabled: Boolean(getCam().onvif?.enabled),
+      extendOnRetrigger: Boolean(onvifExtendCb?.checked),
+    });
+    applyDisabledState(
+      document.getElementById(`field-onvif-tail-${camId}`),
+      onvifTailInput,
+      states.extendTailSeconds,
+    );
+    applyDisabledState(
+      document.getElementById(`field-onvif-maxdur-${camId}`),
+      onvifMaxDurInput,
+      states.maxDurationSeconds,
+    );
+  };
+
+  const applyVideoModeUI = (mode) => {
+    if (videoBothBanner) videoBothBanner.classList.toggle("hidden", mode !== "both");
+    visionPane.querySelectorAll(".vision-mode-only").forEach((el) => {
+      el.classList.toggle("hidden", mode !== "vision" && mode !== "both");
+    });
+    visionPane.querySelectorAll(".onvif-mode-only").forEach((el) => {
+      el.classList.toggle("hidden", mode !== "onvif" && mode !== "both");
+    });
+    visionPane
+      .querySelectorAll(`input[name="video_mode_choice_${CSS.escape(camId)}"]`)
+      .forEach((r) => {
+        const isSel = r.value === mode;
+        r.checked = isSel;
+        const card = r.closest(".mode-choice-card");
+        if (card) card.classList.toggle("is-selected", isSel);
+      });
+  };
+
+  const refreshVideoSummary = (camObj) => {
+    updateSidebarCameraRow(camObj);
+    const pill = cameraDetailPanel.querySelector('[data-pill="vision"]');
+    if (pill) pill.textContent = summarizeVideoShort(camObj.vision, camObj.onvif);
+  };
+
+  const collectAndSaveVision = async (enabledOverride = null) => {
     setAutosaveState(camId, "saving");
     const visRecDur = Math.max(5, Number(visDurInput.value || 30));
     const visMaxDur = Math.max(visRecDur, Number(visMaxDurInput.value || 120));
     visMaxDurInput.value = String(visMaxDur);
     const payload = {
-      enabled: visionEnabledCb.checked,
-      record_on_detect: visionPane.querySelector('input[name="record_on_detect"]').checked,
+      enabled: enabledOverride !== null ? Boolean(enabledOverride) : Boolean(getCam().vision?.enabled),
+      record_on_detect: Boolean(visionRecordCb?.checked),
       classes: [...visionPane.querySelectorAll('input[name="vision_class"]:checked')].map(
         (el) => el.value,
       ),
@@ -1265,8 +1550,7 @@ function bindCameraInteractiveControls(cam) {
       record_duration_seconds: visRecDur,
       extend_tail_seconds: Number(visTailInput.value || 15),
       max_duration_seconds: visMaxDur,
-      extend_on_retrigger: visionPane.querySelector('input[name="vision_extend_on_retrigger"]')
-        .checked,
+      extend_on_retrigger: Boolean(visionExtendCb?.checked),
     };
     try {
       const res = await fetch(`/api/cameras/${encodeURIComponent(camId)}/vision`, {
@@ -1278,24 +1562,97 @@ function bindCameraInteractiveControls(cam) {
       const updatedCam = await res.json();
       const idx = loadedCameras.findIndex((c) => c.id === camId);
       if (idx !== -1) {
-        loadedCameras[idx] = { ...loadedCameras[idx], vision: updatedCam.vision };
-        updateSidebarCameraRow(loadedCameras[idx]);
+        loadedCameras[idx] = {
+          ...loadedCameras[idx],
+          vision: updatedCam.vision,
+          onvif: updatedCam.onvif ?? loadedCameras[idx].onvif,
+        };
+        refreshVideoSummary(loadedCameras[idx]);
       }
-      const pill = cameraDetailPanel.querySelector('[data-pill="vision"]');
-      if (pill) pill.textContent = summarizeVisionShort(updatedCam.vision);
       setAutosaveState(camId, "saved");
+      return true;
     } catch {
       setAutosaveState(camId, "error");
+      return false;
     }
   };
 
-  visionEnabledCb.addEventListener("change", () => {
-    const on = visionEnabledCb.checked;
-    visionPane.querySelectorAll(".vision-active-only").forEach((el) => {
-      el.classList.toggle("hidden", !on);
+  const syncOnvifPortPresets = (portVal) => {
+    visionPane
+      .querySelectorAll(`#onvif-port-presets-${CSS.escape(camId)} .preset-pill`)
+      .forEach((b) => b.classList.toggle("active", Number(b.dataset.port) === Number(portVal)));
+  };
+
+  const collectAndSaveOnvif = async (enabledOverride = null) => {
+    setAutosaveState(camId, "saving");
+    const recDur = Math.max(5, Number(onvifDurInput.value || 30));
+    const maxDur = Math.max(recDur, Number(onvifMaxDurInput.value || 120));
+    onvifMaxDurInput.value = String(maxDur);
+    const portVal = Math.min(65535, Math.max(1, Number(onvifPortInput.value || 8000)));
+    onvifPortInput.value = String(portVal);
+    syncOnvifPortPresets(portVal);
+    const payload = {
+      enabled: enabledOverride !== null ? Boolean(enabledOverride) : Boolean(getCam().onvif?.enabled),
+      port: portVal,
+      events: [...visionPane.querySelectorAll('input[name="onvif_event"]:checked')].map(
+        (el) => el.value,
+      ),
+      record_duration_seconds: recDur,
+      extend_tail_seconds: Number(onvifTailInput.value || 15),
+      max_duration_seconds: maxDur,
+      cooldown_seconds: Number(onvifCoolInput.value || 5),
+      extend_on_retrigger: Boolean(onvifExtendCb?.checked),
+    };
+    try {
+      const res = await fetch(`/api/cameras/${encodeURIComponent(camId)}/onvif`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      if (!res.ok) throw new Error("Fout bij opslaan");
+      const updatedCam = await res.json();
+      const idx = loadedCameras.findIndex((c) => c.id === camId);
+      if (idx !== -1) {
+        loadedCameras[idx] = {
+          ...loadedCameras[idx],
+          vision: updatedCam.vision ?? loadedCameras[idx].vision,
+          onvif: updatedCam.onvif,
+        };
+        refreshVideoSummary(loadedCameras[idx]);
+      }
+      setAutosaveState(camId, "saved");
+      return true;
+    } catch {
+      setAutosaveState(camId, "error");
+      return false;
+    }
+  };
+
+  visionPane
+    .querySelectorAll(`input[name="video_mode_choice_${CSS.escape(camId)}"]`)
+    .forEach((radio) => {
+      radio.addEventListener("change", async () => {
+        const nextMode = radio.value;
+        applyVideoModeUI(nextMode);
+        if (nextMode === "vision") {
+          await collectAndSaveVision(true);
+        } else if (nextMode === "onvif") {
+          await collectAndSaveOnvif(true);
+        } else {
+          if (getCam().vision?.enabled) await collectAndSaveVision(false);
+          if (getCam().onvif?.enabled) await collectAndSaveOnvif(false);
+        }
+        const cur = getCam();
+        applyVideoModeUI(
+          resolveVideoTriggerMode({
+            visionEnabled: Boolean(cur.vision?.enabled),
+            onvifEnabled: Boolean(cur.onvif?.enabled),
+          }),
+        );
+        syncVisionFieldConstraints();
+        syncOnvifFieldConstraints();
+      });
     });
-    collectAndSaveVision();
-  });
 
   visionSensSlider.addEventListener("input", () => {
     const pct = sliderToSensitivity(visionSensSlider.value);
@@ -1303,7 +1660,7 @@ function bindCameraInteractiveControls(cam) {
     showVisionSensitivity(pct, mapped.min_confidence);
     visConfInput.value = String(mapped.min_confidence);
     visMotInput.value = String(mapped.motion_threshold);
-    scheduleDebounced(`vision-sens-${camId}`, 350, collectAndSaveVision);
+    scheduleDebounced(`vision-sens-${camId}`, 350, () => collectAndSaveVision());
   });
 
   visionPane.querySelectorAll(`#vision-poll-presets-${CSS.escape(camId)} .preset-pill`).forEach((btn) => {
@@ -1333,9 +1690,14 @@ function bindCameraInteractiveControls(cam) {
     .querySelectorAll(
       'input[name="vision_class"], input[name="record_on_detect"], input[name="vision_extend_on_retrigger"]',
     )
-    .forEach((cb) => cb.addEventListener("change", collectAndSaveVision));
+    .forEach((cb) =>
+      cb.addEventListener("change", () => {
+        syncVisionFieldConstraints();
+        collectAndSaveVision();
+      }),
+    );
 
-  visionPane.querySelectorAll(".advanced-details input").forEach((inp) => {
+  visionPane.querySelectorAll(".vision-mode-only .advanced-details input").forEach((inp) => {
     inp.addEventListener("change", () => {
       if (inp.name === "min_confidence") {
         const pct = visionConfigToSensitivity({ min_confidence: inp.value });
@@ -1345,77 +1707,9 @@ function bindCameraInteractiveControls(cam) {
     });
   });
 
-  // --- 3. ONVIF Pane (Instant / Debounced Auto-Save + Probe) ---
-  const onvifPane = document.getElementById(`onvif-pane-${camId}`);
-  const onvifEnabledCb = onvifPane.querySelector('input[name="onvif_enabled"]');
-  const onvifPortInput = document.getElementById(`onvif-port-${camId}`);
-  const onvifDurInput = document.getElementById(`onvif-dur-${camId}`);
-  const onvifTailInput = document.getElementById(`onvif-tail-${camId}`);
-  const onvifMaxDurInput = document.getElementById(`onvif-maxdur-${camId}`);
-  const onvifCoolInput = document.getElementById(`onvif-cool-${camId}`);
-  const onvifTestBtn = document.getElementById(`test-onvif-${camId}`);
-  const onvifTestMsg = document.getElementById(`onvif-test-msg-${camId}`);
-  const onvifProbeDetails = document.getElementById(`onvif-probe-details-${camId}`);
+  onvifPortInput.addEventListener("change", () => collectAndSaveOnvif());
 
-  const syncOnvifPortPresets = (portVal) => {
-    onvifPane
-      .querySelectorAll(`#onvif-port-presets-${CSS.escape(camId)} .preset-pill`)
-      .forEach((b) => b.classList.toggle("active", Number(b.dataset.port) === Number(portVal)));
-  };
-
-  const collectAndSaveOnvif = async () => {
-    setAutosaveState(camId, "saving");
-    const recDur = Math.max(5, Number(onvifDurInput.value || 30));
-    const maxDur = Math.max(recDur, Number(onvifMaxDurInput.value || 120));
-    onvifMaxDurInput.value = String(maxDur);
-    const portVal = Math.min(65535, Math.max(1, Number(onvifPortInput.value || 8000)));
-    onvifPortInput.value = String(portVal);
-    syncOnvifPortPresets(portVal);
-    const payload = {
-      enabled: onvifEnabledCb.checked,
-      port: portVal,
-      events: [...onvifPane.querySelectorAll('input[name="onvif_event"]:checked')].map(
-        (el) => el.value,
-      ),
-      record_duration_seconds: recDur,
-      extend_tail_seconds: Number(onvifTailInput.value || 15),
-      max_duration_seconds: maxDur,
-      cooldown_seconds: Number(onvifCoolInput.value || 5),
-      extend_on_retrigger: onvifPane.querySelector('input[name="onvif_extend_on_retrigger"]')
-        .checked,
-    };
-    try {
-      const res = await fetch(`/api/cameras/${encodeURIComponent(camId)}/onvif`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
-      });
-      if (!res.ok) throw new Error("Fout bij opslaan");
-      const updatedCam = await res.json();
-      const idx = loadedCameras.findIndex((c) => c.id === camId);
-      if (idx !== -1) {
-        loadedCameras[idx] = { ...loadedCameras[idx], onvif: updatedCam.onvif };
-        updateSidebarCameraRow(loadedCameras[idx]);
-      }
-      const pill = cameraDetailPanel.querySelector('[data-pill="onvif"]');
-      if (pill) pill.textContent = summarizeOnvifShort(updatedCam.onvif);
-      setAutosaveState(camId, "saved");
-    } catch {
-      setAutosaveState(camId, "error");
-    }
-  };
-
-  onvifEnabledCb.addEventListener("change", () => {
-    const on = onvifEnabledCb.checked;
-    onvifPane.querySelectorAll(".onvif-active-only").forEach((el) => {
-      el.classList.toggle("hidden", !on);
-    });
-    collectAndSaveOnvif();
-  });
-
-  onvifPortInput.addEventListener("change", collectAndSaveOnvif);
-
-  onvifPane
+  visionPane
     .querySelectorAll(`#onvif-port-presets-${CSS.escape(camId)} .preset-pill`)
     .forEach((btn) => {
       btn.addEventListener("click", () => {
@@ -1425,7 +1719,7 @@ function bindCameraInteractiveControls(cam) {
       });
     });
 
-  onvifPane
+  visionPane
     .querySelectorAll(`#onvif-dur-presets-${CSS.escape(camId)} .preset-pill`)
     .forEach((btn) => {
       if (btn.dataset.custom) return;
@@ -1433,22 +1727,30 @@ function bindCameraInteractiveControls(cam) {
         onvifDurInput.value = btn.dataset.orec;
         onvifTailInput.value = btn.dataset.otail;
         onvifMaxDurInput.value = btn.dataset.omax;
-        onvifPane
+        visionPane
           .querySelectorAll(`#onvif-dur-presets-${CSS.escape(camId)} .preset-pill`)
           .forEach((b) => b.classList.toggle("active", b === btn));
         collectAndSaveOnvif();
       });
     });
 
-  onvifPane
+  visionPane
     .querySelectorAll('input[name="onvif_event"], input[name="onvif_extend_on_retrigger"]')
-    .forEach((cb) => cb.addEventListener("change", collectAndSaveOnvif));
+    .forEach((cb) =>
+      cb.addEventListener("change", () => {
+        syncOnvifFieldConstraints();
+        collectAndSaveOnvif();
+      }),
+    );
 
-  onvifPane.querySelectorAll(".advanced-details input").forEach((inp) => {
+  visionPane.querySelectorAll(".onvif-mode-only .advanced-details input").forEach((inp) => {
     inp.addEventListener("change", () => {
-      scheduleDebounced(`onvif-adv-${camId}`, 250, collectAndSaveOnvif);
+      scheduleDebounced(`onvif-adv-${camId}`, 250, () => collectAndSaveOnvif());
     });
   });
+
+  syncVisionFieldConstraints();
+  syncOnvifFieldConstraints();
 
   onvifTestBtn.addEventListener("click", async () => {
     const portVal = Math.min(65535, Math.max(1, Number(onvifPortInput.value || 8000)));
@@ -1661,8 +1963,18 @@ function paintAudioSparkline(camId, thresholdOverride = null) {
 }
 
 function paintThresholdBadge(camId, threshold) {
-  const badgeEl = document.getElementById(`audio-sens-val-${camId}`);
-  if (badgeEl && threshold != null) badgeEl.textContent = formatDbfs(threshold);
+  const autoBadgeEl = document.getElementById(`audio-sens-auto-val-${camId}`);
+  const manualBadgeEl = document.getElementById(`audio-sens-manual-val-${camId}`);
+  const audioPane = document.getElementById(`audio-pane-${camId}`);
+  const isAutoActive = audioPane
+    ? Boolean(audioPane.querySelector('.seg-mini-btn[data-auto="true"].active'))
+    : Boolean(loadedCameras.find((c) => c.id === camId)?.audio_trigger?.auto_threshold);
+  if (autoBadgeEl && isAutoActive) {
+    autoBadgeEl.textContent = threshold != null ? `Auto · ${formatDbfs(threshold)}` : "Auto";
+  }
+  if (manualBadgeEl && !isAutoActive && threshold != null) {
+    manualBadgeEl.textContent = formatDbfs(threshold);
+  }
 }
 
 /** Moves the threshold marker and label to a slider position before the server confirms it. */
@@ -1743,9 +2055,10 @@ async function loadSetupCameras() {
       const target = explicitTarget || (!mobileSettingsQuery.matches ? loadedCameras[0] : null);
       if (target) {
         selectedCameraId = target.id;
-        if (
+        if (requestedTab === "onvif") {
+          activeTab = "vision";
+        } else if (
           requestedTab === "vision" ||
-          requestedTab === "onvif" ||
           requestedTab === "connection" ||
           requestedTab === "audio"
         ) {
@@ -1753,8 +2066,7 @@ async function loadSetupCameras() {
         } else if (
           location.hash === "#triggers" &&
           target.audio_trigger.mode === "off" &&
-          target.vision &&
-          target.vision.enabled
+          ((target.vision && target.vision.enabled) || (target.onvif && target.onvif.enabled))
         ) {
           activeTab = "vision";
         } else {

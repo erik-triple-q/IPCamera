@@ -704,7 +704,9 @@ def test_html_pages_share_consistent_pwa_meta_tags(tmp_path: Path) -> None:
             assert '<meta name="theme-color" content="#06335a"' in html, route
             assert '<meta name="apple-mobile-web-app-title" content="IPCamera"' in html, route
             assert 'name="apple-mobile-web-app-status-bar-style"' in html, route
-            assert "/static/styles.css?v=68" in html, route
+            assert "/static/styles.css?v=69" in html, route
+            if route == "/settings":
+                assert "/static/settings-constraints.js?v=1" in html, route
             assert "fonts.googleapis.com" not in html, route
             assert "fonts.gstatic.com" not in html, route
             assert "<script>" not in html, route
