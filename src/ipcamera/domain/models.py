@@ -275,3 +275,4 @@ class RecordingClip:
     peak_dbfs: float
     file_path: Path
     trigger_reason: str = "audio"
+    file_size_bytes: int = 0

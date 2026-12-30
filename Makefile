@@ -1,4 +1,4 @@
-.PHONY: help install install-yamnet install-yolo test lint format check run probe-audio deploy deploy-down deploy-logs sync-pi update-pi deploy-pi clean tailscale tailscale-off tailscale-status
+.PHONY: help install install-yamnet install-yolo test test-js lint format check run probe-audio deploy deploy-down deploy-logs sync-pi update-pi deploy-pi clean tailscale tailscale-off tailscale-status
 
 COMPOSE_FILE := deploy/docker-compose.yml
 # Deployment target is read from .env (PI_HOST / PI_DIR) so hostnames stay out of git;
@@ -35,7 +35,11 @@ format: ## Format code with ruff
 	uv run ruff format src tests
 	uv run ruff check --fix src tests
 
-check: lint test ## Run all linters, type checks, and tests
+test-js: ## Run JavaScript syntax checks and node --test unit tests
+	node --check src/ipcamera/delivery/static/*.js
+	node --test tests/frontend/*.mjs
+
+check: lint test test-js ## Run all linters, type checks, and tests
 
 run: ## Start go2rtc + FastAPI dev server on :7000 (macOS local)
 	@chmod +x scripts/dev.sh

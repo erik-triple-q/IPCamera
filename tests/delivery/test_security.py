@@ -62,6 +62,7 @@ def _assert_security_headers(headers: Mapping[str, str]) -> None:
     assert headers["permissions-policy"] == "camera=(), microphone=(), geolocation=()"
     csp = headers["content-security-policy"]
     assert "script-src 'self'" in csp
+    assert "worker-src 'self'" in csp
     assert "font-src 'self'" in csp
 
 
@@ -290,6 +291,10 @@ def test_security_headers_csp_and_static_html_auth_boundary(tmp_path: Path) -> N
         offline = client.get("/static/offline.html")
         assert offline.status_code == 200
         _assert_security_headers(offline.headers)
+
+        worker = client.get("/static/pip-worker.js")
+        assert worker.status_code == 200
+        _assert_security_headers(worker.headers)
 
         for name in ("index", "settings", "recordings", "info"):
             resp = client.get(f"/static/{name}.html", follow_redirects=False)

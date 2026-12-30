@@ -375,6 +375,7 @@ class ClipOut(BaseModel):
     video_url: str
     proxy_status: Literal["none", "building", "ready"] = "none"
     proxy_size_bytes: int | None = None
+    file_size_bytes: int = 0
 
     @classmethod
     def from_domain(
@@ -395,6 +396,7 @@ class ClipOut(BaseModel):
             video_url=f"/api/clips/{clip.id}/video",
             proxy_status=proxy_status,
             proxy_size_bytes=proxy_size_bytes,
+            file_size_bytes=clip.file_size_bytes,
         )
 
 

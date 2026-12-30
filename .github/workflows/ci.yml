@@ -37,7 +37,9 @@ jobs:
           node --check src/ipcamera/delivery/static/*.js
 
       - name: Run tests
-        run: uv run pytest
+        run: |
+          uv run pytest
+          node --test tests/frontend/*.mjs
 
       - name: Audit dependencies
         run: |

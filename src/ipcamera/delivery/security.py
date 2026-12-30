@@ -13,6 +13,7 @@ from ipcamera.delivery.schemas import parse_rtsp_url
 CSP_POLICY = (
     "default-src 'self'; "
     "script-src 'self'; "
+    "worker-src 'self'; "
     "style-src 'self' 'unsafe-inline'; "
     "img-src 'self' data: blob:; "
     "media-src 'self' blob:; "

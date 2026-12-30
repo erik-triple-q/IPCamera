@@ -469,6 +469,7 @@ class SqliteStorage:
 
     @staticmethod
     def _row_to_clip(row: sqlite3.Row) -> RecordingClip:
+        size = int(row["file_size_bytes"]) if "file_size_bytes" in row.keys() else 0  # noqa: SIM118
         return RecordingClip(
             id=str(row["id"]),
             camera_id=str(row["camera_id"]),
@@ -477,4 +478,5 @@ class SqliteStorage:
             peak_dbfs=float(row["peak_dbfs"]),
             file_path=Path(str(row["file_path"])),
             trigger_reason=str(row["trigger_reason"]),
+            file_size_bytes=size,
         )
