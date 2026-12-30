@@ -205,6 +205,19 @@ class SnapshotSource(Protocol):
         ...
 
 
+class VideoFrameSource(Protocol):
+    """Yields periodic JPEG frames from a camera's video stream."""
+
+    def stream_frames(
+        self,
+        stream_name: str,
+        *,
+        poll_interval_seconds: float = 1.0,
+    ) -> AsyncIterator[bytes]:
+        """Yield consecutive JPEG frames sampled at ``1 / poll_interval_seconds`` FPS."""
+        ...
+
+
 class BufferLivenessSource(Protocol):
     """Reports whether a camera's rolling pre-roll buffer is actively receiving video."""
 

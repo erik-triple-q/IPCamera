@@ -35,6 +35,7 @@ from ipcamera.infrastructure.camera_config import YamlCameraRepository
 from ipcamera.infrastructure.clip_transcoder import ClipTranscoder
 from ipcamera.infrastructure.clock import SystemClock
 from ipcamera.infrastructure.ffmpeg_audio import FfmpegAudioSource
+from ipcamera.infrastructure.ffmpeg_frames import FfmpegFrameSource
 from ipcamera.infrastructure.ffmpeg_recorder import FfmpegClipRecorder
 from ipcamera.infrastructure.go2rtc import Go2RtcClient
 from ipcamera.infrastructure.hw_encoders import detect_hardware_encoding
@@ -174,6 +175,7 @@ def create_app(
         rtsp_port=cfg.go2rtc_rtsp_port,
     )
     audio_source = FfmpegAudioSource(rtsp_port=cfg.go2rtc_rtsp_port)
+    frame_source = FfmpegFrameSource(rtsp_port=cfg.go2rtc_rtsp_port)
     recorder = FfmpegClipRecorder(
         recordings_dir=cfg.recordings_dir,
         clock=clock,
@@ -208,6 +210,7 @@ def create_app(
         clip_repo=storage,
         on_status=broadcaster.publish_vision,
         notifier=notifier,
+        frame_source=frame_source,
     )
     health_monitor = CameraHealthMonitorService(
         clock=clock,

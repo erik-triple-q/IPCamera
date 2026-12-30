@@ -558,3 +558,84 @@ async def test_vision_does_not_extend_when_extend_on_retrigger_is_false() -> Non
     clock.advance(5.0)
     await service.process_snapshot(cam, frame_a)
     assert recorder.stopped == ["cam_noext"]
+
+
+async def test_vision_monitor_uses_frame_source_stream_and_handles_eof_and_stop() -> None:
+    from collections.abc import AsyncIterator
+
+    clock = FakeClock(datetime(2026, 12, 30, 14, 0, 0, tzinfo=UTC))
+    frame_a = _make_jpeg((50, 50, 50))
+    frame_b = _make_jpeg((210, 210, 210))
+    calls: list[tuple[str, float]] = []
+    stream_done = asyncio.Event()
+
+    class _FakeFrameSource:
+        def __init__(self) -> None:
+            self._attempt = 0
+
+        async def stream_frames(
+            self,
+            stream_name: str,
+            *,
+            poll_interval_seconds: float = 1.0,
+        ) -> AsyncIterator[bytes]:
+            calls.append((stream_name, poll_interval_seconds))
+            self._attempt += 1
+            if self._attempt == 1:
+                yield frame_a
+                clock.advance(31.0)
+                yield frame_b
+                stream_done.set()
+            else:
+                await asyncio.Event().wait()
+
+    detector = FakeVisionDetector(
+        [
+            VisionDetection(
+                label="person",
+                confidence=0.88,
+                category=VisionClass.PERSON,
+                bbox=BoundingBox(0.2, 0.2, 0.5, 0.8),
+            )
+        ]
+    )
+    recorder = FakeRecorder()
+    clip_repo = FakeClipRepo()
+    service = VisionMonitorService(
+        clock=clock,
+        snapshot_source=FakeSnapshotSource(),
+        frame_source=_FakeFrameSource(),
+        detector=detector,
+        recorder=recorder,
+        clip_repo=clip_repo,
+    )
+    cam = Camera(
+        id="cam_stream",
+        name="Voordeur",
+        vendor="generic",
+        model="Bullet-4MP",
+        rtsp_url="rtsp://example/main",
+        sub_rtsp_url="rtsp://example/sub",
+        vision=VisionConfig(
+            enabled=True,
+            classes=[VisionClass.PERSON],
+            motion_threshold=0.0,
+            min_consecutive_frames=1,
+            poll_interval_seconds=1.5,
+            record_on_detect=True,
+            record_duration_seconds=30.0,
+            extend_on_retrigger=False,
+        ),
+    )
+
+    service.start_camera(cam)
+    await asyncio.wait_for(stream_done.wait(), timeout=2.0)
+    await asyncio.sleep(0.05)
+
+    assert calls == [("cam_stream_sub", 1.5)]
+    assert recorder.started == [("cam_stream", "person")]
+    assert recorder.stopped == ["cam_stream"]
+    assert len(clip_repo.saved) == 1
+
+    await service.stop_camera("cam_stream")
+    assert "cam_stream" not in service._tasks

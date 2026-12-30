@@ -15,6 +15,7 @@ from ipcamera.application.ports import (
     Clock,
     Notifier,
     SnapshotSource,
+    VideoFrameSource,
     VisionDetector,
 )
 from ipcamera.application.task_utils import BackgroundTaskGroup
@@ -26,6 +27,7 @@ logger = logging.getLogger(__name__)
 
 
 _RECORDER_HOLDER = "vision"
+_STREAM_RETRY_SECONDS = 3.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -55,9 +57,11 @@ class VisionMonitorService:
         clip_repo: ClipRepository | None = None,
         on_status: Callable[[VisionStatusEvent], None] | None = None,
         notifier: Notifier | None = None,
+        frame_source: VideoFrameSource | None = None,
     ) -> None:
         self._clock = clock
         self._snapshot_source = snapshot_source
+        self._frame_source = frame_source
         self._detector = detector
         self._recorder = recorder
         self._clip_repo = clip_repo
@@ -132,6 +136,9 @@ class VisionMonitorService:
         await self._bg_tasks.cancel_all()
 
     async def _run_camera_loop(self, camera_id: str) -> None:
+        if self._frame_source is not None:
+            await self._run_stream_loop(camera_id, self._frame_source)
+            return
         while True:
             camera = self._cameras.get(camera_id)
             if camera is None or not camera.enabled or not camera.vision.enabled:
@@ -150,6 +157,41 @@ class VisionMonitorService:
             except Exception:
                 logger.exception("Vision poll error for camera %s", camera_id)
             await asyncio.sleep(camera.vision.poll_interval_seconds)
+
+    async def _run_stream_loop(
+        self,
+        camera_id: str,
+        frame_source: VideoFrameSource,
+    ) -> None:
+        while True:
+            camera = self._cameras.get(camera_id)
+            if camera is None or not camera.enabled or not camera.vision.enabled:
+                return
+            stream_name = f"{camera.id}_sub" if camera.sub_rtsp_url else camera.id
+            try:
+                async for jpeg in frame_source.stream_frames(
+                    stream_name,
+                    poll_interval_seconds=camera.vision.poll_interval_seconds,
+                ):
+                    current = self._cameras.get(camera_id)
+                    if current is None or not current.enabled or not current.vision.enabled:
+                        return
+                    await self.process_snapshot(current, jpeg)
+                now = self._clock.now()
+                await self._maybe_stop_recording(camera_id, now)
+                self._emit_status(camera_id, now, [])
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.exception(
+                    "Vision stream error for camera %s; retrying in %.0fs",
+                    camera_id,
+                    _STREAM_RETRY_SECONDS,
+                )
+                now = self._clock.now()
+                await self._maybe_stop_recording(camera_id, now)
+                self._emit_status(camera_id, now, [])
+            await asyncio.sleep(_STREAM_RETRY_SECONDS)
 
     async def process_snapshot(self, camera: Camera, jpeg_bytes: bytes) -> list[VisionDetection]:
         """Evaluate a JPEG snapshot through motion gate and YOLO detector."""
