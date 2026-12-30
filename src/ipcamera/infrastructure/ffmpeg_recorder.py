@@ -48,6 +48,9 @@ _BUFFER_RESTART_MAX_BACKOFF_SECONDS = 60.0
 _BUFFER_HEALTHY_AFTER_SECONDS = 60.0
 
 
+AUDIO_RESAMPLE_FILTER = "aresample=async=1000:min_comp=0.5:min_hard_comp=1.5:first_pts=0"
+
+
 def build_audio_args(
     settings: RecordingAudioSettings,
     *,
@@ -61,7 +64,7 @@ def build_audio_args(
         return ("-c:a", "copy")
     args: list[str] = [
         "-af",
-        "aresample=async=1:first_pts=0",
+        AUDIO_RESAMPLE_FILTER,
         "-c:a",
         "aac",
         "-ar",
@@ -81,6 +84,7 @@ class _PreRollBuffer:
     buffer_dir: Path
     process: asyncio.subprocess.Process
     audio_mode: str = "resample"
+    audio_args: tuple[str, ...] = ()
     recording: BufferedRecording | None = None
     janitor_task: asyncio.Task[None] | None = None
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
@@ -168,8 +172,23 @@ class FfmpegClipRecorder:
         self._auto_modes[camera_id] = mode
 
     async def apply_auto_audio_mode(self, camera_id: str, mode: str) -> None:
-        """Store probed audio mode; buffer always copies raw streams so no restart is needed."""
+        """Store probed audio mode and restart an idle buffer when its audio args change."""
         self.set_auto_audio_mode(camera_id, mode)
+        await self._restart_idle_buffer_if_audio_changed(camera_id)
+
+    async def refresh_buffers(self) -> None:
+        """Restart idle pre-roll buffers whose effective audio encoding args changed."""
+        for camera_id in list(self._buffers):
+            await self._restart_idle_buffer_if_audio_changed(camera_id)
+
+    async def _restart_idle_buffer_if_audio_changed(self, camera_id: str) -> None:
+        buf = self._buffers.get(camera_id)
+        if buf is None or buf.recording is not None:
+            return
+        expected_mode = self.effective_audio_mode(camera_id)
+        expected_args = self._buffer_audio_args(camera_id)
+        if (buf.audio_mode, buf.audio_args) != (expected_mode, expected_args):
+            await self.start_buffer(camera_id, buf.pre_roll_seconds)
 
     def active_clip_ids(self) -> set[str]:
         """Return IDs of clips being recorded right now (their temp files must survive)."""
@@ -239,6 +258,24 @@ class FfmpegClipRecorder:
         camera_mode = "resample" if effective == "aac" else effective
         return build_audio_args(settings, camera_mode=camera_mode)
 
+    def _buffer_audio_args(self, camera_id: str) -> tuple[str, ...]:
+        """Build pre-roll buffer audio args: copy native AAC, encode non-AAC cleanly."""
+        effective = self.effective_audio_mode(camera_id)
+        if effective == "off":
+            return ("-an",)
+        if effective == "copy":
+            # Some RTSP AAC cameras omit AV_PKT_FLAG_KEY on audio packets; copy them anyway.
+            return ("-c:a", "copy", "-copyinkf:a")
+        return build_audio_args(self.recording_audio_settings(), camera_mode="resample")
+
+    def _concat_audio_args(
+        self, camera_id: str
+    ) -> tuple[tuple[str, ...], tuple[str, ...] | None]:
+        """Copy pre-encoded buffer audio losslessly; fall back to AAC for legacy raw segments."""
+        if self.effective_audio_mode(camera_id) == "off":
+            return (("-an",), None)
+        return (("-c:a", "copy"), self._aac_fallback_args())
+
     async def start_buffer(self, camera_id: str, pre_roll_seconds: float) -> None:
         """Start a rolling pre-roll segment buffer in RAM/temp storage."""
         await self.stop_buffer(camera_id)
@@ -250,6 +287,7 @@ class FfmpegClipRecorder:
         await asyncio.to_thread(cam_buf.mkdir, parents=True, exist_ok=True)
 
         active_audio_mode = self.effective_audio_mode(camera_id)
+        active_audio_args = self._buffer_audio_args(camera_id)
         proc = await self._spawn_buffer_process(camera_id, cam_buf, 0)
         buf = _PreRollBuffer(
             camera_id=camera_id,
@@ -257,6 +295,7 @@ class FfmpegClipRecorder:
             buffer_dir=cam_buf,
             process=proc,
             audio_mode=active_audio_mode,
+            audio_args=active_audio_args,
             stderr=StderrTail(proc, f"preroll-{camera_id}"),
             spawned_at=asyncio.get_running_loop().time(),
         )
@@ -287,10 +326,9 @@ class FfmpegClipRecorder:
             "0:v:0",
             "-map",
             "0:a:0?",
-            "-c",
+            "-c:v",
             "copy",
-            # Some RTSP AAC cameras omit AV_PKT_FLAG_KEY on audio packets; copy them anyway.
-            "-copyinkf:a",
+            *self._buffer_audio_args(camera_id),
             "-avoid_negative_ts",
             "make_zero",
             "-f",
@@ -334,6 +372,8 @@ class FfmpegClipRecorder:
         if buf.recording is not None:
             buf.recording.next_index = max(buf.recording.next_index, start_number)
         await asyncio.to_thread(buf.buffer_dir.mkdir, parents=True, exist_ok=True)
+        buf.audio_mode = self.effective_audio_mode(buf.camera_id)
+        buf.audio_args = self._buffer_audio_args(buf.camera_id)
         buf.process = await self._spawn_buffer_process(buf.camera_id, buf.buffer_dir, start_number)
         buf.stderr = StderrTail(buf.process, f"preroll-{buf.camera_id}")
         buf.spawned_at = now
@@ -438,6 +478,7 @@ class FfmpegClipRecorder:
         final_path = cam_dir / f"{clip_id}.mp4"
         rtsp_url = f"rtsp://{self._rtsp_host}:{self._rtsp_port}/{stream_name or camera_id}"
 
+        copyinkf_args = ("-copyinkf:a",) if self.effective_audio_mode(camera_id) == "copy" else ()
         segment_prefix = f".{clip_id}_part_"
         if segmented:
             assert segment_seconds is not None
@@ -452,7 +493,7 @@ class FfmpegClipRecorder:
                 "-map",
                 "0:a:0?",
                 *self._video_copy_args(camera_id),
-                "-copyinkf:a",
+                *copyinkf_args,
                 *self._audio_args(camera_id),
                 "-avoid_negative_ts",
                 "make_zero",
@@ -480,7 +521,7 @@ class FfmpegClipRecorder:
                 "-map",
                 "0:a:0?",
                 *self._video_copy_args(camera_id),
-                "-copyinkf:a",
+                *copyinkf_args,
                 *self._audio_args(camera_id),
                 "-avoid_negative_ts",
                 "make_zero",
@@ -689,11 +730,12 @@ class FfmpegClipRecorder:
             await self._harvest(buf, include_newest=buf.process.returncode is not None)
             buf.recording = None
 
+        audio_args, fallback_audio_args = self._concat_audio_args(camera_id)
         ok = await concat_parts(
             recording.parts,
             recording.final_path,
-            audio_args=self._audio_args(camera_id),
-            fallback_audio_args=self._aac_fallback_args(),
+            audio_args=audio_args,
+            fallback_audio_args=fallback_audio_args,
         )
         await asyncio.to_thread(shutil.rmtree, recording.parts_dir, True)
         if recording.disk_parts_dir is not None and recording.disk_parts_dir != recording.parts_dir:
@@ -792,11 +834,12 @@ class FfmpegClipRecorder:
             recording.started_at = now
             recording.final_path = chunk_path.parent / f"{next_id}.mp4"
 
+        audio_args, fallback_audio_args = self._concat_audio_args(buf.camera_id)
         ok = await concat_parts(
             parts,
             chunk_path,
-            audio_args=self._audio_args(buf.camera_id),
-            fallback_audio_args=self._aac_fallback_args(),
+            audio_args=audio_args,
+            fallback_audio_args=fallback_audio_args,
         )
         for part in parts:
             await asyncio.to_thread(part.unlink, missing_ok=True)

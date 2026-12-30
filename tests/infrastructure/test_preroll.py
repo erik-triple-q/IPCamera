@@ -9,6 +9,7 @@ import pytest
 from ipcamera.domain.models import RecordingAudioSettings, RecordingClip
 from ipcamera.infrastructure.clock import SystemClock
 from ipcamera.infrastructure.ffmpeg_recorder import (
+    AUDIO_RESAMPLE_FILTER,
     FfmpegClipRecorder,
     _ActiveRecording,
     _PreRollBuffer,
@@ -117,7 +118,7 @@ def test_audio_args_respects_global_settings_and_camera_overrides(tmp_path: Path
     assert rec._audio_args("cam_front") == ("-c:a", "copy")
     expected_default_aac = (
         "-af",
-        "aresample=async=1:first_pts=0",
+        AUDIO_RESAMPLE_FILTER,
         "-c:a",
         "aac",
         "-ar",
@@ -145,7 +146,7 @@ def test_audio_args_respects_global_settings_and_camera_overrides(tmp_path: Path
     cfg[0] = RecordingAudioSettings(mode="aac", sample_rate=24000, bitrate="96k")
     assert rec._audio_args("unknown") == (
         "-af",
-        "aresample=async=1:first_pts=0",
+        AUDIO_RESAMPLE_FILTER,
         "-c:a",
         "aac",
         "-ar",
@@ -334,8 +335,121 @@ async def test_spawn_buffer_process_passes_copyinkf_for_audio_only(
         clock=SystemClock(),
         preroll_dir=tmp_path / "preroll",
     )
+    rec.set_auto_audio_mode("cam1", "copy")
     proc = await rec._spawn_buffer_process("cam1", tmp_path, 0)
     await proc.wait()
 
+    assert "-c:v" in captured
+    assert "-c:a" in captured
     assert "-copyinkf:a" in captured
     assert "-copyinkf" not in captured
+
+
+async def test_spawn_buffer_process_encodes_non_aac_and_mutes_off_mode(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[list[str]] = []
+    orig_exec = asyncio.create_subprocess_exec
+
+    async def _fake_exec(*args: object, **_kwargs: object) -> asyncio.subprocess.Process:
+        calls.append([str(a) for a in args])
+        return await orig_exec("true")
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", _fake_exec)
+    modes = {"cam_g711": "auto", "cam_off": "off"}
+    rec = FfmpegClipRecorder(
+        recordings_dir=tmp_path / "recordings",
+        clock=SystemClock(),
+        preroll_dir=tmp_path / "preroll",
+        audio_mode_for=lambda cid: modes.get(cid, "auto"),
+    )
+    rec.set_auto_audio_mode("cam_g711", "resample")
+
+    p1 = await rec._spawn_buffer_process("cam_g711", tmp_path, 0)
+    await p1.wait()
+    p2 = await rec._spawn_buffer_process("cam_off", tmp_path, 0)
+    await p2.wait()
+
+    assert AUDIO_RESAMPLE_FILTER in calls[0]
+    assert "-c:a" in calls[0] and calls[0][calls[0].index("-c:a") + 1] == "aac"
+    assert "-copyinkf:a" not in calls[0]
+    assert "-an" in calls[1]
+    assert "-c:a" not in calls[1]
+    assert "-copyinkf:a" not in calls[1]
+
+
+async def test_apply_auto_audio_mode_and_refresh_buffers_restart_only_idle_changed_buffers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    restarted: list[tuple[str, float]] = []
+    cfg = [RecordingAudioSettings(mode="aac", sample_rate=16000, bitrate="64k")]
+    rec = FfmpegClipRecorder(
+        recordings_dir=tmp_path / "recordings",
+        clock=SystemClock(),
+        preroll_dir=tmp_path / "preroll",
+        recording_audio_for=lambda: cfg[0],
+    )
+
+    async def _fake_start(camera_id: str, pre_roll_seconds: float) -> None:
+        restarted.append((camera_id, pre_roll_seconds))
+        proc = await _dummy_proc()
+        await proc.wait()
+        rec._buffers[camera_id] = _PreRollBuffer(
+            camera_id=camera_id,
+            pre_roll_seconds=pre_roll_seconds,
+            buffer_dir=tmp_path / camera_id,
+            process=proc,
+            audio_mode=rec.effective_audio_mode(camera_id),
+            audio_args=rec._buffer_audio_args(camera_id),
+        )
+
+    monkeypatch.setattr(rec, "start_buffer", _fake_start)
+
+    rec.set_auto_audio_mode("idle_cam", "resample")
+    rec.set_auto_audio_mode("busy_cam", "resample")
+    p_idle = await _dummy_proc()
+    await p_idle.wait()
+    p_busy = await _dummy_proc()
+    await p_busy.wait()
+
+    rec._buffers["idle_cam"] = _PreRollBuffer(
+        camera_id="idle_cam",
+        pre_roll_seconds=5.0,
+        buffer_dir=tmp_path / "idle_cam",
+        process=p_idle,
+        audio_mode=rec.effective_audio_mode("idle_cam"),
+        audio_args=rec._buffer_audio_args("idle_cam"),
+    )
+    rec._buffers["busy_cam"] = _PreRollBuffer(
+        camera_id="busy_cam",
+        pre_roll_seconds=5.0,
+        buffer_dir=tmp_path / "busy_cam",
+        process=p_busy,
+        audio_mode=rec.effective_audio_mode("busy_cam"),
+        audio_args=rec._buffer_audio_args("busy_cam"),
+        recording=BufferedRecording(
+            clip_id="clip1",
+            started_at=datetime.now(UTC),
+            trigger_reason="manual",
+            final_path=tmp_path / "clip1.mp4",
+            parts_dir=tmp_path / "parts",
+            next_index=0,
+        ),
+    )
+
+    # Unchanged mode does not restart idle buffer.
+    await rec.apply_auto_audio_mode("idle_cam", "resample")
+    assert restarted == []
+
+    # Active buffer must not be restarted even when mode changes.
+    await rec.apply_auto_audio_mode("busy_cam", "copy")
+    assert restarted == []
+
+    # Changing global bitrate restarts only the idle AAC buffer.
+    cfg[0] = RecordingAudioSettings(mode="aac", sample_rate=16000, bitrate="96k")
+    await rec.refresh_buffers()
+    assert restarted == [("idle_cam", 5.0)]
+
+    # Switching idle camera from AAC to native copy restarts it.
+    await rec.apply_auto_audio_mode("idle_cam", "copy")
+    assert restarted == [("idle_cam", 5.0), ("idle_cam", 5.0)]

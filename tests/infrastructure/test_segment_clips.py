@@ -590,3 +590,87 @@ async def test_concat_parts_preserves_non_keyframe_aac_audio_when_copying(
                     val = field.split("=", 1)[1].strip()
                     audio_packets = int(val) if val.isdigit() else 0
     assert audio_packets >= 10
+
+
+async def test_bursty_backwards_g711_audio_in_preroll_produces_gap_free_aac_clip(
+    tmp_path: Path,
+) -> None:
+    from ipcamera.domain.models import RecordingAudioSettings
+    from ipcamera.infrastructure.ffmpeg_recorder import AUDIO_RESAMPLE_FILTER, build_audio_args
+
+    src = tmp_path / "src.mkv"
+    parts_dir = tmp_path / "bursty_parts"
+    await asyncio.to_thread(parts_dir.mkdir)
+    await _run(
+        "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+        "-f", "lavfi", "-i", "testsrc2=size=160x120:rate=15",
+        "-f", "lavfi", "-i", "sine=f=440:r=8000",
+        "-t", "6",
+        "-c:v", "libx264", "-pix_fmt", "yuv420p", "-g", "30", "-keyint_min", "30",
+        "-sc_threshold", "0", "-bf", "0",
+        "-c:a", "pcm_mulaw", "-ar", "8000", "-ac", "1",
+        str(src),
+    )  # fmt: skip
+
+    # Simulate Foscam C1 bursty 4-packet groups with duplicate and -7ms backwards PTS.
+    c1_sim = (
+        "asetnsamples=480,"
+        "asetpts='(floor(N/1920)*0.24-eq(mod(floor(N/480)\\,4)\\,3)*0.007)/TB'"
+    )
+    await _run(
+        "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+        "-i", str(src),
+        "-map", "0:v:0", "-map", "0:a:0",
+        "-c:v", "copy",
+        "-af", f"{c1_sim},{AUDIO_RESAMPLE_FILTER}",
+        "-c:a", "aac", "-ar", "16000", "-ac", "1", "-b:a", "64k",
+        "-avoid_negative_ts", "make_zero",
+        "-f", "segment", "-segment_time", "2", "-reset_timestamps", "1",
+        "-segment_format", "matroska",
+        str(parts_dir / "seg_%08d.mkv"),
+    )  # fmt: skip
+
+    parts = sorted(await asyncio.to_thread(lambda: list(parts_dir.glob("seg_*.mkv"))))
+    final = tmp_path / "c1_clean.mp4"
+    ok = await concat_parts(
+        parts,
+        final,
+        audio_args=("-c:a", "copy"),
+        fallback_audio_args=build_audio_args(RecordingAudioSettings()),
+    )
+    assert ok is True
+
+    probe = await _run(
+        "ffprobe", "-v", "error",
+        "-show_entries", "stream=codec_type,codec_name,sample_rate,channels,duration",
+        "-of", "compact", str(final),
+    )  # fmt: skip
+    lines = probe.decode(errors="replace").splitlines()
+    video_dur = 0.0
+    audio_dur = 0.0
+    audio_ok = False
+    for line in lines:
+        fields = dict(part.split("=", 1) for part in line.split("|") if "=" in part)
+        if fields.get("codec_type") == "video":
+            video_dur = float(fields.get("duration", "0"))
+        elif fields.get("codec_type") == "audio":
+            audio_dur = float(fields.get("duration", "0"))
+            audio_ok = (
+                fields.get("codec_name") == "aac"
+                and fields.get("sample_rate") == "16000"
+                and fields.get("channels") == "1"
+            )
+    assert audio_ok is True
+    assert 4.5 <= video_dur <= 7.5
+    assert 4.5 <= audio_dur <= 7.5
+
+    sil_proc = await asyncio.create_subprocess_exec(
+        "ffmpeg", "-hide_banner", "-i", str(final),
+        "-af", "silencedetect=n=-40dB:d=0.10",
+        "-f", "null", "-",
+        stdin=asyncio.subprocess.DEVNULL,
+        stdout=asyncio.subprocess.DEVNULL,
+        stderr=asyncio.subprocess.PIPE,
+    )  # fmt: skip
+    _, sil_stderr = await sil_proc.communicate()
+    assert "silence_duration" not in sil_stderr.decode(errors="replace")

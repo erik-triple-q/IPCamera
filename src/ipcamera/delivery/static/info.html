@@ -117,7 +117,7 @@
       </div>
       <dl class="info-glossary">
         <dt>Opname-audio (Instellingen → Systeem)</dt>
-        <dd>De pre-roll buffer slaat beeld en geluid ongewijzigd op (Matroska). Bij het samenvoegen van een clip wordt audio standaard één keer schoon naar <strong>AAC (16 kHz mono, 64 kbps)</strong> omgezet — zonder naden op segmentgrenzen en zonder jitter van camera-timestamps. Sample rate, bitrate en optionele async-sync zijn aanpasbaar onder <strong>Instellingen → Opname-audio</strong>.</dd>
+        <dd>Camera's met native AAC worden zonder CPU-belasting gekopieerd. Niet-AAC camera-audio (zoals G.711/μ-law) wordt al in de pre-roll buffer eenmalig vloeiend naar <strong>AAC (16 kHz mono, 64 kbps)</strong> omgezet met jitter-tolerante synchronisatie, waarna het samenvoegen van een clip verliesloos kopieert. Sample rate en bitrate zijn aanpasbaar onder <strong>Instellingen → Opname-audio</strong>.</dd>
 
         <dt>AAC vs. G.711 (pcm_mulaw / pcm_alaw)</dt>
         <dd><strong>AAC</strong> is een moderne, heldere audiocodec die elke browser direct kan afspelen. <strong>G.711 (PCMU/PCMA)</strong> is een oude telefooncodec (max. 8 kHz): alles boven 4 kHz ontbreekt, waardoor geluid dof of blikkerig klinkt. Kun je in de webinterface van je camera zelf voor AAC kiezen, dan geeft dat het grootste kwaliteitsverschil.</dd>
@@ -125,8 +125,8 @@
         <dt>Sample rate (Hz) &amp; Bitrate (kbps)</dt>
         <dd>De <strong>sample rate</strong> (bijv. 8.000 Hz, 16.000 Hz of 48.000 Hz) bepaalt hoeveel geluidsmetingen per seconde worden vastgelegd (en dus hoe hoog de maximale toonhoogte is). De <strong>bitrate</strong> (bijv. 128 kbps) bepaalt hoeveel data per seconde gebruikt wordt voor compressie.</dd>
 
-        <dt>Async resampling (aresample=async=1)</dt>
-        <dd>IP-camera's sturen audio-tijdstempels via RTSP vaak onregelmatig door. Async resampling vult mini-gaatjes aan en trekt timing glad zodat opnames niet schokkerig of tikkend klinken.</dd>
+        <dt>Async resampling (aresample)</dt>
+        <dd>IP-camera's sturen audio-tijdstempels via RTSP soms in bursts of met kleine sprongen terug. De jitter-tolerante <code>aresample</code>-instelling vangt dat op in de pre-roll buffer zonder gaten te hakken, zodat opnames vloeiend klinken.</dd>
 
         <dt>H.264 vs. H.265 (HEVC)</dt>
         <dd><strong>H.264</strong> wordt door alle browsers ondersteund. <strong>H.265 (HEVC)</strong> bespaart bandbreedte en wordt altijd zonder omzetting opgenomen. Safari en Chrome/Edge met hardware-decodering tonen HEVC direct; andere browsers krijgen automatisch de sub-stream of, alleen zolang ze kijken, een H.264-omzetting. Opnames worden voor zulke browsers bij het afspelen omgezet.</dd>

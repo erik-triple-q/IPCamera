@@ -305,6 +305,7 @@ def build_router(ctx: AppContext) -> APIRouter:
         )
         await asyncio.to_thread(ctx.storage.save_recording_audio_settings, updated)
         ctx.recording_audio = updated
+        await ctx.recorder.refresh_buffers()
         return RecordingAudioSettingsOut.from_domain(updated)
 
     @router.get("/api/setup/storage", response_model=StorageSettingsOut)
