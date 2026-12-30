@@ -18,7 +18,7 @@ Sprint-based action backlog sorted by priority (`P0` critical, `P1` high, `P2` m
 
 ## Sprint 3 — Operations, Storage & Notifications (Backlog)
 
-- [ ] `P1` **SSH Key & Unattended `make update-pi`** — Document SSH key auth (`PI_HOST` in `.env`) and document SSD/NVMe mount for `./recordings` and `./data`.
+- [x] `P1` **SSH Key & Unattended `make update-pi`** — Document SSH key auth (`PI_HOST` in `.env`) and document SSD/NVMe mount for `./recordings` and `./data`.
 - [x] `P2` **Webhook / Push Notifications** — Optional alerts with snapshot via ntfy, Telegram, SMTP or webhook, sent only when a new recording actually starts (audio, vision or manual).
 - [x] `P2` **Camera Offline Notification** — Send an alert through the existing notifier when a camera stream becomes unreachable (and when it recovers).
 - [x] `P2` **Low-Disk Cleanup** — Configurable minimum free disk percentage with hysteresis buffer, oldest-first purge (optionally skipping manual clips) and a notification when clips are removed.
