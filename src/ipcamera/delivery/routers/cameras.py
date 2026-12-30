@@ -76,10 +76,16 @@ def build_router(ctx: AppContext) -> APIRouter:
             new_vision = type(cam.vision).model_validate(merged)
         except ValidationError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
-        updated_cam = cam.model_copy(update={"vision": new_vision})
+        disable_onvif = new_vision.enabled and cam.onvif.enabled
+        update_fields: dict[str, object] = {"vision": new_vision}
+        if disable_onvif:
+            update_fields["onvif"] = cam.onvif.model_copy(update={"enabled": False})
+        updated_cam = cam.model_copy(update=update_fields)
         await asyncio.to_thread(ctx.camera_repo.upsert, updated_cam)
         if ctx.start_monitor:
             await ctx.vision_monitor.restart_camera(updated_cam)
+            if disable_onvif:
+                await ctx.onvif_monitor.restart_camera(updated_cam)
         snap = ctx.health_monitor.snapshot(camera_id)
         return CameraOut.from_domain(
             updated_cam,
@@ -98,10 +104,16 @@ def build_router(ctx: AppContext) -> APIRouter:
             new_onvif = type(cam.onvif).model_validate(merged)
         except ValidationError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
-        updated_cam = cam.model_copy(update={"onvif": new_onvif})
+        disable_vision = new_onvif.enabled and cam.vision.enabled
+        update_fields: dict[str, object] = {"onvif": new_onvif}
+        if disable_vision:
+            update_fields["vision"] = cam.vision.model_copy(update={"enabled": False})
+        updated_cam = cam.model_copy(update=update_fields)
         await asyncio.to_thread(ctx.camera_repo.upsert, updated_cam)
         if ctx.start_monitor:
             await ctx.onvif_monitor.restart_camera(updated_cam)
+            if disable_vision:
+                await ctx.vision_monitor.restart_camera(updated_cam)
         snap = ctx.health_monitor.snapshot(camera_id)
         return CameraOut.from_domain(
             updated_cam,

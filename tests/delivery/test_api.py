@@ -1517,3 +1517,55 @@ def test_toggle_triggers_restarts_onvif_monitor(tmp_path: Path, monkeypatch: Mon
         res = client.patch("/api/cameras/cam_front/triggers", json={"triggers_enabled": False})
         assert res.status_code == 200
         assert ("cam_front", False) in restarted
+
+
+def test_vision_and_onvif_are_mutually_exclusive_on_patch(
+    tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    events: list[tuple[str, bool, bool]] = []
+
+    async def _rec_vision(cam: Camera) -> None:
+        events.append(("vision", cam.vision.enabled, cam.onvif.enabled))
+
+    async def _rec_onvif(cam: Camera) -> None:
+        events.append(("onvif", cam.vision.enabled, cam.onvif.enabled))
+
+    with _make_client(tmp_path) as client:
+        ctx = client.app.state.ctx  # type: ignore[attr-defined]
+        res_v = client.patch("/api/cameras/cam_front/vision", json={"enabled": True})
+        assert res_v.status_code == 200
+        assert res_v.json()["vision"]["enabled"] is True
+        assert res_v.json()["onvif"]["enabled"] is False
+
+        # Updating a non-enabling field on disabled ONVIF must leave Vision active.
+        res_port = client.patch("/api/cameras/cam_front/onvif", json={"port": 888})
+        assert res_port.status_code == 200
+        assert res_port.json()["vision"]["enabled"] is True
+        assert res_port.json()["onvif"]["enabled"] is False
+
+        ctx.start_monitor = True
+        monkeypatch.setattr(ctx.vision_monitor, "restart_camera", _rec_vision)
+        monkeypatch.setattr(ctx.onvif_monitor, "restart_camera", _rec_onvif)
+
+        res_o = client.patch("/api/cameras/cam_front/onvif", json={"enabled": True})
+        assert res_o.status_code == 200
+        assert res_o.json()["onvif"]["enabled"] is True
+        assert res_o.json()["vision"]["enabled"] is False
+        stored_after_onvif = ctx.camera_repo.get("cam_front")
+        assert stored_after_onvif is not None
+        assert stored_after_onvif.onvif.enabled is True
+        assert stored_after_onvif.vision.enabled is False
+        assert ("vision", False, True) in events
+        assert ("onvif", False, True) in events
+
+        events.clear()
+        res_v2 = client.patch("/api/cameras/cam_front/vision", json={"enabled": True})
+        assert res_v2.status_code == 200
+        assert res_v2.json()["vision"]["enabled"] is True
+        assert res_v2.json()["onvif"]["enabled"] is False
+        stored_after_vision = ctx.camera_repo.get("cam_front")
+        assert stored_after_vision is not None
+        assert stored_after_vision.vision.enabled is True
+        assert stored_after_vision.onvif.enabled is False
+        assert ("vision", True, False) in events
+        assert ("onvif", True, False) in events
