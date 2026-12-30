@@ -1,4 +1,4 @@
-.PHONY: help install install-yamnet install-yolo test test-js lint format check run probe-audio deploy deploy-down deploy-logs sync-pi update-pi deploy-pi clean tailscale tailscale-off tailscale-status
+.PHONY: help install install-yamnet install-yolo test test-js lint format check run probe-audio deploy deploy-down deploy-logs sync-pi update-pi deploy-pi logs-pi clean tailscale tailscale-off tailscale-status
 
 COMPOSE_FILE := deploy/docker-compose.yml
 # Deployment target is read from .env (PI_HOST / PI_DIR) so hostnames stay out of git;
@@ -66,6 +66,9 @@ update-pi: sync-pi ## Sync code and restart Pi container in ~2s (no image rebuil
 
 deploy-pi: sync-pi ## Sync code to Raspberry Pi and rebuild/start Docker container
 	ssh $(PI_HOST) "cd $(PI_DIR) && make deploy"
+
+logs-pi: ## Tail Docker container logs on the Raspberry Pi over SSH
+	ssh $(PI_HOST) "cd $(PI_DIR) && docker compose -f $(COMPOSE_FILE) logs -f --tail=50"
 
 clean: ## Remove local Python/test caches
 	rm -rf .pytest_cache .mypy_cache .ruff_cache
