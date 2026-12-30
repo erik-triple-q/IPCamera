@@ -23,7 +23,7 @@ CSP_POLICY = (
     "form-action 'self'; "
     "frame-ancestors 'none'"
 )
-_AUTH_HTML_PATHS = frozenset({"/", "/recordings", "/settings", "/info"})
+_AUTH_HTML_PATHS = frozenset({"/", "/login", "/recordings", "/settings", "/info"})
 _STATE_CHANGING_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 _SINGLETON_ORIGIN_HEADERS = frozenset(
     {"sec-fetch-site", "origin", "referer", "host", "x-forwarded-host", "x-forwarded-proto"}
@@ -40,7 +40,7 @@ def apply_security_headers(response: Response, path: str) -> None:
     """Attach security headers and CSP, plus no-store caching on auth HTML and API routes."""
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
     response.headers.setdefault("X-Frame-Options", "DENY")
-    response.headers.setdefault("Referrer-Policy", "no-referrer")
+    response.headers.setdefault("Referrer-Policy", "same-origin")
     response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
     response.headers.setdefault("Content-Security-Policy", CSP_POLICY)
     if path.startswith("/api/") or path in _AUTH_HTML_PATHS:
@@ -128,7 +128,11 @@ def is_same_origin_request(
         if raw_value is None:
             continue
         clean_value = raw_value.strip()
-        if not clean_value or (reject_null and clean_value.lower() == "null"):
+        if not clean_value:
+            return False
+        if reject_null and clean_value.lower() == "null":
+            if fetch_site == "same-origin":
+                continue
             return False
         try:
             parsed = urlsplit(clean_value)

@@ -58,7 +58,7 @@ cameras:
 def _assert_security_headers(headers: Mapping[str, str]) -> None:
     assert headers["x-content-type-options"] == "nosniff"
     assert headers["x-frame-options"] == "DENY"
-    assert headers["referrer-policy"] == "no-referrer"
+    assert headers["referrer-policy"] == "same-origin"
     assert headers["permissions-policy"] == "camera=(), microphone=(), geolocation=()"
     csp = headers["content-security-policy"]
     assert "script-src 'self'" in csp
@@ -106,6 +106,44 @@ def test_same_origin_request_blocks_cross_origin_and_cross_port() -> None:
     assert is_same_origin_request({"origin": "http://testserver:8080"}, "testserver") is False
     assert is_same_origin_request({"origin": "https://evil.example"}, "testserver") is False
     assert is_same_origin_request({"origin": "null"}, "testserver") is False
+    assert (
+        is_same_origin_request(
+            {"origin": "null", "sec-fetch-site": "same-origin"},
+            "rpi52:7000",
+            fallback_scheme="http",
+        )
+        is True
+    )
+    assert (
+        is_same_origin_request(
+            {"origin": "null", "sec-fetch-site": "cross-site"},
+            "rpi52:7000",
+            fallback_scheme="http",
+        )
+        is False
+    )
+    assert (
+        is_same_origin_request(
+            {"origin": "null", "sec-fetch-site": "none"},
+            "rpi52:7000",
+            allow_none_fetch_site=True,
+            fallback_scheme="http",
+        )
+        is False
+    )
+    assert (
+        is_same_origin_request(
+            {
+                "host": "rpi52:7000",
+                "origin": "http://rpi52:7000",
+                "referer": "http://rpi52:7000/login",
+            },
+            "rpi52:7000",
+            allow_none_fetch_site=True,
+            fallback_scheme="http",
+        )
+        is True
+    )
     assert is_same_origin_request({"sec-fetch-site": "same-site"}, "testserver") is False
     assert is_same_origin_request({"sec-fetch-site": "cross-site"}, "testserver") is False
     assert is_same_origin_request({"sec-fetch-site": "same-origin"}, "testserver") is True
@@ -523,3 +561,62 @@ def test_stream_ws_enforces_max_clients_and_releases_on_disconnect(
         with client.websocket_connect("/ws/stream/cam_front"):
             loops[1].call_soon_threadsafe(releases[1].set)
             assert exited[1].wait(timeout=2.0)
+
+
+def test_lan_http_login_and_post_login_access_on_custom_port(tmp_path: Path) -> None:
+    cameras_file = tmp_path / "cameras.yaml"
+    cameras_file.write_text(
+        """
+cameras:
+  - id: cam_front
+    name: "Front Door Camera"
+    vendor: "generic"
+    model: "Bullet-4MP"
+    rtsp_url: "rtsp://admin:supersecret@192.0.2.100:554/h264Preview_01_main"
+    enabled: true
+""",
+        encoding="utf-8",
+    )
+    settings = AppSettings(
+        cameras_file=cameras_file,
+        recordings_dir=tmp_path / "recordings",
+        data_dir=tmp_path / "data",
+        go2rtc_config_file=tmp_path / "go2rtc.yaml",
+        auth_enabled=True,
+        auth_username="admin",
+        auth_password="ipcamera",
+    )
+    with TestClient(
+        create_app(settings=settings, start_monitor=False),
+        base_url="http://rpi52:7000",
+    ) as client:
+        login_page = client.get("/login")
+        assert login_page.status_code == 200
+        assert login_page.headers["referrer-policy"] == "same-origin"
+        assert login_page.headers["cache-control"] == "no-store"
+
+        login_resp = client.post(
+            "/login",
+            data={"username": "admin", "password": "ipcamera"},
+            headers={
+                "origin": "http://rpi52:7000",
+                "referer": "http://rpi52:7000/login",
+            },
+            follow_redirects=False,
+        )
+        assert login_resp.status_code == 303
+        assert login_resp.headers["location"] == "/"
+        set_cookie = login_resp.headers["set-cookie"]
+        assert "ipcam_session=" in set_cookie
+        assert "; secure" not in set_cookie.lower()
+
+        assert client.get("/").status_code == 200
+        assert client.get("/api/cameras").status_code == 200
+
+        logout_resp = client.post(
+            "/logout",
+            headers={"origin": "http://rpi52:7000"},
+            follow_redirects=False,
+        )
+        assert logout_resp.status_code == 303
+        assert logout_resp.headers["location"] == "/login"

@@ -405,6 +405,15 @@ def create_app(
             allow_none_fetch_site=(request.url.path == "/login"),
             fallback_scheme=request.url.scheme,
         ):
+            logger.warning(
+                "CSRF rejected %s %s (sec-fetch-site=%r, origin=%r, host=%r, xfp=%r)",
+                request.method,
+                request.url.path,
+                request.headers.get("sec-fetch-site"),
+                request.headers.get("origin"),
+                request.headers.get("host"),
+                request.headers.get("x-forwarded-proto"),
+            )
             resp = Response(status_code=403, content="Forbidden")
             apply_security_headers(resp, request.url.path)
             return resp
