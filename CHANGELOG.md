@@ -17,6 +17,7 @@ Het formaat is gebaseerd op [Keep a Changelog](https://keepachangelog.com/nl/1.1
 - **Camera-offline & herstelmeldingen** (passieve `/dev/shm`-check met `go2rtc`-fallback, 60s opstart-grace, instelbare offline-wachttijd `30–600s` in `/settings`, 2-check herstel-hysterese, live dashboard-alerts via `/ws/audio-levels`, statusbadges in `/info` en uitgebreide `/health` met `db_ok`/`online_cameras`/`offline_cameras`).
 - `make logs-pi` target en uitgebreide Raspberry Pi 5 deployment-gids in `docs/deployment.md` (unattended SSH-key setup en `/etc/fstab` USB-SSD/NVMe bind-mounts).
 - Zero-dependency frontend-testsuite (`make test-js` / `node --test tests/frontend/*.mjs`) voor browsercompatibiliteit (`playback-compat.js`) en audio-sparkline (`audio-sparkline.js`).
+- Optionele **ONVIF Event Integration (PullPoint)** per camera via zero-dependency SOAP 1.2 client (`motion`, `person`, `pet`, `vehicle`), met WS-UsernameToken klokcompensatie, HTTP Digest fallback, SSRF same-host pinning en 512 KiB XML-limiet, onafhankelijke `holder="onvif"` opnamekoppeling met 1s opname-watcher, 4e **ONVIF**-tab in `/settings` (incl. merk-poortpresets en **Test ONVIF** topic-discovery), live badges op `/`, triggerlabels op `/recordings` en Nederlandse meldingslabels.
 
 ### Changed
 

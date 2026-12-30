@@ -95,6 +95,41 @@ cameras:
 | `extend_on_retrigger` / `extend_tail_seconds` | `true` / `15.0` | Keep extending while a target object remains in view. |
 | `max_duration_seconds` | `120.0` | Hard cap per clip. |
 
+### ONVIF trigger (`onvif`)
+
+Optional camera-side WS-BaseNotification PullPoint event subscription over `httpx` (zero extra dependencies). Reuses the host, username, and password from `rtsp_url` and pins discovered `Events` / subscription URLs to the camera's own hostname to prevent SSRF redirects.
+
+```yaml
+cameras:
+  - id: cam1
+    name: "Front Door"
+    vendor: "generic"
+    model: "RTSP"
+    rtsp_url: "rtsp://${CAM1_USER}:${CAM1_PASS}@192.0.2.10:554/stream1"
+    onvif:
+      enabled: true
+      port: 8000
+      events: [motion, person]
+      record_duration_seconds: 30.0
+      extend_tail_seconds: 15.0
+      max_duration_seconds: 120.0
+      cooldown_seconds: 5.0
+      extend_on_retrigger: true
+```
+
+| Key | Default | Description |
+| --- | --- | --- |
+| `enabled` | `false` | Subscribe to camera ONVIF PullPoint events (`holder="onvif"`). |
+| `port` | `8000` | Camera ONVIF HTTP port (`1`–`65535`). Common defaults: Reolink `8000`, Foscam `888`, Hikvision/Dahua `80`, Tapo `2020`. |
+| `events` | `[motion]` | Subset of `motion`, `person`, `pet`, `vehicle` (empty list matches all four). |
+| `record_duration_seconds` | `30.0` | Initial clip length. |
+| `extend_tail_seconds` | `15.0` | Tail extension on repeated events. |
+| `max_duration_seconds` | `120.0` | Hard cap per clip (`>= record_duration_seconds`). |
+| `cooldown_seconds` | `5.0` | Minimum gap between finalized ONVIF clips. |
+| `extend_on_retrigger` | `true` | Extend an active clip while events continue arriving. |
+
+Use **Test ONVIF** under **Settings → `<camera>` → ONVIF** to verify PullPoint support and inspect discovered camera topics. Initial `PropertyOperation="Initialized"` status bursts after connecting are suppressed so restarts do not create false-positive clips.
+
 ## Notifications
 
 Configured in the UI under **Settings → Meldingen** and stored in SQLite.

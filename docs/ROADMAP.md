@@ -7,7 +7,6 @@ Sprint-based action backlog sorted by priority (`P0` critical, `P1` high, `P2` m
 
 ## Backlog (P3 — Optional / Nice-to-Have)
 
-- [ ] `P3` **ONVIF Event Integration** — Optional camera motion/person event subscription alongside audio/vision triggers.
 - [ ] `P3` **Frontend/Backend Separation (React + TypeScript SPA)** — Optional migration from vanilla JS templates to a decoupled React/Vite + TypeScript frontend (shared WebSocket store, setup wizard, multi-user views) talking to the existing FastAPI REST/WebSocket API.
 
 ---
@@ -21,6 +20,7 @@ Sprint-based action backlog sorted by priority (`P0` critical, `P1` high, `P2` m
 - [x] `P2` **Camera Offline Notification** — Send an alert through the existing notifier when a camera stream becomes unreachable (and when it recovers).
 - [x] `P2` **Low-Disk Cleanup** — Configurable minimum free disk percentage with hysteresis buffer, oldest-first purge (optionally skipping manual clips) and a notification when clips are removed.
 - [x] `P2` **Storage Health Telemetry** — `/api/storage` summary with a disk usage meter in `/settings` and a storage warning on the live dashboard.
+- [x] `P3` **ONVIF Event Integration** — Optional zero-dependency SOAP 1.2 PullPoint subscription per camera (`motion`, `person`, `pet`, `vehicle`) with SSRF same-host pinning, `"Test ONVIF"` topic discovery, live badges, and `holder="onvif"` recording integration.
 
 ### Sprint 2 — Audio Intelligence & Mobile UX (Completed)
 
