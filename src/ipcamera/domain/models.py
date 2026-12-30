@@ -10,6 +10,7 @@ from urllib.parse import urlsplit
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from ipcamera.domain.audio_classes import AudioClassGroup
+from ipcamera.domain.onvif_events import OnvifConfig
 from ipcamera.domain.vision_classes import VisionClass
 
 
@@ -184,6 +185,7 @@ class Camera(BaseModel):
     triggers_enabled: bool = True
     audio_trigger: AudioTriggerConfig = Field(default_factory=AudioTriggerConfig)
     vision: VisionConfig = Field(default_factory=VisionConfig)
+    onvif: OnvifConfig = Field(default_factory=OnvifConfig)
 
     @field_validator("rtsp_url", "sub_rtsp_url")
     @classmethod

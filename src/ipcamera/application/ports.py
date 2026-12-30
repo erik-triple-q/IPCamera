@@ -7,6 +7,7 @@ from typing import Protocol
 
 from ipcamera.domain.audio_classes import AudioClassification
 from ipcamera.domain.models import Camera, NotificationEvent, RecordingClip
+from ipcamera.domain.onvif_events import OnvifNotificationEvent, OnvifProbeResult
 from ipcamera.domain.vision_classes import VisionDetection
 
 
@@ -275,4 +276,21 @@ class MediaRelay(Protocol):
 
     async def webrtc_offer(self, camera_id: str, sdp_offer: str) -> str:
         """Exchange a WebRTC SDP offer for an SDP answer."""
+        ...
+
+
+class OnvifEventSource(Protocol):
+    """Probes and streams camera-side ONVIF PullPoint notification events."""
+
+    async def probe(
+        self,
+        camera: Camera,
+        *,
+        port_override: int | None = None,
+    ) -> OnvifProbeResult:
+        """Probe ONVIF event capabilities and verify PullPoint subscription support."""
+        ...
+
+    def stream_events(self, camera: Camera) -> AsyncIterator[list[OnvifNotificationEvent]]:
+        """Yield parsed ONVIF event batches from a long-lived PullPoint subscription."""
         ...
