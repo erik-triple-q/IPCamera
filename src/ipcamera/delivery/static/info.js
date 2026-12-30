@@ -31,6 +31,23 @@ function formatBytes(bytes) {
   return `${n} B`;
 }
 
+function formatOfflineSince(iso) {
+  if (!iso) return "";
+  const dt = new Date(iso);
+  if (Number.isNaN(dt.getTime())) return "";
+  return dt.toLocaleTimeString("nl-NL", { hour: "2-digit", minute: "2-digit" });
+}
+
+function healthBadgeHtml(cam) {
+  if (cam.health_status === "online") {
+    return `<span class="state-badge active-cam">Online</span>`;
+  }
+  if (cam.health_status === "offline") {
+    return `<span class="state-badge offline-cam">Offline</span>`;
+  }
+  return `<span class="state-badge confirming">Controleren…</span>`;
+}
+
 function renderProxyCache(proxy) {
   const el = document.getElementById("info-proxy-cache");
   if (!el) return;
@@ -106,9 +123,13 @@ async function loadInfo() {
               <strong class="info-cam-title">${escapeHtml(cameraDisplayTitle(cam))}</strong>
               ${cameraDeviceTagHtml(cam)}
             </div>
-            <span class="state-badge active-cam">${escapeHtml(codecLabel)}</span>
+            <div class="info-cam-badges">
+              ${healthBadgeHtml(cam)}
+              <span class="state-badge active-cam">${escapeHtml(codecLabel)}</span>
+            </div>
           </div>
           <div class="info-cam-meta">
+            ${cam.health_status === "offline" && formatOfflineSince(cam.offline_since) ? `<div class="info-meta-kv"><span class="info-meta-k">Status</span><span class="mono">Onbereikbaar sinds ${escapeHtml(formatOfflineSince(cam.offline_since))}</span></div>` : ""}
             ${videoParts.length ? `<div class="info-meta-kv"><span class="info-meta-k">Video</span><code>${escapeHtml(videoParts.join(" · "))}</code></div>` : ""}
             <div class="info-meta-kv"><span class="info-meta-k">Bron-audio</span><code>${escapeHtml(audioSrc)}</code></div>
             <div class="info-meta-kv"><span class="info-meta-k">Opname-modus</span><code>${escapeHtml(modeLabel(cam.audio_mode, cam.effective_audio_mode, data.audio_resample_profile))}</code></div>

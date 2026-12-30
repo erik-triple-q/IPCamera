@@ -84,3 +84,33 @@ async def test_broadcaster_drops_stalled_client_without_blocking_healthy_client(
     assert len(fast.messages) == 1
     assert slow not in broadcaster._clients  # type: ignore[comparison-overlap]
     assert fast in broadcaster._clients  # type: ignore[comparison-overlap]
+
+
+async def test_broadcaster_publishes_camera_health_event() -> None:
+    from ipcamera.application.health_monitor import CameraHealthEvent
+    from ipcamera.domain.health import CameraHealthStatus
+
+    broadcaster = AudioStatusBroadcaster()
+    ws = _FakeWebSocket()
+    await broadcaster.connect(ws)  # type: ignore[arg-type]
+
+    ts = datetime(2026, 12, 30, 10, 5, 0, tzinfo=UTC)
+    broadcaster.publish_camera_health(
+        CameraHealthEvent(
+            camera_id="cam1",
+            status=CameraHealthStatus.OFFLINE,
+            offline_since=ts,
+            last_seen_at=None,
+            checked_at=ts,
+        )
+    )
+    await asyncio.gather(*list(broadcaster._tasks))
+    decoded = json.loads(ws.messages[0])
+    assert decoded == {
+        "type": "camera_health",
+        "camera_id": "cam1",
+        "status": "offline",
+        "offline_since": ts.isoformat(),
+        "last_seen_at": None,
+        "checked_at": ts.isoformat(),
+    }

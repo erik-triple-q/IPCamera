@@ -8,6 +8,7 @@ from collections.abc import Callable
 
 from fastapi import WebSocket
 
+from ipcamera.application.health_monitor import CameraHealthEvent
 from ipcamera.application.monitor import AudioStatusEvent
 from ipcamera.application.vision_monitor import VisionStatusEvent
 
@@ -119,6 +120,22 @@ class AudioStatusBroadcaster:
                 "remaining_seconds": event.remaining_seconds,
                 "max_remaining_seconds": event.max_remaining_seconds,
                 "trigger_reason": event.trigger_reason,
+            }
+        )
+        self._spawn(payload)
+
+    def publish_camera_health(self, event: CameraHealthEvent) -> None:
+        """Schedule non-blocking broadcast of a camera reachability change."""
+        if not self._clients or self._loop is None:
+            return
+        payload = json.dumps(
+            {
+                "type": "camera_health",
+                "camera_id": event.camera_id,
+                "status": event.status.value,
+                "offline_since": event.offline_since.isoformat() if event.offline_since else None,
+                "last_seen_at": event.last_seen_at.isoformat() if event.last_seen_at else None,
+                "checked_at": event.checked_at.isoformat() if event.checked_at else None,
             }
         )
         self._spawn(payload)

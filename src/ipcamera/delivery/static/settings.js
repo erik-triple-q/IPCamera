@@ -1571,6 +1571,13 @@ function syncNotifCooldownPresets(sec) {
   });
 }
 
+function syncNotifOfflineGracePresets(sec) {
+  const num = Number(sec || 90);
+  document.querySelectorAll("#notif-offline-grace-presets .preset-pill").forEach((btn) => {
+    btn.classList.toggle("active", Number(btn.dataset.sec) === num);
+  });
+}
+
 async function loadNotificationSettings() {
   if (!notifForm) return;
   const res = await fetch("/api/setup/notifications");
@@ -1581,6 +1588,11 @@ async function loadNotificationSettings() {
   notifForm.querySelector('input[name="public_base_url"]').value = s.public_base_url || "";
   notifForm.querySelector('input[name="cooldown_seconds"]').value = s.cooldown_seconds;
   syncNotifCooldownPresets(s.cooldown_seconds);
+  const offlineCb = notifForm.querySelector('input[name="notify_on_camera_offline"]');
+  if (offlineCb) offlineCb.checked = s.notify_on_camera_offline !== false;
+  const offlineGraceInput = notifForm.querySelector('input[name="camera_offline_grace_seconds"]');
+  if (offlineGraceInput) offlineGraceInput.value = s.camera_offline_grace_seconds ?? 90;
+  syncNotifOfflineGracePresets(s.camera_offline_grace_seconds ?? 90);
   notifForm.querySelector('input[name="ntfy_enabled"]').checked = s.ntfy_enabled;
   notifForm.querySelector('input[name="ntfy_url"]').value = s.ntfy_url || "https://ntfy.sh";
   notifForm.querySelector('input[name="ntfy_topic"]').value = s.ntfy_topic || "";
@@ -1620,6 +1632,12 @@ async function saveNotificationSettings() {
     include_snapshot: notifForm.querySelector('input[name="include_snapshot"]').checked,
     public_base_url: notifForm.querySelector('input[name="public_base_url"]').value.trim(),
     cooldown_seconds: Number(notifForm.querySelector('input[name="cooldown_seconds"]').value || 60),
+    notify_on_camera_offline: Boolean(
+      notifForm.querySelector('input[name="notify_on_camera_offline"]')?.checked,
+    ),
+    camera_offline_grace_seconds: Number(
+      notifForm.querySelector('input[name="camera_offline_grace_seconds"]')?.value || 90,
+    ),
     ntfy_enabled: notifForm.querySelector('input[name="ntfy_enabled"]').checked,
     ntfy_url: notifForm.querySelector('input[name="ntfy_url"]').value.trim(),
     ntfy_topic: notifForm.querySelector('input[name="ntfy_topic"]').value.trim(),
@@ -1668,9 +1686,23 @@ if (notifForm) {
     });
   });
 
+  document.querySelectorAll("#notif-offline-grace-presets .preset-pill").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      notifForm.querySelector('input[name="camera_offline_grace_seconds"]').value = btn.dataset.sec;
+      syncNotifOfflineGracePresets(btn.dataset.sec);
+      if (notifAutosavePill) notifAutosavePill.textContent = "Opslaan…";
+      try {
+        await saveNotificationSettings();
+        if (notifAutosavePill) notifAutosavePill.textContent = "Opgeslagen ✓";
+      } catch {
+        if (notifAutosavePill) notifAutosavePill.textContent = "Fout";
+      }
+    });
+  });
+
   notifForm
     .querySelectorAll(
-      'input[name="enabled"], input[name="include_snapshot"], input[name="ntfy_enabled"], input[name="telegram_enabled"], input[name="email_enabled"], input[name="webhook_enabled"]',
+      'input[name="enabled"], input[name="include_snapshot"], input[name="notify_on_camera_offline"], input[name="ntfy_enabled"], input[name="telegram_enabled"], input[name="email_enabled"], input[name="webhook_enabled"]',
     )
     .forEach((cb) => {
       cb.addEventListener("change", async () => {

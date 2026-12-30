@@ -23,6 +23,7 @@ const todayClipsChip = document.getElementById("today-clips-chip");
 const toggleAllTriggersBtn = document.getElementById("toggle-all-triggers");
 
 const streamHealthMap = new Map();
+const serverHealthMap = new Map();
 let lastStorageSummary = null;
 let recentClips = [];
 
@@ -1660,9 +1661,16 @@ async function loadCameras() {
       activeStreams.delete(cameraId);
       streamTargets.delete(cameraId);
       streamHealthMap.delete(cameraId);
+      serverHealthMap.delete(cameraId);
       cameraCompatState.delete(cameraId);
     }
   }
+  cameras.forEach((cam) => {
+    serverHealthMap.set(cam.id, {
+      status: cam.health_status || "checking",
+      offlineSince: cam.offline_since || null,
+    });
+  });
   cameraGrid.innerHTML = "";
   cameraGrid.classList.toggle("single-camera", cameras.length === 1);
   cameras.forEach(renderCameraCard);
@@ -1752,6 +1760,14 @@ function connectAudioWs() {
           loadCameraClipsTable(msg.camera_id, body);
         }
       }
+      return;
+    }
+    if (msg.type === "camera_health" && msg.camera_id) {
+      serverHealthMap.set(msg.camera_id, {
+        status: msg.status || "checking",
+        offlineSince: msg.offline_since || null,
+      });
+      renderDashboardAlerts();
       return;
     }
     const nowMs = performance.now();
@@ -2089,20 +2105,36 @@ function renderDashboardAlerts() {
 
   const offlineIds = orderedCameraIds.filter((id) => {
     const health = streamHealthMap.get(id);
-    return health === "offline" || health === "unreachable";
+    const server = serverHealthMap.get(id);
+    return health === "offline" || health === "unreachable" || server?.status === "offline";
   });
   if (offlineIds.length > 0) {
-    const allUnreachable = offlineIds.every((id) => streamHealthMap.get(id) === "unreachable");
+    const allUnreachable = offlineIds.every((id) => {
+      const health = streamHealthMap.get(id);
+      const server = serverHealthMap.get(id);
+      return health === "unreachable" || server?.status === "offline";
+    });
     const names = offlineIds.map((id) => {
       const cam = cameraStateMap.get(id);
       return cam ? cam.title || cam.name : id;
     });
-    const label =
-      offlineIds.length === 1
-        ? allUnreachable
-          ? `${names[0]} niet bereikbaar (controleert elke minuut)`
-          : `Stream verbroken: ${names[0]} (herverbinden…)`
-        : `${offlineIds.length} camera's offline: ${names.join(", ")}`;
+    let label;
+    if (offlineIds.length === 1) {
+      const onlyId = offlineIds[0];
+      const server = serverHealthMap.get(onlyId);
+      const sinceDt = server?.offlineSince ? new Date(server.offlineSince) : null;
+      const sinceText =
+        server?.status === "offline" && sinceDt && !Number.isNaN(sinceDt.getTime())
+          ? ` (sinds ${sinceDt.toLocaleTimeString("nl-NL", { hour: "2-digit", minute: "2-digit" })})`
+          : allUnreachable
+            ? " (controleert elke minuut)"
+            : " (herverbinden…)";
+      label = allUnreachable
+        ? `${names[0]} niet bereikbaar${sinceText}`
+        : `Stream verbroken: ${names[0]}${sinceText}`;
+    } else {
+      label = `${offlineIds.length} camera's offline: ${names.join(", ")}`;
+    }
     alerts.push({
       severity: "danger",
       text: label,

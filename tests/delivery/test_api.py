@@ -63,7 +63,13 @@ def test_index_and_recordings_serve_html(tmp_path: Path) -> None:
 
         health = client.get("/health")
         assert health.status_code == 200
-        assert health.json() == {"status": "ok", "cameras": 1}
+        assert health.json() == {
+            "status": "ok",
+            "db_ok": True,
+            "cameras": 1,
+            "online_cameras": 0,
+            "offline_cameras": 0,
+        }
 
 
 def test_list_cameras_hides_rtsp_credentials(tmp_path: Path) -> None:
@@ -673,7 +679,7 @@ def test_html_pages_share_consistent_pwa_meta_tags(tmp_path: Path) -> None:
             assert '<meta name="theme-color" content="#06335a"' in html, route
             assert '<meta name="apple-mobile-web-app-title" content="IPCamera"' in html, route
             assert 'name="apple-mobile-web-app-status-bar-style"' in html, route
-            assert "/static/styles.css?v=65" in html, route
+            assert "/static/styles.css?v=66" in html, route
             assert "fonts.googleapis.com" not in html, route
             assert "fonts.gstatic.com" not in html, route
             assert "<script>" not in html, route
@@ -1260,3 +1266,102 @@ def test_camera_and_notification_secret_not_reused_when_host_changes(
             ).status_code
             == 422
         )
+
+
+def test_health_reports_degraded_and_db_error(tmp_path: Path, monkeypatch: MonkeyPatch) -> None:
+    from ipcamera.domain.health import CameraHealthStatus
+
+    with _make_client(tmp_path) as client:
+        ctx = client.app.state.ctx  # type: ignore[attr-defined]
+        now = datetime.now(UTC)
+        ctx.health_monitor._tracker.register("cam_front", now - timedelta(seconds=200))
+        ctx.health_monitor._tracker.record(
+            "cam_front",
+            healthy=False,
+            now=now - timedelta(seconds=120),
+            offline_grace_seconds=90.0,
+        )
+        ctx.health_monitor._tracker.record(
+            "cam_front",
+            healthy=False,
+            now=now,
+            offline_grace_seconds=90.0,
+        )
+        degraded = client.get("/health")
+        assert degraded.status_code == 200
+        assert degraded.json() == {
+            "status": "degraded",
+            "db_ok": True,
+            "cameras": 1,
+            "online_cameras": 0,
+            "offline_cameras": 1,
+        }
+        cams = client.get("/api/cameras").json()
+        assert cams[0]["health_status"] == CameraHealthStatus.OFFLINE.value
+        assert cams[0]["offline_since"] is not None
+
+        info = client.get("/api/info").json()
+        assert info["cameras"][0]["health_status"] == "offline"
+        assert info["cameras"][0]["offline_since"] is not None
+
+        monkeypatch.setattr(ctx.storage, "ping", lambda: False)
+        broken = client.get("/health")
+        assert broken.status_code == 503
+        assert broken.json()["status"] == "error"
+        assert broken.json()["db_ok"] is False
+
+
+def test_notification_settings_roundtrip_offline_fields(tmp_path: Path) -> None:
+    with _make_client(tmp_path) as client:
+        settings_html = client.get("/settings").text
+        assert 'name="notify_on_camera_offline"' in settings_html
+        assert 'name="camera_offline_grace_seconds"' in settings_html
+
+        put_res = client.put(
+            "/api/setup/notifications",
+            json={
+                "enabled": True,
+                "notify_on_camera_offline": False,
+                "camera_offline_grace_seconds": 180,
+            },
+        )
+        assert put_res.status_code == 200
+        body = put_res.json()
+        assert body["notify_on_camera_offline"] is False
+        assert body["camera_offline_grace_seconds"] == 180
+
+        bad_res = client.put(
+            "/api/setup/notifications",
+            json={"camera_offline_grace_seconds": 10},
+        )
+        assert bad_res.status_code == 422
+
+
+def test_lifespan_stops_monitors_before_closing_clients(
+    tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    calls: list[str] = []
+    cameras_file = tmp_path / "cameras.yaml"
+    cameras_file.write_text("cameras: []\n", encoding="utf-8")
+    settings = AppSettings(
+        cameras_file=cameras_file,
+        recordings_dir=tmp_path / "recordings",
+        data_dir=tmp_path / "data",
+        go2rtc_config_file=tmp_path / "go2rtc.yaml",
+    )
+    app = create_app(settings=settings, start_monitor=False)
+    ctx = app.state.ctx
+
+    async def _rec(name: str) -> None:
+        calls.append(name)
+
+    monkeypatch.setattr(ctx.health_monitor, "stop_all", lambda: _rec("health"))
+    monkeypatch.setattr(ctx.vision_monitor, "stop_all", lambda: _rec("vision"))
+    monkeypatch.setattr(ctx.monitor, "stop_all", lambda: _rec("audio"))
+    monkeypatch.setattr(ctx.clip_transcoder, "close", lambda: _rec("transcoder"))
+    monkeypatch.setattr(ctx.go2rtc, "close", lambda: _rec("go2rtc"))
+
+    with TestClient(app):
+        pass
+
+    assert calls == ["health", "vision", "audio", "transcoder", "go2rtc"]

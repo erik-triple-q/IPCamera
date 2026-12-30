@@ -19,4 +19,4 @@ touch "$CONFIG_FILE"
 exec uvicorn ipcamera.delivery.app:create_app --factory \
   --host "${IPCAM_HOST:-0.0.0.0}" \
   --port "${IPCAM_PORT:-7000}" \
-  --timeout-graceful-shutdown 2
+  --timeout-graceful-shutdown 10

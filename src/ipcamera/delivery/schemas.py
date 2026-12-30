@@ -151,9 +151,17 @@ class CameraOut(BaseModel):
     audio_trigger: AudioTriggerConfig
     vision: VisionConfig
     has_sub_stream: bool = False
+    health_status: str = "checking"
+    offline_since: datetime | None = None
 
     @classmethod
-    def from_domain(cls, camera: Camera) -> CameraOut:
+    def from_domain(
+        cls,
+        camera: Camera,
+        *,
+        health_status: str = "checking",
+        offline_since: datetime | None = None,
+    ) -> CameraOut:
         """Convert a domain Camera entity to a safe public DTO."""
         return cls(
             id=camera.id,
@@ -166,6 +174,8 @@ class CameraOut(BaseModel):
             audio_trigger=camera.audio_trigger,
             vision=camera.vision,
             has_sub_stream=bool(camera.sub_rtsp_url),
+            health_status=health_status,
+            offline_since=offline_since,
         )
 
 
@@ -424,6 +434,8 @@ class NotificationSettingsOut(BaseModel):
     public_base_url: str
     cooldown_seconds: float
     include_snapshot: bool
+    notify_on_camera_offline: bool
+    camera_offline_grace_seconds: int
     ntfy_enabled: bool
     ntfy_url: str
     ntfy_topic: str
@@ -451,6 +463,8 @@ class NotificationSettingsOut(BaseModel):
             public_base_url=s.public_base_url,
             cooldown_seconds=s.cooldown_seconds,
             include_snapshot=s.include_snapshot,
+            notify_on_camera_offline=s.notify_on_camera_offline,
+            camera_offline_grace_seconds=s.camera_offline_grace_seconds,
             ntfy_enabled=s.ntfy_enabled,
             ntfy_url=s.ntfy_url,
             ntfy_topic=s.ntfy_topic,
@@ -479,6 +493,8 @@ class NotificationSettingsUpdateIn(BaseModel):
     public_base_url: str = Field(default="", max_length=512)
     cooldown_seconds: float = Field(default=60.0, ge=0.0, le=3600.0)
     include_snapshot: bool = True
+    notify_on_camera_offline: bool = True
+    camera_offline_grace_seconds: int = Field(default=90, ge=30, le=600)
     ntfy_enabled: bool = False
     ntfy_url: str = Field(default="https://ntfy.sh", max_length=512)
     ntfy_topic: str = Field(default="", max_length=256)

@@ -3564,6 +3564,19 @@ code {
   border-color: #a7f3d0;
 }
 
+.state-badge.offline-cam {
+  background: #fef2f2;
+  color: var(--danger);
+  border-color: #fca5a5;
+}
+
+.info-cam-badges {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  flex-wrap: wrap;
+}
+
 .setup-form {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));

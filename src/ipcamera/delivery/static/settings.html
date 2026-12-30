@@ -13,7 +13,7 @@
   <link rel="icon" type="image/svg+xml" href="/static/favicon.svg" />
   <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
   <link rel="manifest" href="/manifest.webmanifest" />
-  <link rel="stylesheet" href="/static/styles.css?v=65" />
+  <link rel="stylesheet" href="/static/styles.css?v=66" />
 </head>
 
 <body>
@@ -236,6 +236,20 @@
                 <input type="checkbox" name="include_snapshot" />
                 <span>Foto meesturen bij melding</span>
               </label>
+              <label class="checkbox-row">
+                <input type="checkbox" name="notify_on_camera_offline" />
+                <span>Melding sturen als camera offline gaat</span>
+              </label>
+              <div class="field wide">
+                <label>Wachttijd voordat camera als offline wordt gemeld</label>
+                <div class="preset-pills" id="notif-offline-grace-presets">
+                  <button type="button" class="preset-pill" data-sec="60">1 min</button>
+                  <button type="button" class="preset-pill" data-sec="90">1,5 min</button>
+                  <button type="button" class="preset-pill" data-sec="180">3 min</button>
+                  <button type="button" class="preset-pill" data-sec="300">5 min</button>
+                </div>
+                <input type="hidden" name="camera_offline_grace_seconds" value="90" />
+              </div>
               <div class="field wide">
                 <label>Minimale pauze tussen meldingen per camera</label>
                 <div class="preset-pills" id="notif-cooldown-presets">
@@ -545,7 +559,7 @@
   <script src="/static/display-preferences.js?v=1" defer></script>
   <script src="/static/audio-sensitivity.js?v=2" defer></script>
   <script src="/static/pwa.js?v=1" defer></script>
-  <script src="/static/settings.js?v=42" defer></script>
+  <script src="/static/settings.js?v=43" defer></script>
 </body>
 
 </html>
