@@ -241,6 +241,7 @@ async def _concat(
         "0:a:0?",
         "-c:v",
         "copy",
+        "-copyinkf:a",
         *tag_args,
         *effective_audio_args,
         "-video_track_timescale",

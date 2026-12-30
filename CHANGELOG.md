@@ -48,6 +48,7 @@ Het formaat is gebaseerd op [Keep a Changelog](https://keepachangelog.com/nl/1.1
 - Zwart beeld en trage start bij het afspelen van HEVC-opnames op iOS Safari opgelost door getranscodeerde H.264 `+faststart` MP4's via `FileResponse` (met `HTTP 206 Partial Content` / `Range`-ondersteuning) en videocodec-caching uit te serveren.
 - LAN HTTP-login (`403 Forbidden` op aangepaste poort) opgelost via `Referrer-Policy: same-origin` en expliciete `Sec-Fetch-Site: same-origin`-ondersteuning bij `Origin: null`.
 - `go2rtc` `write: broken pipe` op trage substreams opgelost door `SNAPSHOT_TIMEOUT_SECONDS = 10.0` in te stellen; verlopen browser-/PWA-sessies worden bij `401` direct doorgestuurd naar `/login` met exponentiële WS-backoff.
+- Stilzwijgend wegvallen van AAC-audio op RTSP-camera's zonder keyframe-vlag op audio-packets (zoals Reolink RLC-520A) opgelost door `-copyinkf:a` mee te geven bij audio stream-copy in de pre-roll buffer, opnames, segment-concat en H.264 compat-transcoder.
 
 ### Security
 

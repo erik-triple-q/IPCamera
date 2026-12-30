@@ -4,6 +4,8 @@ import asyncio
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+import pytest
+
 from ipcamera.domain.models import RecordingAudioSettings, RecordingClip
 from ipcamera.infrastructure.clock import SystemClock
 from ipcamera.infrastructure.ffmpeg_recorder import (
@@ -314,3 +316,26 @@ async def test_is_buffer_fresh_checks_process_and_segment_age(tmp_path: Path) ->
         await live_proc.wait()
 
     assert rec.is_buffer_fresh("cam1", max_age_seconds=30.0) is False
+
+
+async def test_spawn_buffer_process_passes_copyinkf_for_audio_only(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    captured: list[str] = []
+    orig_exec = asyncio.create_subprocess_exec
+
+    async def _fake_exec(*args: object, **_kwargs: object) -> asyncio.subprocess.Process:
+        captured.extend(str(a) for a in args)
+        return await orig_exec("true")
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", _fake_exec)
+    rec = FfmpegClipRecorder(
+        recordings_dir=tmp_path / "recordings",
+        clock=SystemClock(),
+        preroll_dir=tmp_path / "preroll",
+    )
+    proc = await rec._spawn_buffer_process("cam1", tmp_path, 0)
+    await proc.wait()
+
+    assert "-copyinkf:a" in captured
+    assert "-copyinkf" not in captured

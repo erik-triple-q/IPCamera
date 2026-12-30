@@ -535,3 +535,58 @@ def test_harvest_spills_shm_parts_to_disk_when_max_bytes_exceeded(tmp_path: Path
     assert len(recording.parts) == 2
     assert all(p.parent == disk_parts and p.is_file() for p in recording.parts)
     assert not shm_parts.exists()
+
+
+def _strip_mkv_audio_keyframes(path: Path) -> int:
+    raw = bytearray(path.read_bytes())
+    patched = 0
+    idx = 0
+    limit = len(raw) - 6
+    while idx < limit:
+        if raw[idx] == 0xA3:
+            first = raw[idx + 1]
+            vlen = 1
+            mask = 0x80
+            while vlen <= 8 and not (first & mask):
+                mask >>= 1
+                vlen += 1
+            pos = idx + 1 + vlen
+            if pos + 4 < len(raw) and raw[pos] == 0x82 and (raw[pos + 3] & 0x80):
+                raw[pos + 3] &= ~0x80
+                patched += 1
+        idx += 1
+    path.write_bytes(raw)
+    return patched
+
+
+async def test_concat_parts_preserves_non_keyframe_aac_audio_when_copying(
+    tmp_path: Path,
+) -> None:
+    src = tmp_path / "nokf.mkv"
+    out = tmp_path / "out.mp4"
+    await _run(
+        "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+        "-f", "lavfi", "-i", "testsrc=duration=1:size=160x120:rate=10",
+        "-f", "lavfi", "-i", "sine=frequency=440:duration=1:sample_rate=16000",
+        "-c:v", "libx264", "-c:a", "aac",
+        str(src),
+    )  # fmt: skip
+    patched = _strip_mkv_audio_keyframes(src)
+    assert patched >= 10
+
+    ok = await concat_parts([src], out, audio_args=("-c:a", "copy"))
+    assert ok is True
+
+    probe = await _run(
+        "ffprobe", "-v", "error", "-count_packets",
+        "-show_entries", "stream=codec_type,codec_name,nb_read_packets",
+        "-of", "compact", str(out),
+    )  # fmt: skip
+    audio_packets = 0
+    for line in probe.decode(errors="replace").splitlines():
+        if "codec_type=audio" in line and "codec_name=aac" in line:
+            for field in line.split("|"):
+                if field.startswith("nb_read_packets="):
+                    val = field.split("=", 1)[1].strip()
+                    audio_packets = int(val) if val.isdigit() else 0
+    assert audio_packets >= 10
