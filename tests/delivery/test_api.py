@@ -54,10 +54,12 @@ def test_index_and_recordings_serve_html(tmp_path: Path) -> None:
         resp = client.get("/")
         assert resp.status_code == 200
         assert "IPCamera Monitor" in resp.text
+        assert "/static/playback-compat.js?v=1" in resp.text
 
         rec_resp = client.get("/recordings")
         assert rec_resp.status_code == 200
         assert "Opnames" in rec_resp.text
+        assert "/static/playback-compat.js?v=1" in rec_resp.text
 
         health = client.get("/health")
         assert health.status_code == 200
@@ -671,7 +673,7 @@ def test_html_pages_share_consistent_pwa_meta_tags(tmp_path: Path) -> None:
             assert '<meta name="theme-color" content="#06335a"' in html, route
             assert '<meta name="apple-mobile-web-app-title" content="IPCamera"' in html, route
             assert 'name="apple-mobile-web-app-status-bar-style"' in html, route
-            assert "/static/styles.css?v=64" in html, route
+            assert "/static/styles.css?v=65" in html, route
             assert "fonts.googleapis.com" not in html, route
             assert "fonts.gstatic.com" not in html, route
             assert "<script>" not in html, route
@@ -928,6 +930,9 @@ def test_api_exposes_proxy_status_on_clips_and_cache_summary_on_info(tmp_path: P
         before = client.get("/api/clips").json()
         assert before[0]["proxy_status"] == "none"
         assert before[0]["proxy_size_bytes"] is None
+        assert before[0]["file_size_bytes"] == (
+            tmp_path / "recordings" / "cam_front" / "hevc_proxy.mp4"
+        ).stat().st_size
 
         # Simulate an active build temp file
         tmp_file = cache_dir / ".hevc_proxy.tmp.mp4"

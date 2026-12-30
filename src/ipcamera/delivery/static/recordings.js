@@ -25,11 +25,13 @@ const deleteActiveBtn = document.getElementById("delete-active-clip");
 
 const mobilePlayerQuery = window.matchMedia("(max-width: 960px)");
 const reducedMotionQuery = window.matchMedia("(prefers-reduced-motion: reduce)");
-const isMobileClient =
-  navigator.userAgentData?.mobile === true ||
-  /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || "") ||
-  (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1) ||
-  window.matchMedia("(hover: none) and (pointer: coarse)").matches;
+const isMobileClient = PlaybackCompat.isMobileDevice({
+  ua: navigator.userAgent,
+  platform: navigator.platform,
+  maxTouchPoints: navigator.maxTouchPoints,
+  userAgentDataMobile: navigator.userAgentData?.mobile === true,
+  coarsePointer: window.matchMedia("(hover: none) and (pointer: coarse)").matches,
+});
 
 if (isMobileClient && clipPlayer) {
   clipPlayer.disablePictureInPicture = true;
@@ -53,13 +55,14 @@ const canPlayHevc = Boolean(
 // Chrome 142+ reports native HLS support via canPlayType(), but its native demuxer
 // stalls on growing MPEG-TS EVENT playlists (206 Partial Content). Restrict native
 // HLS to Safari/iOS WebKit; Chrome/Edge/Firefox stream fragmented H.264 MP4 directly.
-const isAppleWebKit =
-  /iPhone|iPad|iPod/i.test(navigator.userAgent || "") ||
-  (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1) ||
-  /^((?!chrome|android|crios|fxios|edgios|edg).)*safari/i.test(navigator.userAgent || "");
+const isAppleWebKit = PlaybackCompat.isAppleWebKit(
+  navigator.userAgent,
+  navigator.platform,
+  navigator.maxTouchPoints,
+);
 const useNativeHls =
   isAppleWebKit && Boolean(clipPlayer?.canPlayType("application/vnd.apple.mpegurl"));
-const LONG_CLIP_STREAM_SECONDS = 120;
+const LONG_CLIP_STREAM_SECONDS = PlaybackCompat.LONG_CLIP_STREAM_SECONDS;
 
 const cameraForcesH264 = new Map();
 
@@ -76,6 +79,7 @@ function playbackUrl(clip) {
 }
 
 let activeClipId = null;
+let retriedCompatForClipId = null;
 let loadedClips = [];
 let hasInitializedSelection = false;
 let autoScrollGuardUntil = 0;
@@ -312,14 +316,21 @@ if (clipPlayer) {
   clipPlayer.addEventListener("playing", () => setPlayerLoading(false));
   clipPlayer.addEventListener("error", () => {
     const currentSrc = clipPlayer.getAttribute("src") || "";
-    if (currentSrc.includes("/hls/index.m3u8") && activeClipId) {
-      const clip = loadedClips.find((c) => c.id === activeClipId);
-      if (clip) {
-        const fallbackUrl = directVideoUrl(clip);
-        clipPlayer.src = fallbackUrl;
-        clipPlayer.play().catch(() => setPlayerLoading(false));
-        return;
-      }
+    const clip = activeClipId ? loadedClips.find((c) => c.id === activeClipId) : null;
+    const next = PlaybackCompat.nextRecordingFallback({
+      currentUrl: currentSrc,
+      clip,
+      canPlayHevc,
+      forceH264: clip ? Boolean(cameraForcesH264.get(clip.camera_id)) : false,
+      isAppleWebKit,
+      retriedCompat: Boolean(clip && retriedCompatForClipId === clip.id),
+    });
+    if (next && clip) {
+      if (next.retriedCompat) retriedCompatForClipId = clip.id;
+      setPlayerLoading(true, next.label);
+      clipPlayer.src = next.url;
+      clipPlayer.play().catch(() => setPlayerLoading(false));
+      return;
     }
     setPlayerLoading(false);
   });
@@ -327,6 +338,7 @@ if (clipPlayer) {
 
 function clearPlayer() {
   activeClipId = null;
+  retriedCompatForClipId = null;
   setPlayerLoading(false);
   clipPlayer.pause();
   clipPlayer.removeAttribute("src");
@@ -340,6 +352,9 @@ function selectClip(clip, { autoplay = true } = {}) {
   if (!clip) {
     clearPlayer();
     return;
+  }
+  if (activeClipId !== clip.id) {
+    retriedCompatForClipId = null;
   }
   activeClipId = clip.id;
   expandedCameras.add(clip.camera_id);
@@ -806,13 +821,18 @@ if (shareActiveBtn) {
     const shareUrl = `${location.origin}/recordings?camera_id=${encodeURIComponent(clip.camera_id)}&clip_id=${encodeURIComponent(clip.id)}`;
     shareActiveBtn.disabled = true;
     try {
-      const res = await fetch(clip.video_url);
-      if (res.ok && typeof navigator.canShare === "function") {
-        const blob = await res.blob();
-        const file = new File([blob], filename, { type: "video/mp4" });
-        if (navigator.canShare({ files: [file] })) {
-          await navigator.share({ title: `${camLabel} opname`, files: [file] });
-          return;
+      if (
+        PlaybackCompat.canShareClipFile(clip.file_size_bytes) &&
+        typeof navigator.canShare === "function"
+      ) {
+        const res = await fetch(clip.video_url);
+        if (res.ok) {
+          const blob = await res.blob();
+          const file = new File([blob], filename, { type: "video/mp4" });
+          if (navigator.canShare({ files: [file] })) {
+            await navigator.share({ title: `${camLabel} opname`, files: [file] });
+            return;
+          }
         }
       }
       await navigator.share({ title: `${camLabel} opname`, url: shareUrl });
@@ -849,11 +869,35 @@ cameraFilter.addEventListener("change", () => {
 refreshClipsBtn.addEventListener("click", loadClips);
 
 let clipsRefreshTimer = null;
+let clipsWs = null;
+let clipsWsReconnectTimer = null;
+let clipsWsRetryDelayMs = 3000;
+const CLIPS_WS_MAX_RETRY_MS = 30000;
+
+function closeClipsWs() {
+  clearTimeout(clipsWsReconnectTimer);
+  clipsWsReconnectTimer = null;
+  if (clipsWs) {
+    const socket = clipsWs;
+    clipsWs = null;
+    socket.onclose = null;
+    socket.onmessage = null;
+    if (socket.readyState < WebSocket.CLOSING) {
+      socket.close();
+    }
+  }
+}
 
 function connectClipsWs() {
+  if (document.hidden) return;
+  closeClipsWs();
   const proto = location.protocol === "https:" ? "wss" : "ws";
-  const ws = new WebSocket(`${proto}://${location.host}/ws/audio-levels`);
-  ws.onmessage = (event) => {
+  const socket = new WebSocket(`${proto}://${location.host}/ws/audio-levels`);
+  clipsWs = socket;
+  socket.onopen = () => {
+    clipsWsRetryDelayMs = 3000;
+  };
+  socket.onmessage = (event) => {
     let msg;
     try {
       msg = JSON.parse(event.data);
@@ -867,10 +911,24 @@ function connectClipsWs() {
       }, 250);
     }
   };
-  ws.onclose = () => {
-    setTimeout(connectClipsWs, 3000);
+  socket.onclose = () => {
+    if (clipsWs === socket) clipsWs = null;
+    if (document.hidden) return;
+    const delay = clipsWsRetryDelayMs;
+    clipsWsRetryDelayMs = Math.min(CLIPS_WS_MAX_RETRY_MS, clipsWsRetryDelayMs * 2);
+    clipsWsReconnectTimer = setTimeout(connectClipsWs, delay);
   };
 }
+
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) {
+    closeClipsWs();
+  } else {
+    clipsWsRetryDelayMs = 3000;
+    connectClipsWs();
+    loadClips().catch(() => {});
+  }
+});
 
 loadCameraFilter().then(loadClips);
 connectClipsWs();

@@ -1367,6 +1367,7 @@ code {
   position: fixed;
   inset: 0;
   background: rgba(6, 51, 90, 0.55);
+  -webkit-backdrop-filter: blur(4px);
   backdrop-filter: blur(4px);
   z-index: 45;
 }
@@ -1475,6 +1476,7 @@ code {
   font-weight: 700;
   letter-spacing: 0.03em;
   cursor: pointer;
+  -webkit-backdrop-filter: blur(4px);
   backdrop-filter: blur(4px);
   transition: background 0.15s ease, border-color 0.15s ease;
 }
@@ -1549,6 +1551,7 @@ code {
   border-radius: 0;
   font-size: 0.72rem;
   line-height: 1.25;
+  -webkit-backdrop-filter: blur(4px);
   backdrop-filter: blur(4px);
   pointer-events: none;
 }
@@ -1793,6 +1796,7 @@ code {
   max-width: var(--page-max);
   margin: 0 auto;
   min-height: calc(100vh - var(--topbar-h) - 1px);
+  min-height: calc(100dvh - var(--topbar-h) - 1px);
   align-items: start;
 }
 
@@ -1817,7 +1821,9 @@ code {
 @media (min-width: 961px) {
   .clips-panel {
     height: calc(100vh - var(--topbar-h) - 1px - 2.5rem);
+    height: calc(100dvh - var(--topbar-h) - 1px - 2.5rem);
     max-height: calc(100vh - var(--topbar-h) - 1px - 2.5rem);
+    max-height: calc(100dvh - var(--topbar-h) - 1px - 2.5rem);
     overflow: hidden;
   }
 
@@ -1836,6 +1842,7 @@ code {
     position: sticky;
     top: calc(var(--topbar-h) + 1px + 1.25rem);
     height: calc(100vh - var(--topbar-h) - 1px - 2.5rem);
+    height: calc(100dvh - var(--topbar-h) - 1px - 2.5rem);
     min-height: 460px;
   }
 }

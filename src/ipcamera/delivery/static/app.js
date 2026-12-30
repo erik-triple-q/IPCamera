@@ -26,11 +26,32 @@ const streamHealthMap = new Map();
 let lastStorageSummary = null;
 let recentClips = [];
 
-const isMobileClient =
-  navigator.userAgentData?.mobile === true ||
-  /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || "") ||
-  (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1) ||
-  window.matchMedia("(hover: none) and (pointer: coarse)").matches;
+const isAppleWebKit = PlaybackCompat.isAppleWebKit(
+  navigator.userAgent,
+  navigator.platform,
+  navigator.maxTouchPoints,
+);
+const isMobileClient = PlaybackCompat.isMobileDevice({
+  ua: navigator.userAgent,
+  platform: navigator.platform,
+  maxTouchPoints: navigator.maxTouchPoints,
+  userAgentDataMobile: navigator.userAgentData?.mobile === true,
+  coarsePointer: window.matchMedia("(hover: none) and (pointer: coarse)").matches,
+});
+const cameraCompatState = new Map();
+
+function getCompatState(cameraId) {
+  let state = cameraCompatState.get(cameraId);
+  if (!state) {
+    state = { allowHevc: true, transport: "mse", consecutiveTimeouts: 0 };
+    cameraCompatState.set(cameraId, state);
+  }
+  return state;
+}
+
+function resetCompatState(cameraId) {
+  cameraCompatState.set(cameraId, { allowHevc: true, transport: "mse", consecutiveTimeouts: 0 });
+}
 
 const expandBackdrop = document.createElement("div");
 expandBackdrop.className = "expand-backdrop hidden";
@@ -203,13 +224,7 @@ function drawPipComposite() {
 function startPipTicker() {
   if (pipWorker || pipFallbackTimer) return;
   try {
-    const blob = new Blob(
-      ["const id = setInterval(() => postMessage(0), 66); onmessage = () => clearInterval(id);"],
-      { type: "application/javascript" },
-    );
-    const url = URL.createObjectURL(blob);
-    pipWorker = new Worker(url);
-    URL.revokeObjectURL(url);
+    pipWorker = new Worker("/static/pip-worker.js?v=1");
     pipWorker.onmessage = drawPipComposite;
   } catch {
     pipFallbackTimer = window.setInterval(drawPipComposite, 66);
@@ -401,9 +416,13 @@ function setStreamQuality(cameraId, wantMain, { manual = false } = {}) {
 
 function isShownLarge(cameraId) {
   const card = document.querySelector(`.camera-card[data-camera-id="${CSS.escape(cameraId)}"]`);
+  const videoEl = document.getElementById(`video-${cameraId}`);
   const fsEl = document.fullscreenElement;
   return Boolean(
-    card && (card.classList.contains("expanded") || (fsEl && card.contains(fsEl))),
+    card &&
+      (card.classList.contains("expanded") ||
+        (fsEl && card.contains(fsEl)) ||
+        videoEl?.webkitDisplayingFullscreen),
   );
 }
 
@@ -436,7 +455,18 @@ function collapseExpandedCard() {
   syncStreamQualities();
 }
 
-function captureSnapshot(cameraId, videoEl, title) {
+function downloadBlob(blob, filename) {
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 15000);
+}
+
+async function captureSnapshot(cameraId, videoEl, title) {
   if (!videoEl || videoEl.readyState < 2 || videoEl.videoWidth === 0 || videoEl.videoHeight === 0) {
     return false;
   }
@@ -450,21 +480,46 @@ function captureSnapshot(cameraId, videoEl, title) {
   const now = new Date();
   const pad = (n) => String(n).padStart(2, "0");
   const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
-  const slug = String(title || cameraId)
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "") || cameraId;
+  const slug =
+    String(title || cameraId)
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "") || cameraId;
+  const filename = `${slug}-${stamp}.jpg`;
 
-  const link = document.createElement("a");
-  link.href = canvas.toDataURL("image/jpeg", 0.92);
-  link.download = `${slug}-${stamp}.jpg`;
-  document.body.appendChild(link);
-  link.click();
-  link.remove();
+  if (typeof canvas.toBlob !== "function") {
+    const link = document.createElement("a");
+    link.href = canvas.toDataURL("image/jpeg", 0.92);
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    return true;
+  }
+
+  const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.92));
+  if (!blob) return false;
+  if (
+    isMobileClient &&
+    typeof navigator.canShare === "function" &&
+    typeof navigator.share === "function"
+  ) {
+    const file = new File([blob], filename, { type: "image/jpeg" });
+    if (navigator.canShare({ files: [file] })) {
+      try {
+        await navigator.share({ title: `${title || cameraId} snapshot`, files: [file] });
+        return true;
+      } catch (err) {
+        if (err?.name === "AbortError") return false;
+      }
+    }
+  }
+  downloadBlob(blob, filename);
   return true;
 }
 
 document.addEventListener("fullscreenchange", syncStreamQualities);
+document.addEventListener("webkitfullscreenchange", syncStreamQualities);
 
 expandBackdrop.addEventListener("click", collapseExpandedCard);
 document.addEventListener("keydown", (e) => {
@@ -526,14 +581,15 @@ function mediaSourceImpl() {
   return window.MediaSource || window.ManagedMediaSource || null;
 }
 
-function supportedMseCodecs() {
+function supportedMseCodecs(allowHevc = true) {
   const MS = mediaSourceImpl();
   if (!MS) return [];
-  return MSE_CODECS.filter(
+  const supported = MSE_CODECS.filter(
     (c) =>
       MS.isTypeSupported(`video/mp4; codecs="${c}"`) ||
       MS.isTypeSupported(`audio/mp4; codecs="${c}"`),
   );
+  return PlaybackCompat.filterMseCodecs(supported, { allowHevc });
 }
 
 const STREAM_RETRY_DELAYS_MS = [3000, 5000, 8000];
@@ -645,10 +701,107 @@ function startHlsStream(cameraId, videoEl, statusEl, attempt = 0) {
   }, STREAM_STARTUP_TIMEOUT_MS);
 }
 
-function startMseStream(cameraId, videoEl, statusEl, attempt = 0) {
-  const codecs = supportedMseCodecs();
-  if (codecs.length === 0) {
+function startFmp4Stream(cameraId, videoEl, statusEl, attempt = 0) {
+  const prev = activeStreams.get(cameraId);
+  if (prev) prev.stop();
+
+  let closed = false;
+  let startupTimer = null;
+
+  const stop = () => {
+    closed = true;
+    clearTimeout(startupTimer);
+    videoEl.removeEventListener("playing", onPlaying);
+    videoEl.removeEventListener("loadeddata", onPlaying);
+    videoEl.removeEventListener("error", onError);
+  };
+
+  const scheduleRetry = (reason) => {
+    if (closed) return;
+    stop();
+    scheduleStreamRestart(cameraId, statusEl, reason, attempt + 1, (next) =>
+      startFmp4Stream(cameraId, videoEl, statusEl, next),
+    );
+  };
+
+  const onPlaying = () => {
+    clearTimeout(startupTimer);
+    attempt = 0;
+    streamHealthMap.set(cameraId, "live");
+    const target = streamTargets.get(cameraId);
+    if (target) target.proto = "MP4";
+    updateLiveStatusBadge(cameraId, "MP4", videoEl, statusEl);
+    renderDashboardAlerts();
+  };
+
+  const onError = () => scheduleRetry("Herverbinden");
+
+  activeStreams.set(cameraId, {
+    stop,
+    checkHealth: () => {
+      if (closed) return;
+      if (videoEl.error || videoEl.ended) {
+        scheduleRetry("Herverbinden");
+      } else if (videoEl.paused) {
+        videoEl.play().catch(() => scheduleRetry("Herverbinden"));
+      }
+    },
+  });
+
+  if (!isStreamProbe(cameraId, attempt)) {
+    statusEl.textContent = "Verbinden (MP4)…";
+  }
+  muteVideoElement(videoEl);
+  videoEl.addEventListener("playing", onPlaying);
+  videoEl.addEventListener("loadeddata", onPlaying);
+  videoEl.addEventListener("error", onError);
+  videoEl.srcObject = null;
+  videoEl.src = `/api/stream/${encodeURIComponent(cameraId)}?quality=${qualityFor(cameraId)}&_t=${Date.now()}`;
+  videoEl.play().catch(() => {});
+
+  startupTimer = setTimeout(() => {
+    if (!closed && videoEl.readyState < 2 && videoEl.videoWidth === 0) {
+      scheduleRetry("Geen beeld, opnieuw");
+    }
+  }, STREAM_STARTUP_TIMEOUT_MS);
+}
+
+function startFallbackTransport(cameraId, videoEl, statusEl, nextState, attempt = 0) {
+  cameraCompatState.set(cameraId, { ...nextState, consecutiveTimeouts: 0 });
+  if (nextState.transport === "mse") {
+    startMseStream(cameraId, videoEl, statusEl, attempt);
+  } else if (nextState.transport === "hls") {
     startHlsStream(cameraId, videoEl, statusEl, attempt);
+  } else {
+    startFmp4Stream(cameraId, videoEl, statusEl, attempt);
+  }
+}
+
+function startMseStream(cameraId, videoEl, statusEl, attempt = 0) {
+  const compat = getCompatState(cameraId);
+  if (compat.transport === "hls") {
+    startHlsStream(cameraId, videoEl, statusEl, attempt);
+    return;
+  }
+  if (compat.transport === "fmp4") {
+    startFmp4Stream(cameraId, videoEl, statusEl, attempt);
+    return;
+  }
+
+  const codecs = supportedMseCodecs(compat.allowHevc);
+  const hasH264Mse = supportedMseCodecs(false).some((c) => c.startsWith("avc1."));
+  if (codecs.length === 0) {
+    const next = PlaybackCompat.nextLiveFallback({
+      transport: "mse",
+      allowHevc: compat.allowHevc,
+      hasH264Mse,
+      isAppleWebKit,
+    });
+    if (next) {
+      startFallbackTransport(cameraId, videoEl, statusEl, next, attempt);
+    } else {
+      startFmp4Stream(cameraId, videoEl, statusEl, attempt);
+    }
     return;
   }
 
@@ -690,6 +843,7 @@ function startMseStream(cameraId, videoEl, statusEl, attempt = 0) {
     if (!hasPlayed) {
       hasPlayed = true;
       attempt = 0;
+      compat.consecutiveTimeouts = 0;
       clearTimeout(startupTimer);
     }
     lastFrameTime = Date.now();
@@ -726,9 +880,22 @@ function startMseStream(cameraId, videoEl, statusEl, attempt = 0) {
   };
 
   const onVideoError = () => {
-    if (videoEl.error) {
-      scheduleRetry("Decoder fout, herverbinden");
+    if (!videoEl.error) return;
+    const decodeErrCode = window.MediaError?.MEDIA_ERR_DECODE ?? 3;
+    if (videoEl.error.code === decodeErrCode) {
+      const next = PlaybackCompat.nextLiveFallback({
+        transport: "mse",
+        allowHevc: compat.allowHevc,
+        hasH264Mse,
+        isAppleWebKit,
+      });
+      if (next) {
+        stop();
+        startFallbackTransport(cameraId, videoEl, statusEl, next, 0);
+        return;
+      }
     }
+    scheduleRetry("Decoder fout, herverbinden");
   };
 
   videoEl.addEventListener("playing", markLive);
@@ -774,6 +941,20 @@ function startMseStream(cameraId, videoEl, statusEl, attempt = 0) {
 
   startupTimer = setTimeout(() => {
     if (!closed && !hasPlayed && videoEl.readyState < 2 && videoEl.videoWidth === 0) {
+      compat.consecutiveTimeouts += 1;
+      if (compat.consecutiveTimeouts >= 2) {
+        const next = PlaybackCompat.nextLiveFallback({
+          transport: "mse",
+          allowHevc: compat.allowHevc,
+          hasH264Mse,
+          isAppleWebKit,
+        });
+        if (next) {
+          stop();
+          startFallbackTransport(cameraId, videoEl, statusEl, next, 0);
+          return;
+        }
+      }
       scheduleRetry("Geen beeld, opnieuw");
     }
   }, STREAM_STARTUP_TIMEOUT_MS);
@@ -848,8 +1029,18 @@ function startMseStream(cameraId, videoEl, statusEl, attempt = 0) {
             statusEl.textContent = "Bufferen…";
             videoEl.play().catch(() => {});
           } catch {
+            const next = PlaybackCompat.nextLiveFallback({
+              transport: "mse",
+              allowHevc: compat.allowHevc,
+              hasH264Mse,
+              isAppleWebKit,
+            });
             stop();
-            startHlsStream(cameraId, videoEl, statusEl, 0);
+            if (next) {
+              startFallbackTransport(cameraId, videoEl, statusEl, next, 0);
+            } else {
+              startFmp4Stream(cameraId, videoEl, statusEl, 0);
+            }
           }
         }
         return;
@@ -1378,11 +1569,16 @@ function renderCameraCard(cam) {
   }
 
   if (snapBtn) {
-    snapBtn.addEventListener("click", () => {
+    snapBtn.addEventListener("click", async () => {
       triggerHaptic(12);
-      if (captureSnapshot(cam.id, videoEl, displayTitle)) {
-        snapBtn.classList.add("is-done");
-        setTimeout(() => snapBtn.classList.remove("is-done"), 700);
+      snapBtn.disabled = true;
+      try {
+        if (await captureSnapshot(cam.id, videoEl, displayTitle)) {
+          snapBtn.classList.add("is-done");
+          setTimeout(() => snapBtn.classList.remove("is-done"), 700);
+        }
+      } finally {
+        snapBtn.disabled = false;
       }
     });
   }
@@ -1392,6 +1588,7 @@ function renderCameraCard(cam) {
       triggerHaptic(10);
       reloadBtn.classList.add("is-spinning");
       setTimeout(() => reloadBtn.classList.remove("is-spinning"), 550);
+      resetCompatState(cam.id);
       startMseStream(cam.id, videoEl, statusEl, 0);
     });
   }
@@ -1425,6 +1622,7 @@ function renderCameraCard(cam) {
     if (!streamTargets.get(cam.id)?.manualQuality) {
       setStreamQuality(cam.id, isShownLarge(cam.id));
     }
+    videoEl.play().catch(() => {});
   });
 
   const refreshVideoResolution = () => {
@@ -1462,6 +1660,7 @@ async function loadCameras() {
       activeStreams.delete(cameraId);
       streamTargets.delete(cameraId);
       streamHealthMap.delete(cameraId);
+      cameraCompatState.delete(cameraId);
     }
   }
   cameraGrid.innerHTML = "";
