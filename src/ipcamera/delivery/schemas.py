@@ -354,6 +354,8 @@ class TriggerUpdateIn(BaseModel):
     ai_classes: list[AudioClassGroup] | None = None
     ai_min_confidence: float | None = Field(default=None, ge=0.05, le=1.0)
     speech_bandpass: bool | None = None
+    vad_enabled: bool | None = None
+    vad_threshold: float | None = Field(default=None, ge=0.1, le=0.95)
 
 
 class VisionUpdateIn(BaseModel):

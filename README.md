@@ -81,7 +81,7 @@ Requires Python 3.14+, [`uv`](https://docs.astral.sh/uv/), `ffmpeg` and [`go2rtc
 ```bash
 cp .env.example .env && cp cameras.example.yaml cameras.yaml
 make install
-make install-yamnet install-yolo   # optional: local AI models (~25 MB)
+make install-yamnet install-vad install-yolo   # optional: local AI models (~27 MB)
 make run                           # go2rtc + web app on http://localhost:7000
 ```
 
@@ -102,8 +102,8 @@ IPCamera is meant for a **private network or VPN**. Change the default login bef
 
 ## Acknowledgements
 
-Built on [go2rtc](https://github.com/AlexxIT/go2rtc), [FFmpeg](https://ffmpeg.org/), [FastAPI](https://fastapi.tiangolo.com/), [ONNX Runtime](https://onnxruntime.ai/), [YAMNet](https://github.com/tensorflow/models/tree/master/research/audioset/yamnet) and [Ultralytics YOLO11](https://github.com/ultralytics/ultralytics).
+Built on [go2rtc](https://github.com/AlexxIT/go2rtc), [FFmpeg](https://ffmpeg.org/), [FastAPI](https://fastapi.tiangolo.com/), [ONNX Runtime](https://onnxruntime.ai/), [YAMNet](https://github.com/tensorflow/models/tree/master/research/audioset/yamnet), [Silero VAD](https://github.com/snakers4/silero-vad) and [Ultralytics YOLO11](https://github.com/ultralytics/ultralytics).
 
 ## License
 
-[MIT](LICENSE). Note that the downloaded AI models have their own licenses: YAMNet is Apache-2.0, Ultralytics YOLO11 is AGPL-3.0.
+[MIT](LICENSE). Note that the downloaded AI models have their own licenses: YAMNet is Apache-2.0, Silero VAD is MIT, Ultralytics YOLO11 is AGPL-3.0.

@@ -97,6 +97,8 @@ class AudioTriggerConfig(BaseModel):
     ai_classes: list[AudioClassGroup] = Field(default_factory=list)
     ai_min_confidence: float = Field(default=0.40, ge=0.05, le=1.0)
     speech_bandpass: bool = False
+    vad_enabled: bool = False
+    vad_threshold: float = Field(default=0.50, ge=0.1, le=0.95)
 
     @model_validator(mode="before")
     @classmethod

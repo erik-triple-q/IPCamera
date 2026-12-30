@@ -627,6 +627,10 @@ function renderCameraDetail() {
             <input type="checkbox" name="speech_bandpass" ${trig.speech_bandpass ? "checked" : ""} />
             <span>Wind- &amp; bromfilter (focust op stemgeluid)</span>
           </label>
+          <label class="checkbox-row">
+            <input type="checkbox" name="vad_enabled" ${trig.vad_enabled ? "checked" : ""} />
+            <span>Alleen menselijke spraak bevestigen (Silero VAD)</span>
+          </label>
         </div>
 
         <details class="advanced-details">
@@ -643,6 +647,10 @@ function renderCameraDetail() {
             <div class="field">
               <label for="adv-aiconf-${escapeHtml(cam.id)}">Minimale AI-zekerheid (0.05–1.0)</label>
               <input id="adv-aiconf-${escapeHtml(cam.id)}" type="number" name="ai_min_confidence" min="0.05" max="1.0" step="0.05" value="${trig.ai_min_confidence ?? 0.4}" />
+            </div>
+            <div class="field">
+              <label for="adv-vadthresh-${escapeHtml(cam.id)}">VAD spraakdrempel (0.1–0.95)</label>
+              <input id="adv-vadthresh-${escapeHtml(cam.id)}" type="number" name="vad_threshold" min="0.1" max="0.95" step="0.05" value="${trig.vad_threshold ?? 0.5}" />
             </div>
             <div class="field">
               <label for="adv-mindur-${escapeHtml(cam.id)}">Minimale geluidsduur (sec)</label>
@@ -982,6 +990,8 @@ function bindCameraInteractiveControls(cam) {
       cooldown_seconds: Number(advCoolInput.value || 10),
       extend_on_retrigger: audioPane.querySelector('input[name="extend_on_retrigger"]').checked,
       speech_bandpass: audioPane.querySelector('input[name="speech_bandpass"]').checked,
+      vad_enabled: Boolean(audioPane.querySelector('input[name="vad_enabled"]')?.checked),
+      vad_threshold: Number(audioPane.querySelector('input[name="vad_threshold"]')?.value || 0.5),
       ai_classes: [...audioPane.querySelectorAll('input[name="ai_class"]:checked')].map(
         (el) => el.value,
       ),
@@ -1080,7 +1090,7 @@ function bindCameraInteractiveControls(cam) {
 
   // Checkboxes & AI classes
   audioPane
-    .querySelectorAll('input[name="ai_class"], input[name="extend_on_retrigger"], input[name="speech_bandpass"]')
+    .querySelectorAll('input[name="ai_class"], input[name="extend_on_retrigger"], input[name="speech_bandpass"], input[name="vad_enabled"]')
     .forEach((cb) => {
       cb.addEventListener("change", collectAndSaveAudio);
     });

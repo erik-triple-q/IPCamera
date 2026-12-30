@@ -78,6 +78,8 @@ cameras:
 | `ai_min_confidence` | `0.40` | YAMNet confidence threshold. |
 | `ai_noise_floor_dbfs` | `-60.0` | Audio below this level is not classified. |
 | `speech_bandpass` | `false` | Filter to 300–3400 Hz to suppress wind and rumble. |
+| `vad_enabled` | `false` | Confirm human speech via local Silero VAD v5 ONNX (filters `volume` mode and sharpens AI `speech` without blocking `dog`/`cat`/`doorbell`/`alarm`/`impact`). |
+| `vad_threshold` | `0.50` | Silero VAD speech probability threshold (`0.1`–`0.95`). |
 
 ### Vision trigger (`vision`)
 

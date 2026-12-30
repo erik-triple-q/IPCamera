@@ -596,6 +596,28 @@ def test_patch_trigger_persists_speech_bandpass(tmp_path: Path) -> None:
         assert cams[0]["audio_trigger"]["speech_bandpass"] is True
 
 
+def test_patch_trigger_persists_vad_settings_and_validates_threshold(tmp_path: Path) -> None:
+    with _make_client(tmp_path) as client:
+        res = client.patch(
+            "/api/cameras/cam_front/trigger",
+            json={"vad_enabled": True, "vad_threshold": 0.65},
+        )
+        assert res.status_code == 200
+        trig = res.json()["audio_trigger"]
+        assert trig["vad_enabled"] is True
+        assert trig["vad_threshold"] == 0.65
+
+        cams = client.get("/api/cameras").json()
+        assert cams[0]["audio_trigger"]["vad_enabled"] is True
+        assert cams[0]["audio_trigger"]["vad_threshold"] == 0.65
+
+        bad = client.patch(
+            "/api/cameras/cam_front/trigger",
+            json={"vad_threshold": 1.5},
+        )
+        assert bad.status_code == 422
+
+
 def test_list_clips_returns_all_clips_when_limit_omitted(tmp_path: Path) -> None:
     with _make_client(tmp_path) as client:
         storage = SqliteStorage(tmp_path / "data" / "ipcamera.db")

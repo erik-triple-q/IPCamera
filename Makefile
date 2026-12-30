@@ -1,4 +1,4 @@
-.PHONY: help install install-yamnet install-yolo test test-js lint format check run probe-audio deploy deploy-down deploy-logs sync-pi update-pi deploy-pi logs-pi clean tailscale tailscale-off tailscale-status
+.PHONY: help install install-yamnet install-vad install-yolo test test-js lint format check run probe-audio deploy deploy-down deploy-logs sync-pi update-pi deploy-pi logs-pi clean tailscale tailscale-off tailscale-status
 
 COMPOSE_FILE := deploy/docker-compose.yml
 # Deployment target is read from .env (PI_HOST / PI_DIR) so hostnames stay out of git;
@@ -19,6 +19,10 @@ install: ## Install dependencies with uv
 install-yamnet: ## Download YAMNet ONNX model (~15 MB) into models/
 	@chmod +x scripts/install_yamnet.sh
 	@./scripts/install_yamnet.sh
+
+install-vad: ## Download Silero VAD v5 ONNX model (~2.2 MB) into models/
+	@chmod +x scripts/install_silero_vad.sh
+	@./scripts/install_silero_vad.sh
 
 install-yolo: ## Download YOLO11n ONNX vision model (~10 MB) into models/
 	@chmod +x scripts/install_yolo.sh

@@ -604,3 +604,245 @@ async def test_audio_mode_off_keeps_preroll_buffer_without_streaming_pcm() -> No
 
     await service.stop_camera("cam_silent")
     assert stopped_buffers == ["cam_silent"]
+
+
+class _ReasonRecorder(FakeRecorder):
+    def __init__(self) -> None:
+        super().__init__()
+        self.reasons: list[tuple[str, str]] = []
+
+    async def start(
+        self,
+        camera_id: str,
+        started_at: datetime,
+        trigger_reason: str = "audio",
+        stream_name: str | None = None,
+        segment_seconds: float | None = None,
+        on_chunk_ready: Callable[[RecordingClip], Awaitable[None]] | None = None,
+        *,
+        holder: str,
+    ) -> bool:
+        ok = await super().start(
+            camera_id,
+            started_at,
+            trigger_reason=trigger_reason,
+            stream_name=stream_name,
+            segment_seconds=segment_seconds,
+            on_chunk_ready=on_chunk_ready,
+            holder=holder,
+        )
+        if ok:
+            self.reasons.append((camera_id, trigger_reason))
+        return ok
+
+
+class _FakeVad:
+    def __init__(self, prob: float | None = 0.0) -> None:
+        self.prob = prob
+        self.calls: list[str] = []
+        self.resets: list[str] = []
+
+    def is_ready(self) -> bool:
+        return self.prob is not None
+
+    def speech_probability(self, camera_id: str, pcm16_bytes: bytes) -> float | None:
+        self.calls.append(camera_id)
+        return self.prob
+
+    def reset(self, camera_id: str) -> None:
+        self.resets.append(camera_id)
+
+
+async def test_vad_in_volume_mode_blocks_non_speech_and_triggers_speech_on_voice() -> None:
+    clock = FakeClock(datetime(2026, 12, 30, 15, 0, 0, tzinfo=UTC))
+    recorder = _ReasonRecorder()
+    vad = _FakeVad(prob=0.15)
+    service = AudioMonitorService(
+        clock=clock,
+        audio_source=FakeAudioSource(),
+        recorder=recorder,
+        clip_repo=FakeClipRepo(),
+        vad=vad,
+    )
+    detector = AudioTriggerDetector(
+        AudioTriggerConfig(
+            mode=TriggerMode.VOLUME,
+            threshold_dbfs=-35.0,
+            min_duration_seconds=0.0,
+            vad_enabled=True,
+            vad_threshold=0.50,
+        )
+    )
+    loud_pcm = struct.pack("<4h", 12000, -12000, 12000, -12000)
+
+    await service.process_pcm_chunk("cam1", loud_pcm, detector)
+    assert recorder.reasons == []
+    assert vad.calls == ["cam1"]
+
+    vad.prob = 0.82
+    clock.advance(0.1)
+    await service.process_pcm_chunk("cam1", loud_pcm, detector)
+    assert recorder.reasons == [("cam1", "speech")]
+
+
+async def test_vad_in_ai_mode_sharpens_speech_without_blocking_non_speech_classes() -> None:
+    class _SwitchClassifier:
+        def __init__(self, result: AudioClassification) -> None:
+            self.result = result
+
+        def classify_pcm16(self, pcm_bytes: bytes) -> AudioClassification | None:
+            return self.result
+
+    clock = FakeClock(datetime(2026, 12, 30, 15, 0, 0, tzinfo=UTC))
+    recorder = _ReasonRecorder()
+    classifier = _SwitchClassifier(
+        AudioClassification(label="Dog", confidence=0.90, category=AudioClassGroup.DOG)
+    )
+    vad = _FakeVad(prob=0.05)
+    service = AudioMonitorService(
+        clock=clock,
+        audio_source=FakeAudioSource(),
+        recorder=recorder,
+        clip_repo=FakeClipRepo(),
+        classifier=classifier,
+        vad=vad,
+    )
+    detector = AudioTriggerDetector(
+        AudioTriggerConfig(
+            mode=TriggerMode.AI,
+            ai_noise_floor_dbfs=-60.0,
+            min_duration_seconds=0.0,
+            ai_classes=[AudioClassGroup.SPEECH, AudioClassGroup.DOG],
+            ai_min_confidence=0.40,
+            vad_enabled=True,
+            vad_threshold=0.50,
+        )
+    )
+    loud_pcm = struct.pack("<4h", 8000, -8000, 8000, -8000)
+
+    # Non-speech class (Dog) is never blocked by low VAD score.
+    await service.process_pcm_chunk("cam_dog", loud_pcm, detector)
+    assert recorder.reasons == [("cam_dog", "dog")]
+
+    # Speech class with low VAD is blocked; high VAD across 2 windows triggers speech.
+    detector_sp = AudioTriggerDetector(
+        AudioTriggerConfig(
+            mode=TriggerMode.AI,
+            ai_noise_floor_dbfs=-60.0,
+            min_duration_seconds=0.0,
+            ai_classes=[AudioClassGroup.SPEECH, AudioClassGroup.DOG],
+            ai_min_confidence=0.40,
+            vad_enabled=True,
+            vad_threshold=0.50,
+        )
+    )
+    classifier.result = AudioClassification(
+        label="Speech", confidence=0.90, category=AudioClassGroup.SPEECH
+    )
+    vad.prob = 0.10
+    clock.advance(1.0)
+    await service.process_pcm_chunk("cam_sp", loud_pcm, detector_sp)
+    clock.advance(0.6)
+    await service.process_pcm_chunk("cam_sp", loud_pcm, detector_sp)
+    assert ("cam_sp", "speech") not in recorder.reasons
+
+    vad.prob = 0.80
+    clock.advance(0.6)
+    await service.process_pcm_chunk("cam_sp", loud_pcm, detector_sp)
+    assert recorder.reasons[-1] == ("cam_sp", "speech")
+
+
+async def test_vad_in_ai_or_volume_blocks_non_speech_volume_fallback() -> None:
+    class _MusicClassifier:
+        def classify_pcm16(self, pcm_bytes: bytes) -> AudioClassification | None:
+            return AudioClassification(label="Music", confidence=0.80, category=None)
+
+    clock = FakeClock(datetime(2026, 12, 30, 15, 0, 0, tzinfo=UTC))
+    recorder = _ReasonRecorder()
+    vad = _FakeVad(prob=0.05)
+    service = AudioMonitorService(
+        clock=clock,
+        audio_source=FakeAudioSource(),
+        recorder=recorder,
+        clip_repo=FakeClipRepo(),
+        classifier=_MusicClassifier(),
+        vad=vad,
+    )
+    detector = AudioTriggerDetector(
+        AudioTriggerConfig(
+            mode=TriggerMode.AI_OR_VOLUME,
+            threshold_dbfs=-35.0,
+            ai_noise_floor_dbfs=-60.0,
+            min_duration_seconds=0.0,
+            ai_classes=[AudioClassGroup.SPEECH],
+            vad_enabled=True,
+            vad_threshold=0.50,
+        )
+    )
+    loud_pcm = struct.pack("<4h", 12000, -12000, 12000, -12000)
+
+    await service.process_pcm_chunk("cam1", loud_pcm, detector)
+    assert recorder.reasons == []
+
+    vad.prob = 0.85
+    clock.advance(0.6)
+    await service.process_pcm_chunk("cam1", loud_pcm, detector)
+    assert recorder.reasons == [("cam1", "speech")]
+
+
+async def test_vad_skips_in_silence_resets_after_idle_and_falls_back_when_model_unavailable() -> (
+    None
+):
+    clock = FakeClock(datetime(2026, 12, 30, 15, 0, 0, tzinfo=UTC))
+    recorder = _ReasonRecorder()
+    vad = _FakeVad(prob=0.80)
+    service = AudioMonitorService(
+        clock=clock,
+        audio_source=FakeAudioSource(),
+        recorder=recorder,
+        clip_repo=FakeClipRepo(),
+        vad=vad,
+    )
+    detector = AudioTriggerDetector(
+        AudioTriggerConfig(
+            mode=TriggerMode.VOLUME,
+            threshold_dbfs=-35.0,
+            min_duration_seconds=0.0,
+            vad_enabled=True,
+            vad_threshold=0.50,
+        )
+    )
+    quiet_pcm = struct.pack("<4h", 5, -5, 5, -5)
+    loud_pcm = struct.pack("<4h", 12000, -12000, 12000, -12000)
+
+    # Silence skips VAD completely.
+    await service.process_pcm_chunk("cam1", quiet_pcm, detector)
+    assert vad.calls == []
+
+    # Active sound marks VAD active; >= 2s of silence afterwards resets state.
+    await service.process_pcm_chunk("cam1", loud_pcm, detector)
+    assert len(vad.calls) == 1
+    clock.advance(2.5)
+    await service.process_pcm_chunk("cam1", quiet_pcm, detector)
+    assert vad.resets == ["cam1"]
+
+    # When model is unavailable (None), volume mode falls back instead of blocking everything.
+    vad.prob = None
+    recorder2 = _ReasonRecorder()
+    service2 = AudioMonitorService(
+        clock=clock,
+        audio_source=FakeAudioSource(),
+        recorder=recorder2,
+        clip_repo=FakeClipRepo(),
+        vad=vad,
+    )
+    detector2 = AudioTriggerDetector(
+        AudioTriggerConfig(
+            mode=TriggerMode.VOLUME,
+            threshold_dbfs=-35.0,
+            min_duration_seconds=0.0,
+            vad_enabled=True,
+        )
+    )
+    await service2.process_pcm_chunk("cam2", loud_pcm, detector2)
+    assert recorder2.reasons == [("cam2", "audio")]

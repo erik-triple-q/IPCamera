@@ -10,7 +10,7 @@ Sprint-based action backlog sorted by priority (`P0` critical, `P1` high, `P2` m
 - [x] `P1` **Local Real-Time AI Audio Classification (YAMNet ONNX)** — Run YAMNet (`onnxruntime`, CPU-only, ~15 MB) on 16 kHz PCM windows gated behind `ai_noise_floor_dbfs` (0% extra CPU when quiet). Support mutually exclusive `TriggerMode` (`off`, `volume`, `ai`, `ai_or_volume` peak fallback), per-camera class filters (`Speech`, `Cat`, `Dog`, `Doorbell`, `Alarm`, `Impact`) + confidence threshold, live detected label + % in the card header, and clip tagging in `/recordings`.
 - [x] `P1` **Local Vision Object Detection (`YOLO11n` ONNX: Person / Cat / Dog)** — Sample `go2rtc` substream snapshots (`/api/frame.jpeg`) at 1–2 FPS, gate with a sub-millisecond NumPy motion-diff check (~0% CPU when still), and run `YOLO11n` ONNX (`320×320`, `onnxruntime` CPU) to detect `person`, `cat`, and `dog` on Raspberry Pi 5.
 - [x] `P1` **Speech Bandpass Filter (`300–3400 Hz`)** — Optional `ffmpeg` `highpass=f=300,lowpass=f=3400` toggle per camera in `AudioTriggerConfig` to ignore low-frequency wind/rumble and focus on speech.
-- [ ] `P2` **Voice Activity Detection (VAD)** — Optional lightweight `webrtcvad` / `silero-vad` filter alongside dBFS threshold so only human speech triggers recording.
+- [x] `P2` **Voice Activity Detection (VAD)** — Optional lightweight Silero VAD v5 ONNX filter alongside dBFS threshold and YAMNet so human speech is confirmed before triggering recording.
 - [x] `P2` **Touch Reorder Fallback on iOS** — Add compact `↑` / `↓` buttons next to `⋮⋮` on `/settings` for touch devices where HTML5 drag-and-drop is unavailable.
 - [x] `P2` **Live Audio Test / Calibration View** — Show 30s rolling dBFS history sparkline per camera to make threshold tuning effortless.
 

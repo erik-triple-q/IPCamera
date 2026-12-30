@@ -14,6 +14,7 @@ from ipcamera.application.ports import (
     ClipRepository,
     Clock,
     Notifier,
+    VoiceActivityDetector,
 )
 from ipcamera.application.task_utils import BackgroundTaskGroup
 from ipcamera.domain.audio_classes import AudioClassGroup, AudioClassification
@@ -32,6 +33,7 @@ logger = logging.getLogger(__name__)
 _YAMNET_WINDOW_BYTES = 15600 * 2  # 0.975s of 16 kHz mono int16 PCM
 _CLASSIFY_INTERVAL_SECONDS = 0.5
 _MIN_SPEECH_STREAK = 2
+_VAD_SILENCE_RESET_SECONDS = 2.0
 # Audio triggers and manual recordings are coordinated here, so they share one recorder holder.
 _RECORDER_HOLDER = "audio"
 
@@ -72,6 +74,7 @@ class AudioMonitorService:
         classifier: AudioClassifier | None = None,
         notifier: Notifier | None = None,
         manual_chunk_seconds: float = 1800.0,
+        vad: VoiceActivityDetector | None = None,
     ) -> None:
         self._clock = clock
         self._audio_source = audio_source
@@ -79,6 +82,7 @@ class AudioMonitorService:
         self._clip_repo = clip_repo
         self._on_status = on_status
         self._classifier = classifier
+        self._vad = vad
         self._notifier = notifier
         self._manual_chunk_seconds = manual_chunk_seconds
         self._cameras: dict[str, Camera] = {}
@@ -87,6 +91,7 @@ class AudioMonitorService:
         self._last_classified_at: dict[str, datetime] = {}
         self._last_classification: dict[str, AudioClassification] = {}
         self._speech_streak: dict[str, int] = {}
+        self._vad_last_active: dict[str, datetime] = {}
         self._manual_recording: set[str] = set()
         self._manual_started_at: dict[str, datetime] = {}
         self._active_reason: dict[str, str] = {}
@@ -139,6 +144,9 @@ class AudioMonitorService:
         self._manual_recording.discard(camera_id)
         self._manual_started_at.pop(camera_id, None)
         self._speech_streak.pop(camera_id, None)
+        self._vad_last_active.pop(camera_id, None)
+        if self._vad is not None:
+            self._vad.reset(camera_id)
         task = self._tasks.pop(camera_id, None)
         self._detectors.pop(camera_id, None)
         if task is not None:
@@ -234,6 +242,10 @@ class AudioMonitorService:
         self._tasks.clear()
         self._detectors.clear()
         self._speech_streak.clear()
+        if self._vad is not None:
+            for cam_id in list(self._vad_last_active):
+                self._vad.reset(cam_id)
+        self._vad_last_active.clear()
         await self._bg_tasks.cancel_all()
 
     async def _run_camera_loop(self, camera_id: str, detector: AudioTriggerDetector) -> None:
@@ -280,16 +292,40 @@ class AudioMonitorService:
 
         effective_rms = rms_dbfs
         trigger_reason = "audio"
-        if detector.config.mode in (TriggerMode.AI, TriggerMode.AI_OR_VOLUME):
+        vad_prob = await self._maybe_check_vad(camera_id, pcm_chunk, rms_dbfs, now, detector)
+        vad_blocks_speech = (
+            detector.config.vad_enabled
+            and vad_prob is not None
+            and vad_prob < detector.config.vad_threshold
+        )
+        vad_confirms_speech = (
+            detector.config.vad_enabled
+            and vad_prob is not None
+            and vad_prob >= detector.config.vad_threshold
+        )
+
+        if (
+            detector.config.mode == TriggerMode.VOLUME
+            and detector.config.vad_enabled
+            and vad_prob is not None
+            and rms_dbfs >= detector.effective_volume_threshold_dbfs
+        ):
+            if vad_confirms_speech:
+                trigger_reason = "speech"
+            elif detector.state != TriggerState.RECORDING:
+                effective_rms = -90.0
+        elif detector.config.mode in (TriggerMode.AI, TriggerMode.AI_OR_VOLUME):
             gate = detector.effective_ai_gate_dbfs
-            is_volume_fallback = (
+            raw_volume_fallback = (
                 detector.config.mode == TriggerMode.AI_OR_VOLUME
                 and rms_dbfs >= detector.effective_volume_threshold_dbfs
             )
+            is_volume_fallback = raw_volume_fallback and not vad_blocks_speech
             if rms_dbfs >= gate:
                 speech_confirmed = (
                     classification is not None
                     and classification.category == AudioClassGroup.SPEECH
+                    and not vad_blocks_speech
                     and (
                         detector.state == TriggerState.RECORDING
                         or self._speech_streak.get(camera_id, 0) >= _MIN_SPEECH_STREAK
@@ -315,6 +351,8 @@ class AudioMonitorService:
                     and classification.category is not None
                 ):
                     trigger_reason = classification.category.value
+                elif is_volume_fallback and vad_confirms_speech:
+                    trigger_reason = "speech"
                 if (
                     detector.state != TriggerState.RECORDING
                     and detector.config.ai_classes
@@ -417,6 +455,37 @@ class AudioMonitorService:
                     auto_threshold=detector.config.auto_threshold,
                 )
             )
+
+    async def _maybe_check_vad(
+        self,
+        camera_id: str,
+        pcm_chunk: bytes,
+        rms_dbfs: float,
+        now: datetime,
+        detector: AudioTriggerDetector,
+    ) -> float | None:
+        if (
+            self._vad is None
+            or not detector.config.enabled
+            or not detector.config.vad_enabled
+        ):
+            return None
+        gate = (
+            detector.effective_ai_gate_dbfs
+            if detector.config.mode in (TriggerMode.AI, TriggerMode.AI_OR_VOLUME)
+            else detector.effective_volume_threshold_dbfs
+        )
+        if rms_dbfs >= gate:
+            self._vad_last_active[camera_id] = now
+            return await asyncio.to_thread(self._vad.speech_probability, camera_id, pcm_chunk)
+        last_active = self._vad_last_active.get(camera_id)
+        if (
+            last_active is not None
+            and (now - last_active).total_seconds() >= _VAD_SILENCE_RESET_SECONDS
+        ):
+            self._vad.reset(camera_id)
+            self._vad_last_active.pop(camera_id, None)
+        return None
 
     async def _maybe_classify(
         self,

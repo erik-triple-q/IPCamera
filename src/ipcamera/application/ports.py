@@ -197,6 +197,22 @@ class AudioClassifier(Protocol):
         ...
 
 
+class VoiceActivityDetector(Protocol):
+    """Detects human speech probability in 16 kHz mono PCM16 chunks."""
+
+    def is_ready(self) -> bool:
+        """Return True if the VAD model is loaded or available."""
+        ...
+
+    def speech_probability(self, camera_id: str, pcm16_bytes: bytes) -> float | None:
+        """Return peak speech probability [0.0, 1.0] for the chunk, or None if unavailable."""
+        ...
+
+    def reset(self, camera_id: str) -> None:
+        """Reset recurrent VAD state for ``camera_id`` after silence or stream stop."""
+        ...
+
+
 class SnapshotSource(Protocol):
     """Fetches a single JPEG snapshot for a live camera stream."""
 

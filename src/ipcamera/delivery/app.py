@@ -47,6 +47,7 @@ from ipcamera.infrastructure.rtsp_probe import (
     probe_rtsp_stream,
 )
 from ipcamera.infrastructure.settings import AppSettings
+from ipcamera.infrastructure.silero_vad import SileroVadOnnxDetector
 from ipcamera.infrastructure.sqlite_repo import SqliteStorage
 from ipcamera.infrastructure.yamnet import YamnetOnnxClassifier
 from ipcamera.infrastructure.yolo_vision import YoloOnnxDetector
@@ -186,6 +187,7 @@ def create_app(
     )
     ai_inference_lock = threading.Lock()
     classifier = YamnetOnnxClassifier(cfg.models_dir, inference_lock=ai_inference_lock)
+    vad = SileroVadOnnxDetector(cfg.models_dir, inference_lock=ai_inference_lock)
     vision_detector = YoloOnnxDetector(cfg.models_dir, inference_lock=ai_inference_lock)
     notifier = NotificationDispatcher(
         load_settings=storage.load_notification_settings,
@@ -199,6 +201,7 @@ def create_app(
         clip_repo=storage,
         on_status=broadcaster.publish,
         classifier=classifier,
+        vad=vad,
         notifier=notifier,
         manual_chunk_seconds=float(cfg.manual_chunk_minutes * 60),
     )
