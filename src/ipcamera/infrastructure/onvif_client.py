@@ -22,6 +22,7 @@ from ipcamera.domain.onvif_events import (
     OnvifXmlError,
     classify_onvif_topic,
     extract_events_xaddr,
+    extract_soap_fault,
     extract_subscription_address,
     parse_event_topics,
     parse_pull_messages,
@@ -46,7 +47,7 @@ _GET_SERVICES_BODY = (
 )
 _GET_CAPS_BODY = (
     '<tds:GetCapabilities xmlns:tds="http://www.onvif.org/ver10/device/wsdl">'
-    "<tds:Category>Events</tds:Category>"
+    "<tds:Category>All</tds:Category>"
     "</tds:GetCapabilities>"
 )
 _GET_EVENT_PROPS_BODY = (
@@ -97,6 +98,22 @@ def _scrub_password(text: str, password: str) -> str:
     if not clean:
         return text
     return text.replace(clean, "***").replace(quote(clean, safe=""), "***")
+
+
+def _format_soap_error(status: int, body: bytes) -> str:
+    subcode, reason = extract_soap_fault(body)
+    subcode_low = subcode.lower() if subcode else ""
+    if status == 401 or "notauthorized" in subcode_low:
+        return "Authenticatie geweigerd (HTTP 401)"
+    if "actionnotsupported" in subcode_low:
+        return "Camera ondersteunt geen ONVIF PullPoint-events (ActionNotSupported)"
+    if subcode and reason:
+        return f"ONVIF fout ({subcode}): {reason}"
+    if reason:
+        return f"ONVIF fout (HTTP {status}): {reason}"
+    if subcode:
+        return f"ONVIF fout ({subcode}, HTTP {status})"
+    return f"ONVIF HTTP {status}"
 
 
 def build_wsse_header(
@@ -285,7 +302,7 @@ class OnvifPullPointClient:
                 auth=httpx.DigestAuth(username, password),
             )
         if status >= 400:
-            msg = f"ONVIF HTTP {status}"
+            msg = _format_soap_error(status, body)
             raise OnvifClientError(msg)
         return body
 

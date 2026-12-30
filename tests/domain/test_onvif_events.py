@@ -13,6 +13,7 @@ from ipcamera.domain.onvif_events import (
     OnvifXmlError,
     classify_onvif_topic,
     extract_events_xaddr,
+    extract_soap_fault,
     extract_subscription_address,
     parse_event_topics,
     parse_pull_messages,
@@ -234,3 +235,74 @@ def test_parse_pull_messages_preserves_property_operation_and_state() -> None:
 def test_xml_parsers_reject_unsafe_or_oversized_payloads(payload: bytes) -> None:
     with pytest.raises(OnvifXmlError):
         parse_pull_messages(payload)
+
+
+def test_parse_event_topics_skips_message_description_and_container_nodes() -> None:
+    props_xml = b"""
+    <s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope"
+                xmlns:tev="http://www.onvif.org/ver10/events/wsdl"
+                xmlns:wstop="http://docs.oasis-open.org/wsn/t-1"
+                xmlns:tns1="http://www.onvif.org/ver10/topics"
+                xmlns:tt="http://www.onvif.org/ver10/schema">
+      <s:Body>
+        <tev:GetEventPropertiesResponse>
+          <wstop:TopicSet>
+            <tns1:RuleEngine wstop:topic="true">
+              <CellMotionDetector wstop:topic="true">
+                <Motion wstop:topic="true">
+                  <tt:MessageDescription IsProperty="true">
+                    <tt:Source>
+                      <tt:SimpleItemDescription
+                        Name="VideoSourceConfigurationToken" Type="tt:ReferenceToken" />
+                    </tt:Source>
+                    <tt:Data>
+                      <tt:SimpleItemDescription Name="IsMotion" Type="xsd:boolean" />
+                    </tt:Data>
+                  </tt:MessageDescription>
+                </Motion>
+              </CellMotionDetector>
+            </tns1:RuleEngine>
+            <tns1:VideoSource>
+              <MotionAlarm wstop:topic="true">
+                <tt:MessageDescription>
+                  <tt:Data>
+                    <tt:SimpleItemDescription Name="State" Type="xsd:boolean" />
+                  </tt:Data>
+                </tt:MessageDescription>
+              </MotionAlarm>
+            </tns1:VideoSource>
+          </wstop:TopicSet>
+        </tev:GetEventPropertiesResponse>
+      </s:Body>
+    </s:Envelope>
+    """
+    assert parse_event_topics(props_xml) == (
+        "RuleEngine/CellMotionDetector/Motion",
+        "VideoSource/MotionAlarm",
+    )
+
+
+def test_extract_soap_fault_parses_subcode_and_reason() -> None:
+    fault_xml = b"""
+    <SOAP-ENV:Envelope xmlns:SOAP-ENV="http://www.w3.org/2003/05/soap-envelope">
+      <SOAP-ENV:Body>
+        <SOAP-ENV:Fault>
+          <SOAP-ENV:Code>
+            <SOAP-ENV:Value>SOAP-ENV:Receiver</SOAP-ENV:Value>
+            <SOAP-ENV:Subcode>
+              <SOAP-ENV:Value>ter:ActionNotSupported</SOAP-ENV:Value>
+            </SOAP-ENV:Subcode>
+          </SOAP-ENV:Code>
+          <SOAP-ENV:Reason>
+            <SOAP-ENV:Text xml:lang="en">Optional Action Not Implemented</SOAP-ENV:Text>
+          </SOAP-ENV:Reason>
+        </SOAP-ENV:Fault>
+      </SOAP-ENV:Body>
+    </SOAP-ENV:Envelope>
+    """
+    assert extract_soap_fault(fault_xml) == (
+        "ActionNotSupported",
+        "Optional Action Not Implemented",
+    )
+    assert extract_soap_fault(b"") == (None, None)
+    assert extract_soap_fault(b"not xml") == (None, None)

@@ -381,3 +381,70 @@ async def test_probe_blocks_loopback_camera_host_without_allowlist() -> None:
     assert "supersecret" not in result.detail
     with pytest.raises(OutboundTargetError):
         await client._validate_target_url("http://127.0.0.1:1984/onvif/device_service", "127.0.0.1")
+
+
+async def test_probe_uses_capabilities_all_and_surfaces_action_not_supported_fault() -> None:
+    saw_all_category = False
+    fault_xml = b"""
+    <SOAP-ENV:Envelope xmlns:SOAP-ENV="http://www.w3.org/2003/05/soap-envelope">
+      <SOAP-ENV:Body>
+        <SOAP-ENV:Fault>
+          <SOAP-ENV:Code>
+            <SOAP-ENV:Value>SOAP-ENV:Receiver</SOAP-ENV:Value>
+            <SOAP-ENV:Subcode>
+              <SOAP-ENV:Value>ter:ActionNotSupported</SOAP-ENV:Value>
+            </SOAP-ENV:Subcode>
+          </SOAP-ENV:Code>
+          <SOAP-ENV:Reason>
+            <SOAP-ENV:Text xml:lang="en">Optional Action Not Implemented</SOAP-ENV:Text>
+          </SOAP-ENV:Reason>
+        </SOAP-ENV:Fault>
+      </SOAP-ENV:Body>
+    </SOAP-ENV:Envelope>
+    """
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal saw_all_category
+        body = request.content.decode("utf-8")
+        if "GetSystemDateAndTime" in body:
+            return httpx.Response(200, content=_DATETIME_XML)
+        if "GetServices" in body:
+            return httpx.Response(200, content=_SERVICES_NO_EVENTS_XML)
+        if "GetCapabilities" in body:
+            assert "<tds:Category>All</tds:Category>" in body
+            saw_all_category = True
+            return httpx.Response(200, content=_CAPS_XML)
+        if "GetEventProperties" in body:
+            return httpx.Response(400, content=fault_xml)
+        if "CreatePullPointSubscription" in body:
+            return httpx.Response(400, content=fault_xml)
+        return httpx.Response(404)
+
+    client = OnvifPullPointClient(
+        http_transport=httpx.MockTransport(handler),
+        resolver=_resolver,
+    )
+    result = await client.probe(_camera())
+    assert saw_all_category is True
+    assert result.ok is False
+    assert "ActionNotSupported" in result.detail
+    assert "ondersteunt geen ONVIF PullPoint" in result.detail
+
+
+async def test_probe_surfaces_http_401_detail() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = request.content.decode("utf-8")
+        if "GetSystemDateAndTime" in body:
+            return httpx.Response(200, content=_DATETIME_XML)
+        return httpx.Response(
+            401,
+            headers={"WWW-Authenticate": 'Digest realm="cam", nonce="abc123", qop="auth"'},
+        )
+
+    client = OnvifPullPointClient(
+        http_transport=httpx.MockTransport(handler),
+        resolver=_resolver,
+    )
+    result = await client.probe(_camera())
+    assert result.ok is False
+    assert result.detail == "Authenticatie geweigerd (HTTP 401)"

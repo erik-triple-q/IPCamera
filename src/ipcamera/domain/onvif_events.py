@@ -200,8 +200,45 @@ def extract_subscription_address(xml_bytes: bytes) -> str | None:
     return None
 
 
+def extract_soap_fault(xml_bytes: bytes) -> tuple[str | None, str | None]:
+    """Extract (subcode, reason) from a SOAP 1.2 Fault response, if present."""
+    if not xml_bytes:
+        return None, None
+    try:
+        root = _parse_xml_safely(xml_bytes)
+    except OnvifXmlError:
+        return None, None
+    fault_el = next((el for el in root.iter() if _local_name(el.tag) == "Fault"), None)
+    if fault_el is None:
+        return None, None
+
+    subcode: str | None = None
+    for el in fault_el.iter():
+        if _local_name(el.tag) != "Subcode":
+            continue
+        for child in el:
+            if _local_name(child.tag) == "Value" and child.text:
+                raw_val = child.text.strip()
+                if raw_val:
+                    subcode = raw_val.split(":", 1)[-1]
+
+    reason: str | None = None
+    for el in fault_el.iter():
+        if _local_name(el.tag) != "Reason":
+            continue
+        for child in el:
+            if _local_name(child.tag) == "Text" and child.text:
+                text = child.text.strip()
+                if text:
+                    reason = text[:200]
+                    break
+        if reason is not None:
+            break
+    return subcode, reason
+
+
 def parse_event_topics(xml_bytes: bytes) -> tuple[str, ...]:
-    """Walk TopicSet in GetEventPropertiesResponse and return unique topic paths."""
+    """Walk TopicSet in GetEventPropertiesResponse and return unique leaf event topics."""
     root = _parse_xml_safely(xml_bytes)
     topic_set = next((el for el in root.iter() if _local_name(el.tag) == "TopicSet"), None)
     if topic_set is None:
@@ -213,17 +250,17 @@ def parse_event_topics(xml_bytes: bytes) -> tuple[str, ...]:
     def _walk(node: ET.Element, prefix: list[str]) -> None:
         for child in node:
             name = _local_name(child.tag)
+            if name == "MessageDescription":
+                continue
             path = [*prefix, name]
-            is_topic_attr = any(
-                _local_name(k) == "topic" and v.strip().lower() == "true"
-                for k, v in child.attrib.items()
-            )
-            if is_topic_attr or len(child) == 0:
+            sub_topics = [c for c in child if _local_name(c.tag) != "MessageDescription"]
+            has_msg_desc = len(sub_topics) != len(child)
+            if has_msg_desc or not sub_topics:
                 full = "/".join(path)
                 if full not in seen:
                     seen.add(full)
                     discovered.append(full)
-            if len(child) > 0:
+            if sub_topics:
                 _walk(child, path)
 
     _walk(topic_set, [])
