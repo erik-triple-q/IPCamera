@@ -19,6 +19,7 @@ logger = logging.getLogger(__name__)
 StreamQuality = Literal["main", "sub"]
 
 _H264_SUFFIX = "_h264"
+SNAPSHOT_TIMEOUT_SECONDS = 10.0
 
 
 def browser_stream_name(cam: Camera, quality: StreamQuality = "main") -> str:
@@ -220,11 +221,12 @@ class Go2RtcClient:
             resp = await self._get_client().get(
                 "/api/frame.jpeg",
                 params={"src": stream_name},
-                timeout=3.0,
+                timeout=SNAPSHOT_TIMEOUT_SECONDS,
             )
             resp.raise_for_status()
             return resp.content
-        except httpx.HTTPError:
+        except httpx.HTTPError as exc:
+            logger.warning("go2rtc snapshot failed for %s: %s", stream_name, type(exc).__name__)
             return None
 
     async def hls_master(self, stream_name: str) -> httpx.Response:

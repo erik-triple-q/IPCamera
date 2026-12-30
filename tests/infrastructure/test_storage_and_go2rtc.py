@@ -495,3 +495,49 @@ def test_sqlite_storage_ping_returns_true_and_false_on_error(tmp_path: Path) -> 
 
     store._connect = _boom  # type: ignore[method-assign]
     assert store.ping() is False
+
+
+async def test_go2rtc_fetch_snapshot_uses_generous_timeout_and_logs_timeout(
+    tmp_path: Path,
+    caplog: object,
+) -> None:
+    import logging
+
+    import httpx
+    from pytest import LogCaptureFixture
+
+    from ipcamera.infrastructure.go2rtc import Go2RtcClient
+
+    assert isinstance(caplog, LogCaptureFixture)
+    seen_timeouts: list[float | None] = []
+
+    def _ok_handler(request: httpx.Request) -> httpx.Response:
+        timeout_ext = request.extensions.get("timeout", {})
+        seen_timeouts.append(timeout_ext.get("read"))
+        return httpx.Response(200, content=b"\xff\xd8ok")
+
+    client = Go2RtcClient(base_url="http://127.0.0.1:1984", config_path=tmp_path / "go2rtc.yaml")
+    client._client = httpx.AsyncClient(
+        base_url="http://127.0.0.1:1984",
+        transport=httpx.MockTransport(_ok_handler),
+    )
+    try:
+        data = await client.fetch_snapshot("foscam_x5_sub")
+        assert data == b"\xff\xd8ok"
+        assert seen_timeouts and seen_timeouts[0] is not None and seen_timeouts[0] >= 10.0
+
+        def _timeout_handler(request: httpx.Request) -> httpx.Response:
+            raise httpx.ReadTimeout("timed out", request=request)
+
+        await client.close()
+        client._client = httpx.AsyncClient(
+            base_url="http://127.0.0.1:1984",
+            transport=httpx.MockTransport(_timeout_handler),
+        )
+        with caplog.at_level(logging.WARNING):
+            result = await client.fetch_snapshot("foscam_x5_sub")
+        assert result is None
+        assert "foscam_x5_sub" in caplog.text
+        assert "ReadTimeout" in caplog.text
+    finally:
+        await client.close()

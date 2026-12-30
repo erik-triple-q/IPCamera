@@ -26,6 +26,20 @@ _GO2RTC_HLS_ALLOWED_PARAMS = frozenset({"id", "n", "m", "mp4"})
 logger = logging.getLogger(__name__)
 
 
+async def _reject_bad_ws_origin(websocket: WebSocket) -> bool:
+    if is_ws_origin_allowed(websocket):
+        return False
+    logger.warning(
+        "WebSocket origin rejected for %s (origin=%r, host=%r, xfp=%r)",
+        websocket.url.path,
+        websocket.headers.get("origin"),
+        websocket.headers.get("host"),
+        websocket.headers.get("x-forwarded-proto"),
+    )
+    await websocket.close(code=1008)
+    return True
+
+
 def build_router(ctx: AppContext) -> APIRouter:
     """Create routes for live video relay and telemetry/video WebSockets."""
     router = APIRouter()
@@ -130,8 +144,7 @@ def build_router(ctx: AppContext) -> APIRouter:
 
     @router.websocket("/ws/audio-levels")
     async def audio_levels_ws(websocket: WebSocket) -> None:
-        if not is_ws_origin_allowed(websocket):
-            await websocket.close(code=1008)
+        if await _reject_bad_ws_origin(websocket):
             return
         if ctx.cfg.auth_enabled:
             token = websocket.cookies.get(SESSION_COOKIE_NAME)
@@ -152,8 +165,7 @@ def build_router(ctx: AppContext) -> APIRouter:
     async def mse_stream_ws(
         websocket: WebSocket, camera_id: str, quality: StreamQuality = "main"
     ) -> None:
-        if not is_ws_origin_allowed(websocket):
-            await websocket.close(code=1008)
+        if await _reject_bad_ws_origin(websocket):
             return
         if ctx.cfg.auth_enabled:
             token = websocket.cookies.get(SESSION_COOKIE_NAME)

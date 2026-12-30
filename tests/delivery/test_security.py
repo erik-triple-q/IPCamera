@@ -625,3 +625,32 @@ cameras:
         )
         assert logout_resp.status_code == 303
         assert logout_resp.headers["location"] == "/login"
+
+
+def test_ws_origin_rejection_logs_warning(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    import logging
+
+    cameras_file = tmp_path / "cameras.yaml"
+    cameras_file.write_text("cameras: []\n", encoding="utf-8")
+    settings = AppSettings(
+        cameras_file=cameras_file,
+        recordings_dir=tmp_path / "recordings",
+        data_dir=tmp_path / "data",
+        go2rtc_config_file=tmp_path / "go2rtc.yaml",
+        auth_enabled=False,
+    )
+    with (
+        caplog.at_level(logging.WARNING),
+        TestClient(create_app(settings=settings, start_monitor=False)) as client,
+        pytest.raises(WebSocketDisconnect),
+        client.websocket_connect(
+            "/ws/audio-levels",
+            headers={"origin": "https://evil.example"},
+        ),
+    ):
+        pass
+
+    assert "WebSocket origin rejected" in caplog.text
+    assert "/ws/audio-levels" in caplog.text

@@ -1653,6 +1653,8 @@ function renderCameraCard(cam) {
 
 async function loadCameras() {
   const res = await fetch("/api/cameras");
+  if (redirectToLoginIfUnauthorized(res)) return;
+  if (!res.ok) return;
   const cameras = await res.json();
   orderedCameraIds = cameras.map((c) => c.id);
   for (const [cameraId, stream] of activeStreams) {
@@ -1723,12 +1725,33 @@ function formatReasonTag(reason) {
 }
 
 let wsOfflineTimer = null;
+let wsReconnectDelayMs = 2000;
+let authRedirecting = false;
+
+function redirectToLoginIfUnauthorized(res) {
+  if (res && res.status === 401 && !authRedirecting) {
+    authRedirecting = true;
+    location.replace("/login");
+    return true;
+  }
+  return false;
+}
 
 function connectAudioWs() {
+  if (authRedirecting) return;
   const uiThrottle = new Map();
   const proto = location.protocol === "https:" ? "wss" : "ws";
   const ws = new WebSocket(`${proto}://${location.host}/ws/audio-levels`);
+  let opened = false;
+  const scheduleReconnect = () => {
+    if (authRedirecting) return;
+    const delay = wsReconnectDelayMs;
+    wsReconnectDelayMs = Math.min(wsReconnectDelayMs * 2, 30000);
+    setTimeout(connectAudioWs, delay);
+  };
   ws.onopen = () => {
+    opened = true;
+    wsReconnectDelayMs = 2000;
     if (wsOfflineTimer) {
       clearTimeout(wsOfflineTimer);
       wsOfflineTimer = null;
@@ -1738,6 +1761,7 @@ function connectAudioWs() {
     if (wsLabel) wsLabel.textContent = "Verbonden";
   };
   ws.onclose = () => {
+    if (authRedirecting) return;
     if (!wsOfflineTimer) {
       // Short reconnects should not flash the offline state.
       wsOfflineTimer = setTimeout(() => {
@@ -1746,7 +1770,19 @@ function connectAudioWs() {
         if (wsLabel) wsLabel.textContent = "Offline · herverbinden…";
       }, 1500);
     }
-    setTimeout(connectAudioWs, 2000);
+    if (!opened) {
+      fetch("/api/storage")
+        .then((res) => {
+          if (!redirectToLoginIfUnauthorized(res) && !authRedirecting) {
+            scheduleReconnect();
+          }
+        })
+        .catch(() => {
+          if (!authRedirecting) scheduleReconnect();
+        });
+      return;
+    }
+    scheduleReconnect();
   };
   ws.onmessage = (event) => {
     const msg = JSON.parse(event.data);
@@ -2265,6 +2301,7 @@ function renderRecentActivity() {
 async function loadRecentActivity() {
   try {
     const res = await fetch("/api/clips?limit=100");
+    if (redirectToLoginIfUnauthorized(res)) return;
     if (!res.ok) return;
     recentClips = await res.json();
     renderRecentActivity();
@@ -2276,6 +2313,7 @@ async function loadRecentActivity() {
 async function loadStorageSummary() {
   try {
     const res = await fetch("/api/storage");
+    if (redirectToLoginIfUnauthorized(res)) return;
     if (!res.ok) return;
     const data = await res.json();
     lastStorageSummary = data;
