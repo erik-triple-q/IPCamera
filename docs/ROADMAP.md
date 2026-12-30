@@ -5,29 +5,31 @@ Sprint-based action backlog sorted by priority (`P0` critical, `P1` high, `P2` m
 
 ---
 
-## Sprint 2 — Audio Intelligence & Mobile UX (Next)
+## Backlog (P3 — Optional / Nice-to-Have)
 
-- [x] `P1` **Local Real-Time AI Audio Classification (YAMNet ONNX)** — Run YAMNet (`onnxruntime`, CPU-only, ~15 MB) on 16 kHz PCM windows gated behind `ai_noise_floor_dbfs` (0% extra CPU when quiet). Support mutually exclusive `TriggerMode` (`off`, `volume`, `ai`, `ai_or_volume` peak fallback), per-camera class filters (`Speech`, `Cat`, `Dog`, `Doorbell`, `Alarm`, `Impact`) + confidence threshold, live detected label + % in the card header, and clip tagging in `/recordings`.
-- [x] `P1` **Local Vision Object Detection (`YOLO11n` ONNX: Person / Cat / Dog)** — Sample `go2rtc` substream snapshots (`/api/frame.jpeg`) at 1–2 FPS, gate with a sub-millisecond NumPy motion-diff check (~0% CPU when still), and run `YOLO11n` ONNX (`320×320`, `onnxruntime` CPU) to detect `person`, `cat`, and `dog` on Raspberry Pi 5.
-- [x] `P1` **Speech Bandpass Filter (`300–3400 Hz`)** — Optional `ffmpeg` `highpass=f=300,lowpass=f=3400` toggle per camera in `AudioTriggerConfig` to ignore low-frequency wind/rumble and focus on speech.
-- [x] `P2` **Voice Activity Detection (VAD)** — Optional lightweight Silero VAD v5 ONNX filter alongside dBFS threshold and YAMNet so human speech is confirmed before triggering recording.
-- [x] `P2` **Touch Reorder Fallback on iOS** — Add compact `↑` / `↓` buttons next to `⋮⋮` on `/settings` for touch devices where HTML5 drag-and-drop is unavailable.
-- [x] `P2` **Live Audio Test / Calibration View** — Show 30s rolling dBFS history sparkline per camera to make threshold tuning effortless.
+- [ ] `P3` **ONVIF Event Integration** — Optional camera motion/person event subscription alongside audio/vision triggers.
+- [ ] `P3` **Frontend/Backend Separation (React + TypeScript SPA)** — Optional migration from vanilla JS templates to a decoupled React/Vite + TypeScript frontend (shared WebSocket store, setup wizard, multi-user views) talking to the existing FastAPI REST/WebSocket API.
 
 ---
 
-## Sprint 3 — Operations, Storage & Notifications (Backlog)
+## Completed Sprints
+
+### Sprint 3 — Operations, Storage & Notifications (Completed)
 
 - [x] `P1` **SSH Key & Unattended `make update-pi`** — Document SSH key auth (`PI_HOST` in `.env`) and document SSD/NVMe mount for `./recordings` and `./data`.
 - [x] `P2` **Webhook / Push Notifications** — Optional alerts with snapshot via ntfy, Telegram, SMTP or webhook, sent only when a new recording actually starts (audio, vision or manual).
 - [x] `P2` **Camera Offline Notification** — Send an alert through the existing notifier when a camera stream becomes unreachable (and when it recovers).
 - [x] `P2` **Low-Disk Cleanup** — Configurable minimum free disk percentage with hysteresis buffer, oldest-first purge (optionally skipping manual clips) and a notification when clips are removed.
 - [x] `P2` **Storage Health Telemetry** — `/api/storage` summary with a disk usage meter in `/settings` and a storage warning on the live dashboard.
-- [ ] `P3` **ONVIF Event Integration** — Optional camera motion/person event subscription alongside audio triggers.
 
----
+### Sprint 2 — Audio Intelligence & Mobile UX (Completed)
 
-## Completed Sprints
+- [x] `P1` **Local Real-Time AI Audio Classification (YAMNet ONNX)** — Run YAMNet (`onnxruntime`, CPU-only, ~15 MB) on 16 kHz PCM windows gated behind `ai_noise_floor_dbfs` (0% extra CPU when quiet). Support mutually exclusive `TriggerMode` (`off`, `volume`, `ai`, `ai_or_volume` peak fallback), per-camera class filters (`Speech`, `Cat`, `Dog`, `Doorbell`, `Alarm`, `Impact`) + confidence threshold, live detected label + % in the card header, and clip tagging in `/recordings`.
+- [x] `P1` **Local Vision Object Detection (`YOLO11n` ONNX: Person / Cat / Dog)** — Stream scaled frames via a persistent low-FPS FFmpeg reader (`FfmpegFrameSource`), gate with a sub-millisecond NumPy motion-diff check (~0% CPU when still), and run `YOLO11n` ONNX (`416×416`, `onnxruntime` CPU) to detect `person`, `cat`, and `dog` on Raspberry Pi 5.
+- [x] `P1` **Speech Bandpass Filter (`300–3400 Hz`)** — Optional `ffmpeg` `highpass=f=300,lowpass=f=3400` toggle per camera in `AudioTriggerConfig` to ignore low-frequency wind/rumble and focus on speech.
+- [x] `P2` **Voice Activity Detection (VAD)** — Optional lightweight Silero VAD v5 ONNX filter alongside dBFS threshold and YAMNet so human speech is confirmed before triggering recording.
+- [x] `P2` **Touch Reorder Fallback on iOS** — Add compact `↑` / `↓` buttons next to `⋮⋮` on `/settings` for touch devices where HTML5 drag-and-drop is unavailable.
+- [x] `P2` **Live Audio Test / Calibration View** — Show 30s rolling dBFS history sparkline per camera to make threshold tuning effortless.
 
 ### Sprint 1 — MVP & Raspberry Pi 5 Foundation (Completed)
 
@@ -38,5 +40,4 @@ Sprint-based action backlog sorted by priority (`P0` critical, `P1` high, `P2` m
 - [x] `P1` **Manual Recording** — Red `Rec`/`Stop` toggle per camera with `_manual_` filename and elapsed `mm:ss` timer.
 - [x] `P1` **Feedback-Loop Protection** — Live view defaults to muted, auto-mutes during active recording, and allows unmuting when idle.
 - [x] `P1` **Web UI & Mobile/iOS Polish** — light `60-30-10` palette, click-to-expand live view, day-grouped `/recordings` with optimistic delete, collapsible `/settings` with connection test, H.265→H.264 auto-detection, and drag-and-drop camera ordering.
-- [x] `P1` **Security & Deployment** — Cookie-based `/login` gate, credential masking in probe errors, `ufw` + Tailscale Serve HTTPS (`make tailscale`), RPi5 ARM64 Docker setup (`make deploy`, `make update-pi`), and automated retention pruning (`14d` / `20 GB`).
-- [ ] `P3` **Frontend/Backend Separation (React + TypeScript SPA)** — Optional migration from vanilla JS templates to a decoupled React/Vite + TypeScript frontend (shared WebSocket store, setup wizard, multi-user views) talking to the existing FastAPI REST/WebSocket API.
+- [x] `P1` **Security & Deployment** — Cookie-based `/login` gate, credential masking in probe errors, `ufw` + Tailscale Serve HTTPS (`make tailscale`), RPi5 ARM64 Docker setup (`make deploy`, `make update-pi`, `make logs-pi`), and automated retention pruning (`14d` / `20 GB`).
