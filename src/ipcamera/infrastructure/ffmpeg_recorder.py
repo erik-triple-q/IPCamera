@@ -181,6 +181,24 @@ class FfmpegClipRecorder:
         """Return camera IDs with a running pre-roll buffer."""
         return set(self._buffers)
 
+    def is_buffer_fresh(self, camera_id: str, max_age_seconds: float = 30.0) -> bool:
+        """Return True when the pre-roll process is alive and its newest segment is recent."""
+        buf = self._buffers.get(camera_id)
+        if buf is None or buf.process.returncode is not None:
+            return False
+        try:
+            segments = list_segments(buf.buffer_dir)
+            if not segments:
+                return False
+            _, newest = segments[-1]
+            st = newest.stat()
+        except OSError:
+            return False
+        if st.st_size <= 0:
+            return False
+        age_seconds = self._clock.now().timestamp() - st.st_mtime
+        return age_seconds <= max_age_seconds
+
     def recording_audio_settings(self) -> RecordingAudioSettings:
         """Return the active global recording audio settings."""
         if self._recording_audio_for is not None:

@@ -364,3 +364,66 @@ async def test_notifier_rejects_ntfy_topic_traversal_and_url_query() -> None:
         assert len(results) == 1
         assert "fout" in results[0]
     assert http_calls == []
+
+
+async def test_notifier_uses_separate_cooldown_keys_and_health_labels() -> None:
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(200, json={"ok": True})
+
+    settings = NotificationSettings(
+        enabled=True,
+        public_base_url="https://ipcam.example.ts.net",
+        cooldown_seconds=60.0,
+        include_snapshot=False,
+        ntfy_enabled=True,
+        ntfy_url="https://ntfy.sh",
+        ntfy_topic="ipcam-alerts",
+    )
+    dispatcher = NotificationDispatcher(
+        load_settings=lambda: settings,
+        http_transport=httpx.MockTransport(handler),
+        resolver=_stub_resolver,
+    )
+    t0 = datetime(2026, 12, 30, 10, 0, 0, tzinfo=UTC)
+    await dispatcher.notify(
+        NotificationEvent(
+            camera_id="cam_front",
+            camera_name="Voordeur",
+            reason="person",
+            timestamp=t0,
+        )
+    )
+    await dispatcher.notify(
+        NotificationEvent(
+            camera_id="cam_front",
+            camera_name="Voordeur",
+            reason="camera_offline",
+            timestamp=t0 + timedelta(seconds=5),
+            include_snapshot=False,
+            link_path="/info",
+            cooldown_key="health:offline:cam_front",
+        )
+    )
+    await dispatcher.notify(
+        NotificationEvent(
+            camera_id="cam_front",
+            camera_name="Voordeur",
+            reason="camera_recovered",
+            timestamp=t0 + timedelta(seconds=10),
+            include_snapshot=False,
+            cooldown_key="health:recovered:cam_front",
+        )
+    )
+    assert len(requests) == 3
+    offline_req = requests[1]
+    assert offline_req.headers["X-Tags"] == "warning,camera"
+    assert offline_req.headers["X-Click"] == "https://ipcam.example.ts.net/info"
+    assert "Camera onbereikbaar" in offline_req.content.decode("utf-8")
+    assert "Open systeeminfo" in offline_req.content.decode("utf-8")
+    recovered_req = requests[2]
+    assert recovered_req.headers["X-Tags"] == "white_check_mark,camera"
+    assert "Camera weer online" in recovered_req.content.decode("utf-8")
+    assert recovered_req.headers["X-Click"] == "https://ipcam.example.ts.net/#camera=cam_front"

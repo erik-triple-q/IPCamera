@@ -205,6 +205,14 @@ class SnapshotSource(Protocol):
         ...
 
 
+class BufferLivenessSource(Protocol):
+    """Reports whether a camera's rolling pre-roll buffer is actively receiving video."""
+
+    def is_buffer_fresh(self, camera_id: str, max_age_seconds: float = 30.0) -> bool:
+        """Return True when the pre-roll process is alive and its latest segment is recent."""
+        ...
+
+
 class VisionDetector(Protocol):
     """Detects target objects (person, cat, dog) in a JPEG camera snapshot."""
 

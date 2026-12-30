@@ -34,7 +34,25 @@ _REASON_LABELS = {
     "impact": "Harde knal gedetecteerd",
     "audio": "Geluid boven drempel",
     "manual": "Handmatige opname",
+    "camera_offline": "Camera onbereikbaar",
+    "camera_recovered": "Camera weer online",
 }
+
+
+def _link_label(event: NotificationEvent) -> str:
+    if event.link_path == "/info":
+        return "Open systeeminfo"
+    if event.link_path:
+        return "Open instellingen"
+    return "Open camera"
+
+
+def _ntfy_tags(event: NotificationEvent) -> str:
+    if event.reason == "camera_offline":
+        return "warning,camera"
+    if event.reason == "camera_recovered":
+        return "white_check_mark,camera"
+    return "camera,bell"
 
 
 def build_camera_link(base_url: str, camera_id: str) -> str:
@@ -61,7 +79,7 @@ def format_notification_text(event: NotificationEvent, camera_url: str) -> tuple
     local_time = event.timestamp.astimezone().strftime("%H:%M:%S")
     lines = [f"{reason_text} om {local_time}"]
     if camera_url.startswith("http"):
-        link_label = "Open instellingen" if event.link_path else "Open camera"
+        link_label = _link_label(event)
         lines.append(f"{link_label}: {camera_url}")
     return title, "\n".join(lines)
 
@@ -119,12 +137,13 @@ class NotificationDispatcher:
         if not settings.enabled:
             return
 
-        last_at = self._last_sent.get(event.camera_id)
+        cooldown_key = event.cooldown_key or event.camera_id
+        last_at = self._last_sent.get(cooldown_key)
         if last_at is not None:
             elapsed = (event.timestamp - last_at).total_seconds()
             if elapsed < settings.cooldown_seconds:
                 return
-        self._last_sent[event.camera_id] = event.timestamp
+        self._last_sent[cooldown_key] = event.timestamp
 
         snapshot = event.snapshot_jpeg
         if (
@@ -143,6 +162,7 @@ class NotificationDispatcher:
             snapshot_jpeg=snapshot,
             include_snapshot=event.include_snapshot,
             link_path=event.link_path,
+            cooldown_key=event.cooldown_key,
         )
         await self._dispatch_all(settings, enriched)
 
@@ -256,10 +276,10 @@ class NotificationDispatcher:
         headers: dict[str, str] = {
             "X-Title": title,
             "X-Priority": "high",
-            "X-Tags": "camera,bell",
+            "X-Tags": _ntfy_tags(event),
         }
         if camera_url.startswith("http"):
-            action_label = "Open instellingen" if event.link_path else "Open camera"
+            action_label = _link_label(event)
             headers["X-Click"] = camera_url
             headers["X-Actions"] = f"view, {action_label}, {camera_url}"
         if settings.ntfy_token.strip():
@@ -285,7 +305,7 @@ class NotificationDispatcher:
         token = settings.telegram_bot_token.strip()
         chat_id = settings.telegram_chat_id.strip()
         text = f"{title}\n{body}"
-        action_label = "Open instellingen" if event.link_path else "Open camera"
+        action_label = _link_label(event)
         reply_markup = (
             json.dumps({"inline_keyboard": [[{"text": action_label, "url": camera_url}]]})
             if camera_url.startswith("http")

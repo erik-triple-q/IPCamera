@@ -482,3 +482,16 @@ def test_sqlite_delete_does_not_invoke_on_clip_saved(tmp_path: Path) -> None:
     saved_events.clear()
     store.delete("c1")
     assert saved_events == []
+
+
+def test_sqlite_storage_ping_returns_true_and_false_on_error(tmp_path: Path) -> None:
+    import sqlite3
+
+    store = SqliteStorage(tmp_path / "ping.db")
+    assert store.ping() is True
+
+    def _boom() -> sqlite3.Connection:
+        raise sqlite3.OperationalError("disk unavailable")
+
+    store._connect = _boom  # type: ignore[method-assign]
+    assert store.ping() is False

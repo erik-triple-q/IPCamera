@@ -74,6 +74,15 @@ class SqliteStorage:
             with conn:
                 yield conn
 
+    def ping(self) -> bool:
+        """Return True when SQLite responds to a lightweight read probe."""
+        try:
+            with self._connect() as conn:
+                conn.execute("SELECT 1").fetchone()
+            return True
+        except sqlite3.Error:
+            return False
+
     def _init_schema(self) -> None:
         create_flags = os.O_CREAT | os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0)
         with contextlib.suppress(OSError):

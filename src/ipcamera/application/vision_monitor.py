@@ -17,6 +17,7 @@ from ipcamera.application.ports import (
     SnapshotSource,
     VisionDetector,
 )
+from ipcamera.application.task_utils import BackgroundTaskGroup
 from ipcamera.domain.models import Camera, NotificationEvent
 from ipcamera.domain.vision_classes import VisionDetection
 from ipcamera.infrastructure.yolo_vision import compute_motion_score, decode_gray_thumb
@@ -70,6 +71,7 @@ class VisionMonitorService:
         self._recording_hard_cap: dict[str, datetime] = {}
         self._recording_reason: dict[str, str] = {}
         self._consecutive_hits: dict[str, int] = {}
+        self._bg_tasks = BackgroundTaskGroup()
 
     def start_camera(self, camera: Camera) -> None:
         """Start vision polling for a camera if enabled and detector is ready."""
@@ -127,6 +129,7 @@ class VisionMonitorService:
         self._consecutive_hits.clear()
         for camera_id in list(self._recording_until):
             await self._finalize_recording(camera_id)
+        await self._bg_tasks.cancel_all()
 
     async def _run_camera_loop(self, camera_id: str) -> None:
         while True:
@@ -223,11 +226,6 @@ class VisionMonitorService:
         max_remaining = (
             max(0.0, round((hard_cap - now).total_seconds(), 1)) if recording and hard_cap else None
         )
-        max_remaining = (
-            max(0.0, round((hard_cap - now).total_seconds(), 1))
-            if recording and hard_cap
-            else None
-        )
         self._on_status(
             VisionStatusEvent(
                 camera_id=camera_id,
@@ -270,7 +268,7 @@ class VisionMonitorService:
             self._recording_reason[camera.id] = reason
             logger.info("Vision trigger START for %s (reason=%s)", camera.id, reason)
             if self._notifier is not None and camera.notifications_enabled:
-                asyncio.create_task(
+                self._bg_tasks.spawn(
                     self._notifier.notify(
                         NotificationEvent(
                             camera_id=camera.id,
@@ -278,7 +276,8 @@ class VisionMonitorService:
                             reason=reason,
                             timestamp=now,
                         )
-                    )
+                    ),
+                    name=f"notify-vision-{camera.id}",
                 )
             return
 

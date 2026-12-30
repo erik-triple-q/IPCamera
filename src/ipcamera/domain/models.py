@@ -221,6 +221,8 @@ class NotificationSettings(BaseModel):
     public_base_url: str = ""
     cooldown_seconds: float = Field(default=60.0, ge=0.0, le=3600.0)
     include_snapshot: bool = True
+    notify_on_camera_offline: bool = True
+    camera_offline_grace_seconds: int = Field(default=90, ge=30, le=600)
     ntfy_enabled: bool = False
     ntfy_url: str = "https://ntfy.sh"
     ntfy_topic: str = ""
@@ -252,6 +254,7 @@ class NotificationEvent:
     snapshot_jpeg: bytes | None = None
     include_snapshot: bool = True
     link_path: str | None = None
+    cooldown_key: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

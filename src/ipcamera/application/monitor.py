@@ -15,6 +15,7 @@ from ipcamera.application.ports import (
     Clock,
     Notifier,
 )
+from ipcamera.application.task_utils import BackgroundTaskGroup
 from ipcamera.domain.audio_classes import AudioClassGroup, AudioClassification
 from ipcamera.domain.models import (
     AudioLevelSample,
@@ -90,6 +91,7 @@ class AudioMonitorService:
         self._manual_started_at: dict[str, datetime] = {}
         self._active_reason: dict[str, str] = {}
         self._tasks: dict[str, asyncio.Task[None]] = {}
+        self._bg_tasks = BackgroundTaskGroup()
 
     def start_camera(self, camera: Camera) -> None:
         """Start monitoring a camera if enabled and not already running."""
@@ -232,6 +234,7 @@ class AudioMonitorService:
         self._tasks.clear()
         self._detectors.clear()
         self._speech_streak.clear()
+        await self._bg_tasks.cancel_all()
 
     async def _run_camera_loop(self, camera_id: str, detector: AudioTriggerDetector) -> None:
         try:
@@ -347,7 +350,7 @@ class AudioMonitorService:
                     )
                     cam = self._cameras.get(camera_id)
                     if self._notifier is not None and (cam is None or cam.notifications_enabled):
-                        asyncio.create_task(
+                        self._bg_tasks.spawn(
                             self._notifier.notify(
                                 NotificationEvent(
                                     camera_id=camera_id,
@@ -355,7 +358,8 @@ class AudioMonitorService:
                                     reason=trigger_reason,
                                     timestamp=now,
                                 )
-                            )
+                            ),
+                            name=f"notify-audio-{camera_id}",
                         )
             elif decision.action == TriggerAction.EXTEND_RECORDING:
                 logger.debug(

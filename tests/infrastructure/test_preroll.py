@@ -266,3 +266,51 @@ def test_video_copy_args_tag_hevc_as_hvc1_once_codec_is_known(tmp_path: Path) ->
     assert rec._video_copy_args("cam1") == ["-c:v", "copy", "-tag:v", "hvc1"]
     rec.set_video_codec("cam1", "h264")
     assert rec._video_copy_args("cam1") == ["-c:v", "copy"]
+
+
+async def test_is_buffer_fresh_checks_process_and_segment_age(tmp_path: Path) -> None:
+    import os
+
+    class _FixedClock:
+        def __init__(self, ts: datetime) -> None:
+            self._ts = ts
+
+        def now(self) -> datetime:
+            return self._ts
+
+    base = datetime(2026, 12, 30, 10, 0, 0, tzinfo=UTC)
+    clock = _FixedClock(base)
+    rec = FfmpegClipRecorder(
+        recordings_dir=tmp_path / "recordings",
+        clock=clock,
+        preroll_dir=tmp_path / "preroll",
+    )
+    assert rec.is_buffer_fresh("cam1", max_age_seconds=30.0) is False
+
+    buf_dir = tmp_path / "preroll" / "cam1"
+    buf_dir.mkdir(parents=True)
+    seg = buf_dir / "seg_00000001.mkv"
+    seg.write_bytes(b"data")
+    os.utime(seg, (base.timestamp() - 5.0, base.timestamp() - 5.0))
+
+    live_proc = await asyncio.create_subprocess_exec("sleep", "5")
+    try:
+        rec._buffers["cam1"] = _PreRollBuffer(
+            camera_id="cam1",
+            pre_roll_seconds=5.0,
+            buffer_dir=buf_dir,
+            process=live_proc,
+        )
+        assert rec.is_buffer_fresh("cam1", max_age_seconds=30.0) is True
+
+        os.utime(seg, (base.timestamp() - 45.0, base.timestamp() - 45.0))
+        assert rec.is_buffer_fresh("cam1", max_age_seconds=30.0) is False
+
+        seg.write_bytes(b"")
+        os.utime(seg, (base.timestamp() - 2.0, base.timestamp() - 2.0))
+        assert rec.is_buffer_fresh("cam1", max_age_seconds=30.0) is False
+    finally:
+        live_proc.terminate()
+        await live_proc.wait()
+
+    assert rec.is_buffer_fresh("cam1", max_age_seconds=30.0) is False
