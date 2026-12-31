@@ -13,7 +13,7 @@
   <link rel="icon" type="image/svg+xml" href="/static/favicon.svg" />
   <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
   <link rel="manifest" href="/manifest.webmanifest" />
-  <link rel="stylesheet" href="/static/styles.css?v=69" />
+  <link rel="stylesheet" href="/static/styles.css?v=72" />
 </head>
 
 <body>
@@ -513,6 +513,10 @@
                 <span>Handmatig gemaakte opnames overslaan bij automatisch opruimen</span>
               </label>
               <label class="checkbox-row wide">
+                <input type="checkbox" name="auto_warm_proxies" checked />
+                <span>H.264-proxies automatisch vooraf aanmaken voor HEVC-opnames (direct afspelen en spoelen)</span>
+              </label>
+              <label class="checkbox-row wide">
                 <input type="checkbox" name="notify_on_cleanup" checked />
                 <span>Stuur melding op je telefoon wanneer opnames automatisch worden opgeruimd</span>
               </label>
@@ -561,7 +565,7 @@
   <script src="/static/pwa.js?v=1" defer></script>
   <script src="/static/audio-sparkline.js?v=1" defer></script>
   <script src="/static/settings-constraints.js?v=1" defer></script>
-  <script src="/static/settings.js?v=47" defer></script>
+  <script src="/static/settings.js?v=48" defer></script>
 </body>
 
 </html>

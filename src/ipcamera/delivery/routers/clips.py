@@ -12,8 +12,6 @@ from ipcamera.delivery.schemas import ClipOut
 from ipcamera.infrastructure.clip_transcoder import MAX_SYNC_TRANSCODE_SECONDS
 from ipcamera.infrastructure.ffmpeg_process import probe_video_codec
 
-_CLIP_CODEC_CACHE_MAX = 1000
-
 
 async def _await_or_disconnect[T](
     request: Request, coro: Coroutine[object, object, T]
@@ -86,9 +84,9 @@ def build_router(ctx: AppContext) -> APIRouter:
             if clip_id not in ctx.clip_codec_cache:
                 codec = await probe_video_codec(clip.file_path)
                 if clip_id not in ctx.clip_codec_cache:
-                    while len(ctx.clip_codec_cache) >= _CLIP_CODEC_CACHE_MAX:
-                        ctx.clip_codec_cache.pop(next(iter(ctx.clip_codec_cache)))
-                    ctx.clip_codec_cache[clip_id] = codec
+                    ctx.set_clip_codec(clip_id, codec)
+                if codec is not None:
+                    await asyncio.to_thread(ctx.storage.set_video_codec, clip_id, codec)
             if ctx.clip_codec_cache[clip_id] == "hevc":
                 cached = await asyncio.to_thread(
                     ctx.clip_transcoder.cached_path_if_fresh, clip.file_path, clip_id

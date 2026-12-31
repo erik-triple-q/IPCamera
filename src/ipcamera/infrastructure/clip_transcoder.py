@@ -3,6 +3,7 @@
 import asyncio
 import contextlib
 import logging
+import os
 import re
 import shutil
 import tempfile
@@ -206,6 +207,7 @@ class ClipTranscoder:
                 low_priority=low_priority,
             )
         await asyncio.to_thread(tmp_target.replace, target)
+        await asyncio.to_thread(self._sync_proxy_mtime, target, source)
         await asyncio.to_thread(self._prune_cache)
         return target
 
@@ -435,6 +437,7 @@ class ClipTranscoder:
         clip_id: str,
         *,
         duration_seconds: float | None = None,
+        known_video_codec: str | None = None,
     ) -> asyncio.Task[None] | None:
         """Queue a low-priority background pre-transcode (or low-res proxy for long HEVC clips)."""
         if duration_seconds is not None and duration_seconds > MAX_PREWARM_DURATION_SECONDS:
@@ -442,7 +445,12 @@ class ClipTranscoder:
         if (existing := self._warm_tasks.get(clip_id)) is not None:
             return existing
         task = asyncio.create_task(
-            self._warm_clip(source, clip_id, duration_seconds=duration_seconds),
+            self._warm_clip(
+                source,
+                clip_id,
+                duration_seconds=duration_seconds,
+                known_video_codec=known_video_codec,
+            ),
             name=f"warm-{clip_id}",
         )
         self._warm_tasks[clip_id] = task
@@ -455,6 +463,7 @@ class ClipTranscoder:
         clip_id: str,
         *,
         duration_seconds: float | None = None,
+        known_video_codec: str | None = None,
     ) -> None:
         try:
             async with self._warm_lock:
@@ -463,7 +472,8 @@ class ClipTranscoder:
                 target = self._cache_dir / f"{clip_id}.mp4"
                 if await asyncio.to_thread(self._is_fresh, target, source):
                     return
-                if await probe_video_codec(source) != "hevc":
+                codec = known_video_codec or await probe_video_codec(source)
+                if not codec or codec.lower() not in {"hevc", "h265"}:
                     return
                 is_long_proxy = (
                     duration_seconds is not None and duration_seconds > LONG_PROXY_DURATION_SECONDS
@@ -645,6 +655,18 @@ class ClipTranscoder:
             raise
         finally:
             await stderr.close()
+
+    @staticmethod
+    def _sync_proxy_mtime(target: Path, source: Path) -> None:
+        """Align proxy mtime with source so cache eviction drops oldest recordings first."""
+        try:
+            src_mtime_ns = source.stat().st_mtime_ns
+            os.utime(target, ns=(src_mtime_ns, src_mtime_ns))
+            if target.stat().st_mtime_ns < src_mtime_ns:
+                bumped = src_mtime_ns + 1_000_000_000
+                os.utime(target, ns=(bumped, bumped))
+        except OSError:
+            pass
 
     @staticmethod
     def _is_non_empty(path: Path) -> bool:

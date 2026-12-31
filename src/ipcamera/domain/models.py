@@ -50,6 +50,7 @@ class StorageSettings(BaseModel):
     free_disk_buffer_pct: float = Field(default=10.0, ge=0.0, le=50.0)
     notify_on_cleanup: bool = True
     protect_manual_recordings: bool = False
+    auto_warm_proxies: bool = True
 
     @model_validator(mode="after")
     def _validate_target_free_pct(self) -> StorageSettings:
@@ -283,3 +284,4 @@ class RecordingClip:
     file_path: Path
     trigger_reason: str = "audio"
     file_size_bytes: int = 0
+    video_codec: str | None = None

@@ -70,7 +70,7 @@ class AppSettings(BaseSettings):
     models_dir: Path = Path("models")
     preroll_dir: Path = Field(default_factory=_default_preroll_dir)
     compat_cache_dir: Path | None = None
-    auto_warm_proxies: bool = False
+    auto_warm_proxies: bool = True
     go2rtc_url: str = "http://127.0.0.1:1984"
     go2rtc_rtsp_port: int = 8554
     go2rtc_config_file: Path = Path("go2rtc.yaml")
@@ -118,6 +118,7 @@ class AppSettings(BaseSettings):
             max_recordings_gb=self.max_recordings_gb,
             min_free_disk_pct=self.min_free_disk_pct,
             free_disk_buffer_pct=self.free_disk_buffer_pct,
+            auto_warm_proxies=self.auto_warm_proxies,
         )
 
     @model_validator(mode="after")

@@ -143,7 +143,7 @@ def create_app(
         if not ctx_ref:
             return
         ctx = ctx_ref[0]
-        if cfg.auto_warm_proxies:
+        if ctx.storage_settings.auto_warm_proxies:
             clip_transcoder.schedule_warm(file_path, clip_id, duration_seconds=duration_seconds)
         running = ctx.disk_check_task
         if running is not None and not running.done():
@@ -281,7 +281,6 @@ def create_app(
         cameras_list = camera_repo.list_all()
         maintenance_task: asyncio.Task[None] | None = None
         probe_task: asyncio.Task[None] | None = None
-        warm_task: asyncio.Task[None] | None = None
         if start_monitor:
             go2rtc.set_hardware_encoding(await detect_hardware_encoding())
             await go2rtc.sync_streams(cameras_list)
@@ -306,22 +305,8 @@ def create_app(
                 name="camera-probe",
             )
 
-            async def _warm_recent_hevc() -> None:
-                await asyncio.sleep(5.0)
-                recent = await asyncio.to_thread(
-                    storage.list_recent, None, clip_transcoder.max_cached_clips
-                )
-                for recent_clip in recent:
-                    task = clip_transcoder.schedule_warm(
-                        recent_clip.file_path,
-                        recent_clip.id,
-                        duration_seconds=recent_clip.duration_seconds,
-                    )
-                    if task is not None:
-                        await task
-
-            if cfg.auto_warm_proxies:
-                warm_task = asyncio.create_task(_warm_recent_hevc(), name="compat-warm-recent")
+            if ctx.storage_settings.auto_warm_proxies:
+                ctx.start_proxy_backfill(delay_seconds=5.0)
         try:
             yield
         finally:
@@ -330,7 +315,12 @@ def create_app(
             await vision_monitor.stop_all()
             await onvif_monitor.stop_all()
             await monitor.stop_all()
-            for bg_task in (maintenance_task, probe_task, warm_task, ctx.disk_check_task):
+            for bg_task in (
+                maintenance_task,
+                probe_task,
+                ctx.proxy_backfill_task,
+                ctx.disk_check_task,
+            ):
                 if bg_task is not None:
                     bg_task.cancel()
                     with contextlib.suppress(asyncio.CancelledError):

@@ -512,6 +512,7 @@ def test_storage_settings_roundtrip_and_validation(tmp_path: Path) -> None:
             "free_disk_buffer_pct": 10.0,
             "notify_on_cleanup": True,
             "protect_manual_recordings": False,
+            "auto_warm_proxies": True,
         }
 
         updated = client.put(
@@ -533,6 +534,7 @@ def test_storage_settings_roundtrip_and_validation(tmp_path: Path) -> None:
             "free_disk_buffer_pct": 8.0,
             "notify_on_cleanup": False,
             "protect_manual_recordings": True,
+            "auto_warm_proxies": True,
         }
 
         # /api/storage reflects the updated live max_recordings_gb
@@ -704,7 +706,7 @@ def test_html_pages_share_consistent_pwa_meta_tags(tmp_path: Path) -> None:
             assert '<meta name="theme-color" content="#06335a"' in html, route
             assert '<meta name="apple-mobile-web-app-title" content="IPCamera"' in html, route
             assert 'name="apple-mobile-web-app-status-bar-style"' in html, route
-            assert "/static/styles.css?v=69" in html, route
+            assert "/static/styles.css?v=72" in html, route
             if route == "/settings":
                 assert "/static/settings-constraints.js?v=1" in html, route
             assert "fonts.googleapis.com" not in html, route
@@ -954,7 +956,7 @@ def test_setup_test_connection_reports_video_profile_and_keyframe_advice(
 def test_api_exposes_proxy_status_on_clips_and_cache_summary_on_info(tmp_path: Path) -> None:
     from ipcamera.infrastructure.settings import AppSettings
 
-    assert AppSettings(auth_secret="a" * 32).auto_warm_proxies is False
+    assert AppSettings(auth_secret="a" * 32).auto_warm_proxies is True
     _clip_with_video(tmp_path, "hevc_proxy", "hevc")
     cache_dir = tmp_path / "recordings" / ".compat_cache"
     cache_dir.mkdir(parents=True, exist_ok=True)
@@ -985,6 +987,173 @@ def test_api_exposes_proxy_status_on_clips_and_cache_summary_on_info(tmp_path: P
         assert info["proxy_cache"]["cached_count"] == 1
         assert info["proxy_cache"]["cache_size_bytes"] == 2048
         assert info["proxy_cache"]["max_cached_clips"] == 100
+        assert info["proxy_cache"]["hevc_eligible_count"] == 1
+        assert info["proxy_cache"]["hevc_cached_count"] == 1
+        assert info["proxy_cache"]["missing_count"] == 0
+        assert info["proxy_cache"]["auto_warm_enabled"] is True
+        assert info["proxy_cache"]["backfill_running"] is False
+        assert info["proxy_cache"]["backfill_phase"] == "idle"
+        assert info["proxy_cache"]["current_file"] is None
+        assert info["proxy_cache"]["completed_in_run"] == 0
+        assert info["proxy_cache"]["recent_files"] == []
+
+
+def test_info_counts_only_eligible_hevc_clips_and_storage_persists_auto_warm(
+    tmp_path: Path,
+) -> None:
+    store = SqliteStorage(tmp_path / "data" / "ipcamera.db")
+    rec_dir = tmp_path / "recordings" / "cam_front"
+    rec_dir.mkdir(parents=True, exist_ok=True)
+    cache_dir = tmp_path / "recordings" / ".compat_cache"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+
+    for clip_id, codec, duration in (
+        ("hevc_cached", "hevc", 30.0),
+        ("hevc_missing", "hevc", 30.0),
+        ("h264_clip", "h264", 30.0),
+        ("hevc_too_long", "hevc", 4000.0),
+    ):
+        clip_path = rec_dir / f"{clip_id}.mp4"
+        clip_path.write_bytes(b"video")
+        store.save(
+            RecordingClip(
+                id=clip_id,
+                camera_id="cam_front",
+                started_at=datetime(2026, 11, 28, 10, 0, 0, tzinfo=UTC),
+                duration_seconds=duration,
+                peak_dbfs=-20.0,
+                file_path=clip_path,
+                video_codec=codec,
+            )
+        )
+    (cache_dir / "hevc_cached.mp4").write_bytes(b"proxy")
+
+    with _make_client(tmp_path) as client:
+        info = client.get("/api/info").json()
+        pc = info["proxy_cache"]
+        assert pc["hevc_eligible_count"] == 2
+        assert pc["hevc_cached_count"] == 1
+        assert pc["missing_count"] == 1
+        assert pc["unknown_codec_count"] == 0
+        assert pc["auto_warm_enabled"] is True
+
+        r_off = client.put(
+            "/api/setup/storage",
+            json={
+                "retention_days": 14,
+                "max_recordings_gb": 20.0,
+                "min_free_disk_pct": 15.0,
+                "free_disk_buffer_pct": 10.0,
+                "notify_on_cleanup": True,
+                "protect_manual_recordings": False,
+                "auto_warm_proxies": False,
+            },
+        )
+        assert r_off.status_code == 200
+        assert r_off.json()["auto_warm_proxies"] is False
+        assert client.get("/api/setup/storage").json()["auto_warm_proxies"] is False
+        assert client.get("/api/info").json()["proxy_cache"]["auto_warm_enabled"] is False
+
+        r_on = client.put(
+            "/api/setup/storage",
+            json={
+                "retention_days": 14,
+                "max_recordings_gb": 20.0,
+                "min_free_disk_pct": 15.0,
+                "free_disk_buffer_pct": 10.0,
+                "notify_on_cleanup": True,
+                "protect_manual_recordings": False,
+                "auto_warm_proxies": True,
+            },
+        )
+        assert r_on.status_code == 200
+        assert r_on.json()["auto_warm_proxies"] is True
+
+
+def test_proxy_backfill_skips_h264_and_persists_probed_codecs(tmp_path: Path) -> None:
+    import time
+
+    _clip_with_video(tmp_path, "h264_only", "h264")
+    _clip_with_video(tmp_path, "hevc_need", "hevc")
+    store = SqliteStorage(tmp_path / "data" / "ipcamera.db")
+
+    with _make_client(tmp_path) as client:
+        resp = client.post("/api/proxy-cache/backfill")
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["started"] is True
+        assert body["proxy_cache"]["backfill_running"] is True
+        assert body["proxy_cache"]["backfill_phase"] != "idle"
+
+        # Wait briefly for the background backfill task inside the TestClient loop.
+        deadline = time.monotonic() + 10.0
+        while time.monotonic() < deadline:
+            pc = client.get("/api/info").json()["proxy_cache"]
+            if not pc["backfill_running"]:
+                break
+            time.sleep(0.05)
+
+        cache_dir = tmp_path / "recordings" / ".compat_cache"
+        assert (cache_dir / "hevc_need.mp4").is_file()
+        assert not (cache_dir / "h264_only.mp4").exists()
+
+        hevc_row = store.get("hevc_need")
+        h264_row = store.get("h264_only")
+        assert hevc_row is not None and hevc_row.video_codec == "hevc"
+        assert h264_row is not None and h264_row.video_codec == "h264"
+
+        pc_done = client.get("/api/info").json()["proxy_cache"]
+        assert pc_done["backfill_phase"] == "idle"
+        assert pc_done["completed_in_run"] >= 1
+        assert "hevc_need.mp4" in pc_done["recent_files"]
+
+
+def test_info_stops_counting_unknown_codec_past_max_cached_clips(tmp_path: Path) -> None:
+    store = SqliteStorage(tmp_path / "data" / "ipcamera.db")
+    rec_dir = tmp_path / "recordings" / "cam_front"
+    rec_dir.mkdir(parents=True, exist_ok=True)
+    cache_dir = tmp_path / "recordings" / ".compat_cache"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+
+    # 100 recent HEVC clips fill the cap; an older clip with unknown codec must not be counted.
+    for idx in range(100):
+        clip_id = f"hevc_{idx:03d}"
+        clip_path = rec_dir / f"{clip_id}.mp4"
+        clip_path.write_bytes(b"video")
+        store.save(
+            RecordingClip(
+                id=clip_id,
+                camera_id="cam_front",
+                started_at=datetime(2026, 11, 28, 10, 0, 0, tzinfo=UTC)
+                + timedelta(seconds=idx),
+                duration_seconds=30.0,
+                peak_dbfs=-20.0,
+                file_path=clip_path,
+                video_codec="hevc",
+            )
+        )
+        (cache_dir / f"{clip_id}.mp4").write_bytes(b"proxy")
+
+    old_unknown = rec_dir / "old_unknown.mp4"
+    old_unknown.write_bytes(b"video")
+    store.save(
+        RecordingClip(
+            id="old_unknown",
+            camera_id="cam_front",
+            started_at=datetime(2026, 11, 27, 10, 0, 0, tzinfo=UTC),
+            duration_seconds=30.0,
+            peak_dbfs=-20.0,
+            file_path=old_unknown,
+            video_codec=None,
+        )
+    )
+
+    with _make_client(tmp_path) as client:
+        pc = client.get("/api/info").json()["proxy_cache"]
+        assert pc["hevc_eligible_count"] == 100
+        assert pc["hevc_cached_count"] == 100
+        assert pc["missing_count"] == 0
+        assert pc["unknown_codec_count"] == 0
 
 
 def test_hls_proxy_rejects_path_traversal_and_strips_extra_query_params(

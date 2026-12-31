@@ -2750,6 +2750,8 @@ async function loadStorageSettings() {
   storageForm.querySelector('input[name="protect_manual_recordings"]').checked = Boolean(
     s.protect_manual_recordings,
   );
+  storageForm.querySelector('input[name="auto_warm_proxies"]').checked =
+    s.auto_warm_proxies !== false;
   updateStorageSummaryText(s);
   loadStorageOverview();
 }
@@ -2768,6 +2770,7 @@ async function saveStorageSettings() {
     protect_manual_recordings: storageForm.querySelector(
       'input[name="protect_manual_recordings"]',
     ).checked,
+    auto_warm_proxies: storageForm.querySelector('input[name="auto_warm_proxies"]').checked,
   };
   const res = await fetch("/api/setup/storage", {
     method: "PUT",

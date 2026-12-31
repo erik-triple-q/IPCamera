@@ -5,6 +5,12 @@ Sprint-based action backlog sorted by priority (`P0` critical, `P1` high, `P2` m
 
 ---
 
+## Sprint 4 — Rijkere Opnames (Desktop & Tablet)
+
+- [ ] `P1` **Clip-thumbnails** — Genereer bij het opslaan van nieuwe opnames één ~320px JPEG-frame op het trigger-moment in `recordings/.thumbs/<clip_id>.jpg`, plus lazy on-demand generatie via `GET /api/clips/{clip_id}/thumbnail` voor bestaande clips, opruiming bij delete/onderhoud en compacte `loading="lazy"` previews in `/recordings`.
+- [ ] `P1` **Clips pinnen / bewaren** — Voeg een `pinned`-vlag toe op SQLite `clips`, een `PATCH /api/clips/{clip_id}/pin` endpoint en een ster-toggle in zowel de lijst als de speler-header; gepinde clips worden overgeslagen bij retentie en normale low-disk cleanup (alleen de `3%`-noodgrens mag ze opruimen).
+- [ ] `P2` **Filterchips op triggertype & periode** — Compacte filterbalk in `/recordings` voor triggertype (`Bewaard`, `Persoon`, `Dier`, `Geluid`, `ONVIF`, `Handmatig`) en periode (`Vandaag`, `Gisteren`, `7 dagen`), die samenwerkt met de camerafilter en daggroepering.
+
 ## Backlog (P3 — Optional / Nice-to-Have)
 
 - [ ] `P3` **Frontend/Backend Separation (React + TypeScript SPA)** — Optional migration from vanilla JS templates to a decoupled React/Vite + TypeScript frontend (shared WebSocket store, setup wizard, multi-user views) talking to the existing FastAPI REST/WebSocket API.

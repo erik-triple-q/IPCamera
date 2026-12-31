@@ -80,7 +80,7 @@ def build_router(ctx: AppContext) -> APIRouter:
                 }
             )
         rec_audio = ctx.recording_audio
-        proxy_cache = await asyncio.to_thread(ctx.clip_transcoder.cache_summary)
+        proxy_cache = await ctx.collect_proxy_cache_summary()
         return {
             "cameras": camera_rows,
             "recording_audio": RecordingAudioSettingsOut.from_domain(rec_audio).model_dump(),
@@ -89,6 +89,14 @@ def build_router(ctx: AppContext) -> APIRouter:
             ),
             "audio_copy_profile": "copy (originele AAC stream zonder hercodering)",
             "proxy_cache": proxy_cache,
+        }
+
+    @router.post("/api/proxy-cache/backfill")
+    async def start_proxy_cache_backfill() -> dict[str, object]:
+        started = ctx.start_proxy_backfill()
+        return {
+            "started": started,
+            "proxy_cache": await ctx.collect_proxy_cache_summary(),
         }
 
     @router.get("/api/storage", response_model=StorageSummaryOut)
@@ -316,6 +324,7 @@ def build_router(ctx: AppContext) -> APIRouter:
     async def update_storage_settings(
         payload: StorageSettingsUpdateIn,
     ) -> StorageSettingsOut:
+        prev = ctx.storage_settings
         try:
             updated = StorageSettings(
                 retention_days=payload.retention_days,
@@ -324,11 +333,14 @@ def build_router(ctx: AppContext) -> APIRouter:
                 free_disk_buffer_pct=payload.free_disk_buffer_pct,
                 notify_on_cleanup=payload.notify_on_cleanup,
                 protect_manual_recordings=payload.protect_manual_recordings,
+                auto_warm_proxies=payload.auto_warm_proxies,
             )
         except ValidationError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         await asyncio.to_thread(ctx.storage.save_storage_settings, updated)
         ctx.storage_settings = updated
+        if ctx.start_monitor and not prev.auto_warm_proxies and updated.auto_warm_proxies:
+            ctx.start_proxy_backfill()
         return StorageSettingsOut.from_domain(updated)
 
     @router.post("/api/setup/storage/cleanup", response_model=StorageCleanupOut)

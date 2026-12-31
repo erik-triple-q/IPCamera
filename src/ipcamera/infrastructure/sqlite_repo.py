@@ -101,7 +101,8 @@ class SqliteStorage:
                     peak_dbfs REAL NOT NULL,
                     file_path TEXT NOT NULL,
                     trigger_reason TEXT NOT NULL,
-                    file_size_bytes INTEGER NOT NULL DEFAULT 0
+                    file_size_bytes INTEGER NOT NULL DEFAULT 0,
+                    video_codec TEXT
                 );
                 CREATE INDEX IF NOT EXISTS idx_clips_started_at
                     ON clips (started_at DESC);
@@ -126,6 +127,8 @@ class SqliteStorage:
                 conn.execute(
                     "ALTER TABLE clips ADD COLUMN file_size_bytes INTEGER NOT NULL DEFAULT 0"
                 )
+            if "video_codec" not in cols:
+                conn.execute("ALTER TABLE clips ADD COLUMN video_codec TEXT")
             zero_rows = conn.execute(
                 "SELECT id, file_path FROM clips WHERE file_size_bytes = 0"
             ).fetchall()
@@ -152,9 +155,9 @@ class SqliteStorage:
                 INSERT OR REPLACE INTO clips
                 (
                     id, camera_id, started_at, duration_seconds, peak_dbfs,
-                    file_path, trigger_reason, file_size_bytes
+                    file_path, trigger_reason, file_size_bytes, video_codec
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     clip.id,
@@ -165,6 +168,7 @@ class SqliteStorage:
                     str(clip.file_path),
                     clip.trigger_reason,
                     file_size_bytes,
+                    clip.video_codec,
                 ),
             )
         if self._on_clip_saved is not None:
@@ -214,6 +218,14 @@ class SqliteStorage:
         with self._connect() as conn:
             row = conn.execute("SELECT * FROM clips WHERE id = ?", (clip_id,)).fetchone()
         return self._row_to_clip(row) if row is not None else None
+
+    def set_video_codec(self, clip_id: str, video_codec: str) -> None:
+        """Persist the probed video codec for an existing clip."""
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE clips SET video_codec = ? WHERE id = ?",
+                (video_codec.lower(), clip_id),
+            )
 
     def delete(self, clip_id: str) -> RecordingClip | None:
         """Delete a clip record by ID and return it, or None if not found."""
@@ -478,7 +490,10 @@ class SqliteStorage:
 
     @staticmethod
     def _row_to_clip(row: sqlite3.Row) -> RecordingClip:
-        size = int(row["file_size_bytes"]) if "file_size_bytes" in row.keys() else 0  # noqa: SIM118
+        keys = row.keys()
+        size = int(row["file_size_bytes"]) if "file_size_bytes" in keys else 0
+        raw_codec = row["video_codec"] if "video_codec" in keys else None
+        codec = str(raw_codec) if raw_codec is not None else None
         return RecordingClip(
             id=str(row["id"]),
             camera_id=str(row["camera_id"]),
@@ -488,4 +503,5 @@ class SqliteStorage:
             file_path=Path(str(row["file_path"])),
             trigger_reason=str(row["trigger_reason"]),
             file_size_bytes=size,
+            video_codec=codec,
         )

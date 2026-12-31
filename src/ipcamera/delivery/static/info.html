@@ -13,7 +13,7 @@
   <link rel="icon" type="image/svg+xml" href="/static/favicon.svg" />
   <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
   <link rel="manifest" href="/manifest.webmanifest" />
-  <link rel="stylesheet" href="/static/styles.css?v=69" />
+  <link rel="stylesheet" href="/static/styles.css?v=72" />
 </head>
 
 <body>
@@ -143,10 +143,24 @@
     </section>
   </main>
 
+  <dialog id="proxy-progress-dialog" class="proxy-dialog" aria-labelledby="proxy-dialog-title">
+    <div class="proxy-dialog-head">
+      <div class="info-cam-title-group">
+        <strong id="proxy-dialog-title" class="info-cam-title">H.264 Proxy-cache voortgang</strong>
+        <span id="proxy-dialog-badge" class="state-badge active-cam">Gereed</span>
+      </div>
+      <button type="button" id="proxy-dialog-close-x" class="btn-secondary btn-icon proxy-dialog-close" aria-label="Sluiten" title="Sluiten">&times;</button>
+    </div>
+    <div id="proxy-dialog-body" class="proxy-dialog-body" aria-live="polite"></div>
+    <div class="proxy-dialog-footer">
+      <button type="button" id="proxy-dialog-close-btn" class="btn-secondary">Sluiten</button>
+    </div>
+  </dialog>
+
   <script src="/static/camera-identity.js?v=3" defer></script>
 
   <script src="/static/pwa.js?v=1" defer></script>
-  <script src="/static/info.js?v=7" defer></script>
+  <script src="/static/info.js?v=12" defer></script>
 </body>
 
 </html>

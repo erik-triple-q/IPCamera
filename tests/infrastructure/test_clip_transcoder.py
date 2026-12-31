@@ -267,3 +267,29 @@ async def test_audio_transcode_args_copies_aac_and_encodes_others(
         "-b:a",
         "96k",
     ]
+
+
+async def test_prune_cache_keeps_newest_source_recordings_after_late_backfill(
+    tmp_path: Path,
+) -> None:
+    import os
+
+    cache_dir = tmp_path / "cache"
+    newer_src = _make_hevc_clip(tmp_path / "newer.mp4", duration_seconds=2)
+    older_src = _make_hevc_clip(tmp_path / "older.mp4", duration_seconds=2)
+
+    os.utime(older_src, ns=(1_700_000_000_000_000_000, 1_700_000_000_000_000_000))
+    os.utime(newer_src, ns=(1_700_001_000_000_000_000, 1_700_001_000_000_000_000))
+
+    transcoder = ClipTranscoder(cache_dir=cache_dir, max_cached_clips=1)
+    # Transcode newer first, then backfill older later.
+    newer_proxy = await transcoder.ensure_h264(newer_src, "newer")
+    assert newer_proxy.is_file()
+    assert transcoder.cached_path_if_fresh(newer_src, "newer") is not None
+
+    await transcoder.ensure_h264(older_src, "older")
+
+    assert (cache_dir / "newer.mp4").is_file()
+    assert transcoder.cached_path_if_fresh(newer_src, "newer") is not None
+    assert not (cache_dir / "older.mp4").exists()
+    await transcoder.close()

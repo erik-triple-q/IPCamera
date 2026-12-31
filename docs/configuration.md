@@ -27,7 +27,7 @@ All variables use the `IPCAM_` prefix and may also be set in the process environ
 | `IPCAM_MODELS_DIR` | `models` | ONNX models. |
 | `IPCAM_PREROLL_DIR` | `/dev/shm/ipcamera_preroll` | Pre-roll ring buffer; falls back to the system temp dir without `/dev/shm`. |
 | `IPCAM_COMPAT_CACHE_DIR` | `<recordings_dir>/.compat_cache` | Directory for on-demand H.264 compatibility proxies for HEVC clips. |
-| `IPCAM_AUTO_WARM_PROXIES` | `false` | When `true`, pre-transcode new and recent HEVC clips in the background (increases CPU and flash wear on Raspberry Pi). |
+| `IPCAM_AUTO_WARM_PROXIES` | `true` | Pre-transcode up to the 100 most recent eligible HEVC clips (`<= 60 min`) into H.264 proxies in the background. Also editable in `/settings` (**Instellingen → Opslag**), with manual backfill and live progress on `/info`. |
 | `IPCAM_GO2RTC_URL` | `http://127.0.0.1:1984` | go2rtc HTTP API. |
 | `IPCAM_GO2RTC_RTSP_PORT` | `8554` | go2rtc local RTSP relay port. |
 | `IPCAM_GO2RTC_CONFIG_FILE` | `go2rtc.yaml` | Config file the app writes for go2rtc. |
